@@ -339,8 +339,17 @@ Check them with the read-only register dump in
 [WITTYPI_SCHEDULING.md](WITTYPI_SCHEDULING.md) section 7 (add 7 and 41), and
 set them with `cd ~/wittypi && sudo ./wittyPi.sh` if different.
 
-**Expected from the image, leave enabled:** `fake-hwclock` (keeps the clock
-moving forward across boots without the RTC) and `zramswap`. Mask the file
+**Expected from the image, leave enabled:**
+- `fake-hwclock`: keeps the clock moving forward across boots. Each boot starts
+  at the time saved at the last shutdown, and `rtc-early-clock` only moves the
+  clock forward from there. Without it, a boot whose RTC read fails starts at
+  systemd-timesyncd's stale clock file (it isn't running, so the file is as old
+  as the image) or systemd's build date, so capture times are wrong and
+  Tailscale's TLS fails until network or GPS time.
+- `ModemManager`: NetworkManager's `Quectel` cellular profile goes through it.
+  Disabled, the unit has no cellular link. The udev rule in 1.3.3 keeps it off
+  the modem's GNSS ports.
+- `zramswap`. Mask the file
 indexer like the other timers in 1.3.2: `sudo systemctl mask locate.timer`.
 
 **Firewall:** the node's input firewall and the cellular filter, both in 1.5.1,
