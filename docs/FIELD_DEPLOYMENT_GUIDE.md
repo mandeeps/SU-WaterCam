@@ -347,8 +347,8 @@ set them with `cd ~/wittypi && sudo ./wittyPi.sh` if different.
   as the image) or systemd's build date, so capture times are wrong and
   Tailscale's TLS fails until network or GPS time.
 - `ModemManager`: NetworkManager's `Quectel` cellular profile goes through it.
-  Disabled, the unit has no cellular link. The udev rule in 1.3.3 keeps it off
-  the modem's GNSS ports.
+  Disabled, the unit has no cellular link. The udev rule above keeps
+  ModemManager off the modem's GNSS ports.
 - `zramswap`.
 
 Mask the file indexer like the other timers in 1.3.2: `sudo systemctl mask locate.timer`.
