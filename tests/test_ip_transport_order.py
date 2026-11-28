@@ -391,16 +391,24 @@ class TestTeardownFailure:
             m = _run(_tx(reachable=False), lock_dir=d, down_effect=OSError("nmcli failed"))
             m["down"].assert_called_once_with("Quectel")
             assert os.path.exists(d + "/owed")
+            # the next upload (Wi-Fi, no cellular of its own) retries it and clears it
+            m = _run(_tx(reachable=True), lock_dir=d, wifi=True)
+            m["down"].assert_called_once_with("Quectel")
+            assert not os.path.exists(d + "/owed")
 
     def test_teardown_runs_when_the_status_check_fails(self):
         import inspect, os, tempfile
 
+        raised = []
+
         def status(cell):   # fails only for the check inside the teardown
             if any(f.function == "_take_cellular_down" for f in inspect.stack()):
+                raised.append(cell)
                 raise RuntimeError("status failed")
             return dict(ON_DEMAND_IDLE)
         with tempfile.TemporaryDirectory() as d:
             m = _run(_tx(reachable=False), lock_dir=d, status_effect=status)
+            assert raised, "the teardown's status check was never reached"
             m["down"].assert_called_once_with("Quectel")
             assert not os.path.exists(d + "/owed")
 

@@ -2400,7 +2400,8 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
             # A failure is re-raised so leave() keeps the teardown owed for the next upload.
             try:
                 was_up = cellular_status(cell)["active"]
-            except Exception:
+            except Exception as exc:
+                print(f"⚠️ IP uplink: {cell} status unknown before teardown: {exc}")
                 was_up = True
             try:
                 cellular_down(cell)     # also gives USB back; harmless when already down
