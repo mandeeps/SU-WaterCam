@@ -2397,13 +2397,20 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
             # another upload left up: it goes down now the upload and the command
             # poll are done, or on any failure, so Tailscale stops using data.
             # Runs under the users lock, so no upload starts using it meanwhile.
+            # A cellular_down failure is re-raised so leave() keeps the teardown owed for the
+            # next upload; the status check only picks the log line.
             try:
                 was_up = cellular_status(cell)["active"]
+            except Exception as exc:
+                print(f"⚠️ IP uplink: {cell} status unknown before teardown: {exc}")
+                was_up = True
+            try:
                 cellular_down(cell)     # also gives USB back; harmless when already down
-                if was_up:
-                    print(f"📶 IP uplink done — {cell} taken down")
             except Exception as exc:
                 print(f"⚠️ IP uplink: could not take {cell} down: {exc}")
+                raise
+            if was_up:
+                print(f"📶 IP uplink done — {cell} taken down")
         try:
             users.leave(cellular_started, teardown=_take_cellular_down)
         except Exception as exc:

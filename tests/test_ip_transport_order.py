@@ -55,7 +55,7 @@ def _tx(reachable, only_if_lora=True, cellular="Quectel"):
     return tx
 
 
-def _run(tx, joined=False, status=ON_DEMAND_IDLE, wifi=False, up=True, in_range=False, later_status=None, lock_dir=None):
+def _run(tx, joined=False, status=ON_DEMAND_IDLE, wifi=False, up=True, in_range=False, later_status=None, lock_dir=None, down_effect=None, status_effect=None):
     """Run ip_uplink_transmit with hardware and NetworkManager patched; return the mocks."""
     import ticktalk_main
     handler = MagicMock()
@@ -70,7 +70,9 @@ def _run(tx, joined=False, status=ON_DEMAND_IDLE, wifi=False, up=True, in_range=
         stack.enter_context(patch("tools.lock_utils.CELLULAR_TEARDOWN_OWED", tmp + "/owed"))
         stack.enter_context(patch("tools.transmit_ip.IPTransmitter", return_value=tx))
         stack.enter_context(patch("tools.lora_handler_concurrent.get_lora_handler", return_value=handler))
-        if later_status is None:
+        if status_effect is not None:
+            stack.enter_context(patch("tools.transmit_ip.cellular_status", side_effect=status_effect))
+        elif later_status is None:
             stack.enter_context(patch("tools.transmit_ip.cellular_status", return_value=dict(status)))
         else:   # the first call sees `status`, every later one `later_status`
             seq = iter([dict(status)])
@@ -81,7 +83,7 @@ def _run(tx, joined=False, status=ON_DEMAND_IDLE, wifi=False, up=True, in_range=
         m["health"] = stack.enter_context(patch("tools.lora_health.assess",
                                                 return_value={"healthy": joined, "reason": "test"}))
         m["up"] = stack.enter_context(patch("tools.transmit_ip.cellular_up", return_value=up))
-        m["down"] = stack.enter_context(patch("tools.transmit_ip.cellular_down"))
+        m["down"] = stack.enter_context(patch("tools.transmit_ip.cellular_down", side_effect=down_effect))
         m["dedup"] = stack.enter_context(patch("tools.lora_store_forward.remove_delivered", return_value=0))
         m["result"] = ticktalk_main.ip_uplink_transmit.__wrapped__(bitmap=[], _sensor_tracker=None, dirname=None)
     return m
@@ -380,6 +382,35 @@ class TestSharedCellularSession:
         with _p("tools.lock_utils.CellularUsers.leave", leave_last):
             m = _run(tx, status=ON_DEMAND_UP)       # used another's session and was the last out
         m["down"].assert_called_once_with("Quectel")
+
+
+class TestTeardownFailure:
+    def test_failed_teardown_stays_owed_for_the_next_upload(self):
+        import os, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            m = _run(_tx(reachable=False), lock_dir=d, down_effect=OSError("nmcli failed"))
+            m["down"].assert_called_once_with("Quectel")
+            assert os.path.exists(d + "/owed")
+            # the next upload (Wi-Fi, no cellular of its own) retries it and clears it
+            m = _run(_tx(reachable=True), lock_dir=d, wifi=True)
+            m["down"].assert_called_once_with("Quectel")
+            assert not os.path.exists(d + "/owed")
+
+    def test_teardown_runs_when_the_status_check_fails(self):
+        import inspect, os, tempfile
+
+        raised = []
+
+        def status(cell):   # fails only for the check inside the teardown
+            if any(f.function == "_take_cellular_down" for f in inspect.stack()):
+                raised.append(cell)
+                raise RuntimeError("status failed")
+            return dict(ON_DEMAND_IDLE)
+        with tempfile.TemporaryDirectory() as d:
+            m = _run(_tx(reachable=False), lock_dir=d, status_effect=status)
+            assert raised, "the teardown's status check was never reached"
+            m["down"].assert_called_once_with("Quectel")
+            assert not os.path.exists(d + "/owed")
 
 
 class TestDeferredTeardowns:
