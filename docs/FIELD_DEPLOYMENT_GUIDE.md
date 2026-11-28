@@ -349,8 +349,9 @@ set them with `cd ~/wittypi && sudo ./wittyPi.sh` if different.
 - `ModemManager`: NetworkManager's `Quectel` cellular profile goes through it.
   Disabled, the unit has no cellular link. The udev rule in 1.3.3 keeps it off
   the modem's GNSS ports.
-- `zramswap`. Mask the file
-indexer like the other timers in 1.3.2: `sudo systemctl mask locate.timer`.
+- `zramswap`.
+
+Mask the file indexer like the other timers in 1.3.2: `sudo systemctl mask locate.timer`.
 
 **Firewall:** the node's input firewall and the cellular filter, both in 1.5.1,
 next to Tailscale's own rules. No `ufw` and no stock `nftables.service`.
