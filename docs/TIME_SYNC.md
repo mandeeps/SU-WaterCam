@@ -7,7 +7,7 @@ the Witty Pi's own timekeeping, and the Witty Pi software turns NTP off itself
 
 The rule: the clock takes the **first trustworthy source** that answers, and a
 later source replaces it only when the two disagree by more than a tolerance
-(`CLOCK_TOLERANCE_S` in `tools/transmit_ip.py`, 2 s for network and server time). When they disagree, IP and GPS time win over LoRa time. A unit
+(`CLOCK_TOLERANCE_S` in `tools/transmit_ip.py`, 2 s: above the later source's own error of up to about 1 s). LoRa time itself is good to about 10 ms after its bias. When they disagree, IP and GPS time win over LoRa time. A unit
 with an unreliable LoRa link (006) still gets LoRa time when an answer gets
 through, which is as accurate as on a strong link, and otherwise falls through
 to IP time; no setting is needed for that.

@@ -24,10 +24,10 @@ what still needs measuring.
 | Raspberry Pi 4B | Stock clocks (1800 MHz) and no `initial_turbo` since `config/config.txt` dropped both; older units may still run `arm_freq=2000` (see [Peaks](#peaks-matter-more-than-averages)) |
 | Witty Pi 4 | Power switching, RTC and schedule; always powered |
 | Dorhea IR-Cut camera, FLIR Lepton 3.5 | Optical/NIR and thermal capture |
-| MultiTech mDot | LoRaWAN, Class C (listens continuously). Fed from the battery's 5 V at the Witty Pi's P2 on 005 and 006, which is the standard (see [The 5 V feed](#the-mdots-5-v-feed)); the older wiring used the Witty Pi's always-on 3.3 V rail (P4, about 3.0 V) |
+| MultiTech mDot | LoRaWAN, Class C (listens continuously). Fed from the battery's 5 V at the Witty Pi's P2 on 005 (since 2026-11-10) and 006, which is the standard (see [The 5 V feed](#the-mdots-5-v-feed)). The other units (007-011) still use the older wiring, planned to change as they are deployed: the Witty Pi's always-on 3.3 V rail (P4, about 3.0 V) |
 | Quectel EC25 | LTE modem, on units with cellular (005, 006 and 009-011 have one) |
 | AHT20, BNO055/BNO085 | Negligible draw |
-| Voltaic V75, new design (aluminium case) | All units since October 2026 (006 changed from a V50 on 2026-10-17). 72 Wh (20,100 mAh). Two USB-A Always On outputs, 2 A each (3 A combined). Own draw about 7 mA (26 mW). Solar input 5–6 V, at most 2 A, maximum power point 5.2 V, on the 3.5 × 1.1 mm jack or the side USB-C port. Stops charging below 0 °C and above 45 °C; cuts its output below −15 °C and above 60 °C ([Voltaic](https://voltaicsystems.com/v75)) |
+| Voltaic V75, new design (aluminum case) | All units since October 2026 (006 changed from a V50 on 2026-10-17). 72 Wh (20,100 mAh). Two USB-A Always On outputs, 2 A each (3 A combined). Own draw about 7 mA (26 mW). Solar input 5–6 V, at most 2 A, maximum power point 5.2 V, on the 3.5 × 1.1 mm jack or the side USB-C port. Stops charging below 0 °C and above 45 °C; cuts its output below −15 °C and above 60 °C ([Voltaic](https://voltaicsystems.com/v75)) |
 | Voltaic V50 (earlier units) | 48 Wh usable; A ports 2 A each (3 A combined); solar input capped at about 2 A |
 | Voltaic 20 W 6 V ETFE panel | Peaks at 23 W, but the pack accepts only about 10 W of it |
 

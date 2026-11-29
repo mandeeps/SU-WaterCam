@@ -675,7 +675,7 @@ Old model based on FloodNet data set and DeepLab
 FloodNet: https://ieeexplore.ieee.org/document/9460988
 
 ### Boot Speed and Power Optimization
-If the cellular modem is not needed, networking and USB can be disabled to reduce boot time and power consumption. NetworkManager and ModemManager stay enabled on cellular units: the modem's NetworkManager profile goes through ModemManager (see the field deployment guide, section 1.3.3, for what stays enabled and why).
+On a unit with no cellular modem, USB can be switched off to reduce boot time and power consumption; networking itself (NetworkManager) stays on for WiFi and Tailscale. On a cellular unit, ModemManager must also stay enabled: the modem's NetworkManager `Quectel` profile goes through it, and with it disabled the unit has no cellular link (see the field deployment guide, section 1.3.3, for what stays enabled and why).
 
 uhubctl for turning off USB: https://github.com/mvp/uhubctl
 

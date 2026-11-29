@@ -430,8 +430,7 @@ Two `@SQify` functions have been added to `ticktalk_main.py`:
 
 ### `ip_uplink_transmit(bitmap, sensor_tracker)` 
 
-Collects a subset of sensor data (AHT20 temperature/humidity, GPS, WittyPi
-battery, flood bitmap, flood detect flag, and runtime threshold parameters),
+Collects a subset of sensor data (AHT20 temperature/humidity, GPS, battery percent (only when `battery_manager` has a real reading, which no unit does now), flood bitmap, flood detect flag, and runtime threshold parameters),
 encodes it as field-coded hex, and POSTs to `/ip/uplink`.  IMU orientation
 is intentionally omitted (no `03 01` field code).  Called from `ttmain` immediately
 after `lora_return`:
@@ -542,6 +541,7 @@ stop sending over IP while their LoRa link is healthy (margin at least
 **Sensor data collected:**
 - AHT20: `temperature_celsius` → field code `05 01`, `relative_humidity` → `06 01`
 - GPS: `gps_lat` / `gps_lon` → field code `04 01`
+- Battery percent (`battery_manager`, only when it has a real state-of-charge reading; otherwise left out) → field code `02 01`
 - Bitmap: contents → field code `08 18`; water % of the mask → `07 37`; flood detected / growing (when enabled) → `07 17` / `07 27`
 - Runtime params: area/stage thresholds, frequencies → field codes `09 19`–`09 59`
 

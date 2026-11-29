@@ -143,6 +143,7 @@ It is no longer written. LoRa commands go to `runtime_config.json` through the d
 |---|---|---|
 | `/etc/watercam/hold-awake` | Old switch for `hold_awake`; still honored | guide 1.9 |
 | `/etc/watercam/usb-on-at-boot` | Old switch; still honored. Instead: `systemctl mask usb-power-off.service` | guide 1.9 |
+| `/etc/watercam/release_signers` | The allowed signers for release tags (public keys, installed from `config/release_signers`); read by `git` when verifying a tag | RELEASES |
 | `/etc/watercam/bench-unit` | Marks a bench unit so `pytest --hardware` tests run; never create it on a deployed unit | BENCH_HARDWARE_TESTS |
 
 New switches go in `runtime_config.json` or the systemd unit, not in `/etc`. These two have been replaced (`hold_awake`; masking `usb-power-off.service`, because it runs too early in boot to read the config). The old files are still honored for now: drop them once no unit uses them.
@@ -185,7 +186,8 @@ These are listed so a reader of `/run` and `/tmp` knows what they are:
 ## To review later
 
 1. **Template vs code defaults:** `emergency_frequency` is 10 in both. The template lacks `emergency_sleep`, `lora_time_sync`, `lora_time_bias_s`, `bitmap_*`, `storage_*`, `gps_*`, `wifi_when_lora_healthy` and `lora_min_margin_db`.
-4. **The `wittypi_*` keys:** only a last resort, used when emergency mode ends with no `schedule.wpi` and no fallback schedule. The repo's daylight preset is always a fallback, so in practice they are never used. `ticktalk_main.get_wittypi_schedule_config` is not called from the graph. They can go when ticktalk_main is next rebuilt.
-5. **Reserved:** `ip_upload.downlink_poll_interval_s` (deployments without Tailscale), and mDot store-and-forward (not built).
-6. **Missing descriptions:** `lora_sf_*`, `recovery_boot.fallback_delay_minutes`, `flood_baseline_water_pct`, `WATERCAM_CALIB_FILE`, `ip_upload.max_queue_*`, and the ticktalk `-d`/`-s` flags.
-8. **After #256:** add `WATERCAM_DEBUG` to the environment table, and note that `debug_mode` also controls the LoRa handler's `DEBUG:` lines and the per-poll GPS lines, read once per process.
+2. **The `wittypi_*` keys:** only a last resort, used when emergency mode ends with no `schedule.wpi` and no fallback schedule. The repo's daylight preset is always a fallback, so in practice they are never used. `ticktalk_main.get_wittypi_schedule_config` is not called from the graph. They can go when ticktalk_main is next rebuilt.
+3. **Reserved:** `ip_upload.downlink_poll_interval_s` (deployments without Tailscale), and mDot store-and-forward (not built).
+4. **Missing descriptions:** `lora_sf_*`, `recovery_boot.fallback_delay_minutes`, `flood_baseline_water_pct`, `WATERCAM_CALIB_FILE`, `ip_upload.max_queue_*`, and the ticktalk `-d`/`-s` flags.
+5. **After #256:** add `WATERCAM_DEBUG` to the environment table, and note that `debug_mode` also controls the LoRa handler's `DEBUG:` lines and the per-poll GPS lines, read once per process.
+6. **`neighborhood_emergency_frequency` range:** the file and `set_parameter` accept 1–1440 min (`tools/config_schema.py`), but the remote command `14 94` accepts only 1–240 (`FLOOD_CODE_MINUTES` in `tools/transmit_ip.py`). Decide whether to align them.
