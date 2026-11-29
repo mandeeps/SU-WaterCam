@@ -1,0 +1,122 @@
+"""The IP queue on a wake where LoRa is healthy.
+
+ip_uplink_transmit (ticktalk_main.py) drains the IP queue (data/ip_uplink_pending)
+before each live IP upload, but a wake where LoRa is healthy makes no IP upload.
+A reading queued while neither LoRa nor the server could be reached may exist only
+there, so on a unit whose LoRa stays healthy it aged out after
+ip_upload.max_queue_age_days. drain_on_lora_wake sends it on such wakes.
+"""
+
+import json
+import os
+import time
+
+# The IP backlog goes over cellular on a LoRa-healthy wake only when its oldest
+# reading would otherwise age out (ip_upload.max_queue_age_days) within this long
+CELLULAR_WINDOW_S = 24 * 3600
+# After a cellular attempt that sent nothing (no link, no server, a failed send),
+# the next one waits this long, so an unreachable server doesn't bring the modem
+# up on every wake inside the window
+CELLULAR_RETRY_S = 3 * 3600
+STATE_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                          "data", "ip_backlog.json")
+
+
+def _last_cellular_failure() -> float:
+    try:
+        with open(STATE_PATH) as f:
+            return float(json.load(f).get("cellular_failed_at", 0))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return 0.0
+
+
+def _record_cellular_failure() -> None:
+    try:
+        from tools import config_io
+        os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
+        config_io.write_json(STATE_PATH, {"cellular_failed_at": time.time()}, mode=0o644)
+    except Exception as exc:   # noqa: BLE001
+        print(f"⚠️ IP backlog: could not record the failed attempt: {exc}")
+
+
+def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
+    """Send the IP queue on a wake where LoRa is healthy and no live IP upload runs.
+
+    A reading queued while neither LoRa nor the server could be reached may exist
+    only there, and the queue was drained only by IP uploads, which a LoRa-healthy
+    wake skips: so it aged out. Now it is sent:
+    - over WiFi whenever WiFi is connected (wifi_policy keeps the radio on while
+      the queue holds readings), at no data cost;
+    - over cellular only when the oldest reading would age out within
+      CELLULAR_WINDOW_S, with the usual metered cap per wake (5 readings or
+      200 KB), and not within CELLULAR_RETRY_S of a failed attempt. A
+      session already up is used; one brought up here is taken down again, and
+      its bytes are counted like any other (tools/cellular_usage.py).
+    Returns the drain result, or None when nothing was sent."""
+    from tools.transmit_ip import cellular_up, cellular_down, wifi_connected
+    from tools import lora_store_forward as _lsf
+
+    oldest = tx.backlog_oldest()
+    if oldest is None:
+        return None
+    left_s = oldest + tx.max_queue_age_days * 86400 - time.time()
+    drain = None
+    if wifi_connected():
+        if not tx.is_reachable(timeout_s=5):
+            print("📶 IP backlog: WiFi is up but the server isn't reachable — sending it later")
+            return None
+        drain = tx._drain_queue(metered=False)
+    elif left_s > CELLULAR_WINDOW_S:
+        print(f"📶 IP backlog waits for WiFi (the oldest reading ages out in {left_s / 3600:.0f} h)")
+        return None
+    elif not on_demand:
+        print(f"⚠️ IP backlog ages out in {max(0, left_s) / 3600:.0f} h and there is no WiFi or cellular to send it")
+        return None
+    elif 0 <= time.time() - _last_cellular_failure() < CELLULAR_RETRY_S:
+        print(f"📶 IP backlog: the last cellular attempt failed less than "
+              f"{CELLULAR_RETRY_S // 3600} h ago — not trying again yet")
+        return None
+    else:
+        from tools.lock_utils import CellularUsers, PowerHold
+        power = PowerHold()
+        users = CellularUsers()
+        users.join()
+        started = False
+        try:
+            power.acquire("cellular upload", 60)
+            if cellular_active:
+                reachable = tx.wait_tailnet(30)
+            else:
+                print(f"📶 IP backlog ages out in {max(0, left_s) / 3600:.0f} h — bringing up {cell} to send it")
+                started = cellular_up(cell, tx.cellular_connect_timeout_s)
+                if not started:
+                    users.request_teardown()    # give USB back and stop a late activation
+                reachable = started and tx.wait_tailnet(30)
+            if reachable:
+                drain = tx._drain_queue(metered=True)
+            else:
+                print(f"⚠️ IP backlog: server not reachable over {cell}")
+            if not drain or drain["failed"]:
+                _record_cellular_failure()
+        finally:
+            def _down():
+                try:
+                    cellular_down(cell)
+                except Exception as exc:
+                    print(f"⚠️ IP backlog: could not take {cell} down: {exc}")
+                    raise
+            try:
+                if users.leave(started, teardown=_down) and started:
+                    print(f"📶 IP backlog: {cell} taken down")
+            except Exception as exc:
+                print(f"⚠️ IP backlog: cellular users check failed: {exc}")
+            power.release()
+    if not drain:
+        return None
+    if drain["drained"]:
+        print(f"✅ IP backlog: sent {drain['drained']} queued reading(s)")
+    if drain["failed"]:
+        print(f"⚠️ IP backlog: send failed on {drain['failed_file']} — the rest waits")
+    if drain.get("drained_ts"):
+        _lsf.remove_delivered(drain["drained_ts"])
+    return drain

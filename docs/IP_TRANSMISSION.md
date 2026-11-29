@@ -442,7 +442,15 @@ and vice versa.
 On by default. Each capture's IP uplink:
 
 1. **LoRa.** While the mDot is joined (`AT+NJS?` through the LoRa daemon), the
-   IP uplink is skipped, and a cellular session left up is taken down.
+   IP uplink is skipped, and a cellular session left up is taken down. The IP
+   queue is still sent on such a wake (`tools/ip_backlog.py`), so readings only
+   IP holds don't age out (`max_queue_age_days`): over WiFi whenever it is
+   connected, and over cellular (capped as below) only when the oldest queued
+   reading is within 24 hours of aging out, at most once every 3 hours after an
+   attempt that sent nothing. WiFi stays on at wake start while the queue holds
+   readings that haven't aged out (`tools/wifi_policy.py`). If LoRa turns unhealthy
+   during the wake (a failed send), the WiFi radio is turned on before the
+   server is tried, so site WiFi gets its chance before cellular.
 2. **WiFi.** Otherwise the server is tried over WiFi. NetworkManager prefers
    WiFi's route (metric 600) to the modem's (700). If a cellular session is up
    and WiFi has reconnected, the session is taken down first.
@@ -451,6 +459,9 @@ On by default. Each capture's IP uplink:
    the queued backlog are sent (5 readings or 200 KB a wake on cellular, the
    rest waits; WiFi sends it all). Cellular goes down again once the upload and
    the command poll are done, or on any failure, so Tailscale stops using data.
+   If the connection is still active after `nmcli connection down`, or
+   nmcli failed and its state can't be read, the teardown stays owed and the next upload tries again (USB is released
+   either way).
    Two uploads can run in one wake: one finding cellular already up uses it, and
    the last one to finish takes it down (`CellularUsers` in
    `tools/lock_utils.py`). The other reasons to take it down (LoRa or WiFi

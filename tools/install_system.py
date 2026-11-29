@@ -590,7 +590,15 @@ def update_release(tag: str, apply: bool, allow_cellular: bool, run: Runner, out
     if r.returncode:
         add("NOT signed by a listed release key: not checked out", "failed", (r.stderr or "").strip()[:300])
         raise SystemExit(2)
-    r = git("checkout", "-q", tag)
+    # The signature covers the tag object, whose own name must be the one asked for
+    r = git("cat-file", "tag", f"refs/tags/{tag}")
+    signed_as = next((line[4:] for line in (r.stdout or "").splitlines() if line.startswith("tag ")), None)
+    if r.returncode or signed_as != tag:
+        add(f"signed tag is named {signed_as or '?'}, not {tag}: not checked out", "failed",
+            (r.stderr or "").strip()[:300])
+        raise SystemExit(2)
+    # The tag's commit, not a branch that happens to have the same name
+    r = git("checkout", "-q", f"refs/tags/{tag}^{{commit}}")
     if r.returncode:
         add("checkout failed (local edits in the way?)", "failed", (r.stderr or "").strip()[:300])
         raise SystemExit(1)
@@ -608,7 +616,7 @@ def update_release(tag: str, apply: bool, allow_cellular: bool, run: Runner, out
              f"AND going back to {branch or old[:8]} failed: check the checkout by hand"),
             "failed", (back.stderr or "").strip()[:300])
         raise SystemExit(1)
-    add(f"checked out (was {old[:8]}), tag verified, pickle matches", "done")
+    add(f"checked out (was {old[:8]}), tag and its name verified, pickle matches", "done")
     if git("diff", "--quiet", old, "HEAD", "--", "requirements.txt").returncode:
         r = run(as_repo_owner([os.path.join(REPO, "venv", "bin", "pip"), "install", "-q", "-r",
                                os.path.join(REPO, "requirements.txt")]), timeout=1800)

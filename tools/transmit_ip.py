@@ -594,6 +594,31 @@ class IPTransmitter:
                     pass
         return sorted(f for f in names if f.endswith(".json"))
 
+    def backlog_oldest(self) -> Optional[float]:
+        """When the oldest queued reading that hasn't aged out was queued
+        (enqueued_at, epoch seconds), or None when there is none. A wake where
+        LoRa is healthy uses it to decide whether the backlog is worth cellular
+        data (tools/ip_backlog.py), and wifi_policy whether to keep WiFi on.
+        Aged-out and unreadable entries are dropped on the way (counted as
+        _drain_queue does), so they never keep the radio on."""
+        cutoff = time.time() - self.max_queue_age_days * 86400
+        oldest = None
+        for fname in self._queued_files():
+            path = os.path.join(self._queue_dir, fname)
+            try:
+                with open(path) as f:
+                    at = float(json.load(f).get("enqueued_at", 0))
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError, TypeError, AttributeError):
+                self._drop_entry(path, "unreadable or malformed")
+                continue
+            if at < cutoff:
+                self._drop_entry(path, "stale")
+            elif oldest is None or at < oldest:
+                oldest = at
+        return oldest
+
     def _drop_older_bitmaps(self, device_ts: int) -> int:
         """Remove the bitmap field from queued readings taken at or before
         `device_ts`: a newer one is queued, and an older scene would only be
@@ -1637,18 +1662,68 @@ def cellular_up(connection: str, timeout_s: int = 90) -> bool:
         time.sleep(5)
 
 
+def ip_backlog_pending(queue_dir: Optional[str] = None, config_path: Optional[str] = None) -> bool:
+    """Whether the IP queue holds a reading that hasn't aged out; drops the
+    aged-out and unreadable ones (IPTransmitter.backlog_oldest)."""
+    if not os.path.isdir(queue_dir or _DEFAULT_QUEUE_DIR):
+        return False
+    tx = IPTransmitter(config_path=config_path, queue_dir=queue_dir)
+    try:
+        return tx.backlog_oldest() is not None
+    finally:
+        tx.close()
+
+
+class CellularDownError(RuntimeError):
+    """nmcli could not take the cellular connection down."""
+
+
+def _connection_active(connection: str) -> Optional[bool]:
+    """Whether NetworkManager shows the connection active; None if nmcli can't be asked.
+    A connection nmcli doesn't know counts as not active."""
+    try:
+        r = subprocess.run(["nmcli", "-g", "GENERAL.STATE", "connection", "show", connection],
+                           capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return False
+    return r.stdout.strip() == "activated"
+
+
 def cellular_down(connection: str) -> None:
-    """Deactivate the connection again and give USB back; never raises."""
+    """Deactivate the connection and give USB back.
+
+    USB is always released. Raises CellularDownError afterwards when the
+    connection may still be up: nmcli failed and the connection still shows
+    active (or its state can't be read). Callers keep the teardown owed then
+    (tools/lock_utils.py CellularUsers), so the next upload tries again. A
+    connection that was already down is fine (nmcli exits non-zero for it), and
+    so is a system without nmcli, where there is nothing to take down."""
+    failure = None
     try:
-        subprocess.run(["nmcli", "connection", "down", connection],
-                       capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        logger.warning("nmcli connection down %s failed: %s", connection, exc)
-    try:
-        from tools.usb_power import release
-        release("cellular")
-    except Exception as exc:   # noqa: BLE001
-        logger.warning("USB release after cellular failed: %s", exc)
+        try:
+            r = subprocess.run(["nmcli", "connection", "down", connection],
+                               capture_output=True, text=True, timeout=30)
+            ok, detail = r.returncode == 0, (r.stderr or r.stdout or "").strip() or f"exit {r.returncode}"
+        except FileNotFoundError as exc:
+            logger.warning("nmcli connection down %s: %s", connection, exc)
+            return
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            ok, detail = False, str(exc)
+        active = _connection_active(connection)
+        if active or (active is None and not ok):
+            failure = (f"nmcli connection down {connection}: {detail}; connection "
+                       + ("still active" if active else "state unknown"))
+            logger.warning("%s", failure)
+    finally:
+        try:
+            from tools.usb_power import release
+            release("cellular")
+        except Exception as exc:   # noqa: BLE001
+            logger.warning("USB release after cellular failed: %s", exc)
+    if failure:
+        raise CellularDownError(failure)
 
 
 def _err_result(

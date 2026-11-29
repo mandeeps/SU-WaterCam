@@ -319,3 +319,50 @@ def test_file_in_an_unreadable_directory_is_not_missing(root, monkeypatch):
     (root / "etc/polkit-1/rules.d").mkdir(parents=True)
     act = by_target(plan(FakeRunner()), "/etc/polkit-1/rules.d/50-watercam-networkmanager.rules")[0]
     assert "unreadable" in act.detail
+
+
+class _ReleaseRunner(FakeRunner):
+    """Answers the git commands of a release install; the fetched tag object
+    carries the name `signed_as`."""
+
+    def __init__(self, signed_as, **kw):
+        super().__init__(**kw)
+        self.signed_as = signed_as
+
+    def __call__(self, argv, timeout=120):
+        if argv[:1] == ["git"]:
+            self.calls.append(list(argv))
+            args = argv[3:]     # after git -C REPO
+            out = ""
+            if args == ["rev-parse", "HEAD"]:
+                out = "a" * 40
+            elif args[:1] == ["cat-file"]:
+                out = (f"object {'b' * 40}\ntype commit\ntag {self.signed_as}\n"
+                       "tagger Release <r@example.org> 0 +0000\n\nrelease\n")
+            return subprocess.CompletedProcess(argv, 0, out, "")
+        return super().__call__(argv, timeout)
+
+
+def test_release_refused_when_the_signed_tag_has_another_name(monkeypatch):
+    monkeypatch.setattr(ins, "as_repo_owner", lambda argv: argv)
+    run = _ReleaseRunner("v2026.1.0")
+    out = []
+    with pytest.raises(SystemExit) as e:
+        ins.update_release("v2026.12.0", apply=True, allow_cellular=False, run=run, out=out)
+    assert e.value.code == 2
+    assert not any("checkout" in c for c in run.calls)
+    assert out[-1].status == "failed" and "v2026.1.0" in out[-1].detail
+
+
+def test_release_checked_out_when_the_signed_tag_name_matches(monkeypatch, tmp_path):
+    import hashlib
+    monkeypatch.setattr(ins, "as_repo_owner", lambda argv: argv)
+    monkeypatch.setattr(ins, "REPO", str(tmp_path))
+    (tmp_path / "output").mkdir()
+    (tmp_path / "output/ticktalk_main.pickle").write_bytes(b"pickle")
+    (tmp_path / "output/ticktalk_main.pickle.sha256").write_text(hashlib.sha256(b"pickle").hexdigest() + "\n")
+    run = _ReleaseRunner("v2026.12.0")
+    out = []
+    ins.update_release("v2026.12.0", apply=True, allow_cellular=False, run=run, out=out)
+    assert ["checkout", "-q", "refs/tags/v2026.12.0^{commit}"] in [c[3:] for c in run.calls]
+    assert out[-1].status == "done"

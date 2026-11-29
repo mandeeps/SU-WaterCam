@@ -205,6 +205,7 @@ def test_wifi_stays_on_when_fallback_due():
     with patch.object(wifi_policy, "_session_active", return_value=False), \
          patch.object(wifi_policy, "_keep_on_param", return_value=False), \
          patch.object(wifi_policy, "_moved", return_value=False), \
+         patch.object(wifi_policy, "_ip_backlog", return_value=False), \
          patch.object(wifi_policy, "radio_is_on", return_value=True), \
          patch.object(wifi_policy, "radio") as radio:
         with patch.object(wifi_policy, "_ip_fallback_due", return_value=True):
@@ -214,6 +215,19 @@ def test_wifi_stays_on_when_fallback_due():
             assert wifi_policy.apply({"healthy": True}) == "WiFi off: LoRa is healthy"
         radio.assert_called_once_with(False)
 
+
+
+def test_wifi_stays_on_while_the_ip_queue_holds_readings():
+    from tools import wifi_policy
+    with patch.object(wifi_policy, "_session_active", return_value=False), \
+         patch.object(wifi_policy, "_keep_on_param", return_value=False), \
+         patch.object(wifi_policy, "_moved", return_value=False), \
+         patch.object(wifi_policy, "_ip_fallback_due", return_value=False), \
+         patch.object(wifi_policy, "_ip_backlog", return_value=True), \
+         patch.object(wifi_policy, "radio_is_on", return_value=False), \
+         patch.object(wifi_policy, "radio", return_value=True) as radio:
+        assert wifi_policy.apply({"healthy": True}).startswith("WiFi on: IP queue")
+        radio.assert_called_once_with(True)
 
 # ── ip_uplink_transmit ───────────────────────────────────────────────────────
 
@@ -312,3 +326,10 @@ class TestUplink:
         assert tx.send_uplink.call_args.kwargs["ip_fallback"] is False
         assert "ip_at" in ipf.load()
         m["down"].assert_not_called()
+
+
+def test_failed_ip_queue_check_is_logged(capsys):
+    from tools import wifi_policy
+    with patch("tools.transmit_ip.ip_backlog_pending", side_effect=OSError("disk")):
+        assert wifi_policy._ip_backlog() is False
+    assert "IP queue check failed (disk)" in capsys.readouterr().out
