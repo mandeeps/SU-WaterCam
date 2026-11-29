@@ -18,10 +18,13 @@ only if everything after `seq` parses as known blocks, otherwise nothing in it i
 applied.
 
 **seq.** 1 to 255 identifies the command; the server counts it per device and
-doesn't give a device a seq it has pending or got in the last 7 days. The node
-applies a frame once: the same seq and bytes again within 48 hours is a resend
-(the server stops resending when the command expires, after 24 hours), acked
-with the stored result (`tools/command_log.py`). `00` means unsequenced (a frame typed by hand): it is applied every time, never
+doesn't give a device a seq it has pending or got in the last 8 days. The node
+applies a frame once: the same seq and bytes again within 7 days (and within
+its last 64 applied commands) is a resend, acked with the stored result and
+not applied (`tools/command_log.py`). That covers the server's resends (up to
+24 hours) and a copy that waited in the ChirpStack queue. A server that
+counted seq fleet-wide could reuse one within the 7 days, and the node then
+skipped a new, identical command; the per-device seq prevents that. `00` means unsequenced (a frame typed by hand): it is applied every time, never
 deduplicated, and acked as `ak: 0`.
 
 | Code | Width (bytes) | Meaning | Accepted values |
