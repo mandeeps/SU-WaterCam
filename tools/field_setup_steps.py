@@ -538,11 +538,17 @@ def finish_grace(ctx: Context) -> None:
     slot's end. Writes the max-awake grace, and moves the Witty Pi's shutdown time to
     FINISH_SHUTDOWN_MARGIN_MIN after the grace, so the hardware still ends the wake if
     the Pi hangs (the next schedule slot is armed on the way down either way). Only
-    with the max-awake backstop running and its limit above 0."""
+    with the max-awake backstop running and its limit above 0, and not in emergency
+    mode (its own hardware backstop holds the shutdown alarm). If the Pi hangs and the
+    moved alarm cuts power without a clean halt, a schedule slot starting inside these
+    30 minutes is missed until the mDot watchdog or the next matching day."""
     ui = ctx.ui
     from tools import max_awake
     enabled = (ctx.run(["systemctl", "is-enabled", "max-awake.timer"], timeout=10).stdout or "").strip()
     active = (ctx.run(["systemctl", "is-active", "max-awake.timer"], timeout=10).stdout or "").strip()
+    if read_config().get("emergency_mode"):
+        ui.say("  Emergency mode is on: its own shutdown backstop stays as it is.")
+        return
     if enabled != "enabled" or active != "active" or max_awake.max_minutes(read_config()) <= 0:
         ui.say("  The max-awake backstop isn't running (timer not enabled and active, or max_awake_minutes")
         ui.say("  0), so the unit keeps the Witty Pi's own shutdown time and may power off at the end")
@@ -569,7 +575,8 @@ def finish_grace(ctx: Context) -> None:
         return
     if not ok:
         ui.say("  Could not move the Witty Pi's shutdown time: the unit may power off at the end of")
-        ui.say("  this schedule slot.")
+        ui.say("  this schedule slot. Do section H quickly.")
+        return
     ui.say(f"  The unit stays on about {FINISH_GRACE_MIN} to {FINISH_GRACE_MIN + FINISH_SHUTDOWN_MARGIN_MIN} "
            "minutes for your last checks, then")
     ui.say("  powers itself off and wakes on its schedule.")

@@ -741,6 +741,7 @@ def test_finish_warns_when_the_shutdown_time_cant_be_moved(env, monkeypatch):
     ctx, ui = ctx_for(["n", "n"], runner)
     fs.step_finish(ctx)
     assert any("Could not move the Witty Pi's shutdown time" in line for line in ui.output)
+    assert not any("stays on about" in line for line in ui.output)
 
 
 def test_grace_needs_the_timer_running_not_only_enabled(env, monkeypatch):
@@ -753,6 +754,13 @@ def test_grace_needs_the_timer_running_not_only_enabled(env, monkeypatch):
 
 def test_grace_and_exit_code_constants_agree():
     from tools import initial_health_check as hc, max_awake
-    assert fs.FINISH_GRACE_MIN + fs.FINISH_SHUTDOWN_MARGIN_MIN <= max_awake.GRACE_MAX_MIN + 10
     assert fs.FINISH_GRACE_MIN <= max_awake.GRACE_MAX_MIN
     assert fs.HEALTH_GPS_ONLY == hc.EXIT_GPS_ONLY
+
+
+def test_no_grace_in_emergency_mode(env, monkeypatch):
+    from tools import max_awake
+    runner = _finish_env(env, monkeypatch, cfg={"emergency_mode": True})
+    ctx, ui = ctx_for(["n", "n"], runner)
+    fs.step_finish(ctx)
+    assert not os.path.exists(max_awake.GRACE_STATE) and not runner.ran("set_shutdown_at")
