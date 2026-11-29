@@ -236,3 +236,7 @@ def test_check_reads_the_grace_file(monkeypatch, tmp_path):
     assert max_awake.check().startswith("stay: installer's grace")
     calls = _setup_check(monkeypatch, tmp_path, 90, grace={"until": time.time() - 10})
     assert max_awake.check() == "shutdown" and calls
+
+
+def test_grace_never_outlasts_an_expired_emergency():
+    assert max_awake.decide(120, 60, False, False, True, emergency_over=True, grace_min=10) == "shutdown"

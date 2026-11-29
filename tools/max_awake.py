@@ -184,10 +184,11 @@ def decide(uptime_min: Optional[float], limit_min: float, session_active: bool,
         return "stay: remote debug session active"
     if hold:
         return "stay: held for bench work (hold_awake)"
-    if grace_min is not None:
-        return f"stay: installer's grace after field setup ({grace_min:.0f} min left)"
     if emergency and not emergency_over:
         return "stay: emergency mode"
+    # Below emergency: a grace never keeps a unit up past emergency mode's deadline
+    if grace_min is not None and not emergency:
+        return f"stay: installer's grace after field setup ({grace_min:.0f} min left)"
     return "shutdown"
 
 

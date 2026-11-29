@@ -527,44 +527,52 @@ def step_start(ctx: Context) -> StepResult:
 
 HEALTH_GPS_ONLY = 3     # initial_health_check.py --gps-soft: GPS is the only failure
 FINISH_GRACE_MIN = 20   # time for the installer's last checks before max-awake may power off
+FINISH_SHUTDOWN_MARGIN_MIN = 10   # the Witty Pi's shutdown time this long after the grace
 
 
 def finish_grace(ctx: Context) -> None:
-    """Leave the installer FINISH_GRACE_MIN for the readiness report and the data check
-    (guide sections H and I) before the unit powers off by itself: once the hold is
-    off, max-awake.timer would power off a unit that has been up over an hour within
+    """Leave the installer about FINISH_GRACE_MIN for the readiness report and the data
+    check (guide sections H and I) before the unit powers off by itself: once the hold
+    is off, max-awake.timer would power off a unit that has been up over an hour within
     5 minutes, and a schedule applied mid-slot arms the Witty Pi to cut power at the
-    slot's end. Only with max-awake.timer enabled, which then powers it off afterwards
-    (the next schedule slot is armed on the way down)."""
+    slot's end. Writes the max-awake grace, and moves the Witty Pi's shutdown time to
+    FINISH_SHUTDOWN_MARGIN_MIN after the grace, so the hardware still ends the wake if
+    the Pi hangs (the next schedule slot is armed on the way down either way). Only
+    with the max-awake backstop running and its limit above 0."""
     ui = ctx.ui
-    timer = (ctx.run(["systemctl", "is-enabled", "max-awake.timer"], timeout=10).stdout or "").strip()
     from tools import max_awake
-    if timer != "enabled" or max_awake.max_minutes(read_config()) <= 0:
-        ui.say("  The max-awake backstop is off (timer disabled or max_awake_minutes 0), so the unit")
-        ui.say("  keeps the Witty Pi's own shutdown time and may power off at the end of this slot.")
+    enabled = (ctx.run(["systemctl", "is-enabled", "max-awake.timer"], timeout=10).stdout or "").strip()
+    active = (ctx.run(["systemctl", "is-active", "max-awake.timer"], timeout=10).stdout or "").strip()
+    if enabled != "enabled" or active != "active" or max_awake.max_minutes(read_config()) <= 0:
+        ui.say("  The max-awake backstop isn't running (timer not enabled and active, or max_awake_minutes")
+        ui.say("  0), so the unit keeps the Witty Pi's own shutdown time and may power off at the end")
+        ui.say("  of this schedule slot.")
         return
-    until = time.time() + FINISH_GRACE_MIN * 60
+    now = time.time()
+    until = now + FINISH_GRACE_MIN * 60
+    off_at = until + FINISH_SHUTDOWN_MARGIN_MIN * 60
 
     def write():
         os.makedirs(os.path.dirname(max_awake.GRACE_STATE), exist_ok=True)
         with open(max_awake.GRACE_STATE, "w") as f:
             json.dump({"until": until, "by": "field_setup finish", "at": _now()}, f)
-    ctx.change(f"keep the unit on for {FINISH_GRACE_MIN} minutes for your last checks", fn=write)
-    wp = ["bash", "-c", 'PATH="$PATH:/usr/sbin:/sbin"; '
-                        f"cd {shlex.quote(WITTYPI_DIR)} && . ./utilities.sh >/dev/null 2>&1 && "]
-    ok = ctx.change("clear the Witty Pi's shutdown time for now (the schedule's next wake stays armed)",
-                    wp[:2] + [wp[2] + "clear_shutdown_time"], timeout=30)
-    if ok and not ctx.dry_run:
-        got = (ctx.run(wp[:2] + [wp[2] + "get_shutdown_time"], timeout=30,
-                       cwd=os.path.expanduser("~")).stdout or "").strip()
-        if not got.endswith("00 00:00:00"):
-            ui.say(f"  The Witty Pi's shutdown time is still {got or 'unknown'}: the unit may power off "
-                   "at the end of this schedule slot.")
-    if ctx.dry_run:
-        ui.say(f"  (dry run) the unit would stay on at least {FINISH_GRACE_MIN} minutes for your last checks.")
+    if not ctx.change(f"keep the unit on for {FINISH_GRACE_MIN} minutes for your last checks", fn=write):
+        ui.say("  Could not save that: the unit may power off within 5 minutes. Do section H quickly.")
         return
-    ui.say(f"  The unit stays on at least {FINISH_GRACE_MIN} minutes for your last checks (until it has")
-    ui.say("  been on about an hour), then powers itself off and wakes on its schedule.")
+    code = ("import sys; from tools import wittypi_control as w; "
+            f"sys.exit(0 if w.set_shutdown_at({off_at!r}) else 1)")
+    ok = ctx.change(f"move the Witty Pi's shutdown time to {time.strftime('%H:%M', time.localtime(off_at))} "
+                    "(the schedule's next wake stays armed)", [VENV_PY, "-c", code], timeout=60)
+    if ctx.dry_run:
+        ui.say(f"  (dry run) the unit would stay on about {FINISH_GRACE_MIN} to "
+               f"{FINISH_GRACE_MIN + FINISH_SHUTDOWN_MARGIN_MIN} minutes for your last checks.")
+        return
+    if not ok:
+        ui.say("  Could not move the Witty Pi's shutdown time: the unit may power off at the end of")
+        ui.say("  this schedule slot.")
+    ui.say(f"  The unit stays on about {FINISH_GRACE_MIN} to {FINISH_GRACE_MIN + FINISH_SHUTDOWN_MARGIN_MIN} "
+           "minutes for your last checks, then")
+    ui.say("  powers itself off and wakes on its schedule.")
 
 
 def step_health(ctx: Context) -> StepResult:

@@ -19,7 +19,7 @@ import field_setup_steps as fs  # noqa: E402
 #: Commands that change the unit. None may run in a dry run.
 MUTATING = ("sudo", "set_parameter", "--reset", "--rejoin", "--set-from-latest", "connection modify",
             "connection up", "connection down", "--save-correction", "--mode calibrate", "systemd-run",
-            "last_downlink_check", "flood_baseline.py --set", "i2cset", "save_parameters", "clear_shutdown_time")
+            "last_downlink_check", "flood_baseline.py --set", "i2cset", "save_parameters", "set_shutdown_at")
 
 
 class FakeRunner:
@@ -645,7 +645,7 @@ def test_health_with_only_the_gps_failing_is_a_warning(env):
     assert fs.step_health(ctx).status == "fail"
 
 
-def test_finish_leaves_a_grace_and_clears_the_shutdown_time(env, monkeypatch):
+def test_finish_leaves_a_grace_and_moves_the_shutdown_time(env, monkeypatch):
     from tools import max_awake
     grace = env / "max_awake_grace.json"
     monkeypatch.setattr(max_awake, "GRACE_STATE", str(grace))
@@ -654,13 +654,13 @@ def test_finish_leaves_a_grace_and_clears_the_shutdown_time(env, monkeypatch):
     monkeypatch.setattr(fs, "WITTYPI_DIR", str(wittypi))
     regs = {7: 0, 17: 1, 21: 70, 41: 0, 47: 10}
     runner = FakeRunner(_wittypi_rules(regs) + [("is-enabled", "enabled\n", 0),
-                                                ("get_shutdown_time", "00 00:00:00\n", 0)] + NODE)
+                                                ("is-active max-awake.timer", "active\n", 0)] + NODE)
     ctx, ui = ctx_for(["n", "n"], runner)
     fs.step_finish(ctx)
     left = max_awake.grace_left_min(json.loads(grace.read_text()), __import__("time").time())
     assert left is not None and fs.FINISH_GRACE_MIN - 1 < left <= fs.FINISH_GRACE_MIN
-    assert runner.ran("clear_shutdown_time")
-    assert any("stays on at least" in line for line in ui.output)
+    assert runner.ran("set_shutdown_at")
+    assert any("stays on about" in line for line in ui.output)
 
 
 def test_finish_keeps_the_witty_pi_shutdown_without_the_max_awake_timer(env, monkeypatch):
@@ -675,7 +675,7 @@ def test_finish_keeps_the_witty_pi_shutdown_without_the_max_awake_timer(env, mon
                                                 ("is-enabled", "enabled\n", 0)] + NODE)
     ctx, _ = ctx_for(["n", "n"], runner)
     fs.step_finish(ctx)
-    assert not grace.exists() and not runner.ran("clear_shutdown_time")
+    assert not grace.exists() and not runner.ran("set_shutdown_at")
 
 
 @pytest.fixture(autouse=True)
@@ -707,7 +707,8 @@ def _finish_env(env, monkeypatch, cfg=None, extra=()):
     if cfg is not None:
         (env / "repo" / "runtime_config.json").write_text(json.dumps(cfg))
     regs = {7: 0, 17: 1, 21: 70, 41: 0, 47: 10}
-    return FakeRunner(list(extra) + _wittypi_rules(regs) + [("is-enabled", "enabled\n", 0)] + NODE)
+    return FakeRunner(list(extra) + _wittypi_rules(regs) + [("is-enabled", "enabled\n", 0),
+                                                           ("is-active max-awake.timer", "active\n", 0)] + NODE)
 
 
 def test_no_grace_when_max_awake_minutes_is_zero(env, monkeypatch):
@@ -715,7 +716,7 @@ def test_no_grace_when_max_awake_minutes_is_zero(env, monkeypatch):
     runner = _finish_env(env, monkeypatch, cfg={"max_awake_minutes": 0})
     ctx, _ = ctx_for(["n", "n"], runner)
     fs.step_finish(ctx)
-    assert not os.path.exists(max_awake.GRACE_STATE) and not runner.ran("clear_shutdown_time")
+    assert not os.path.exists(max_awake.GRACE_STATE) and not runner.ran("set_shutdown_at")
 
 
 def test_no_grace_when_finish_fails(env, monkeypatch):
@@ -723,7 +724,7 @@ def test_no_grace_when_finish_fails(env, monkeypatch):
     runner = _finish_env(env, monkeypatch, extra=[("is-enabled ticktalk", "disabled\n", 1)])
     ctx, _ = ctx_for(["n", "n"], runner)
     assert fs.step_finish(ctx).status == "fail"
-    assert not os.path.exists(max_awake.GRACE_STATE) and not runner.ran("clear_shutdown_time")
+    assert not os.path.exists(max_awake.GRACE_STATE) and not runner.ran("set_shutdown_at")
 
 
 def test_a_dry_run_finish_leaves_no_grace(env, monkeypatch):
@@ -731,12 +732,27 @@ def test_a_dry_run_finish_leaves_no_grace(env, monkeypatch):
     runner = _finish_env(env, monkeypatch)
     ctx, ui = ctx_for(["n", "n"], runner, dry_run=True)
     fs.step_finish(ctx)
-    assert not os.path.exists(max_awake.GRACE_STATE) and not runner.ran("clear_shutdown_time")
+    assert not os.path.exists(max_awake.GRACE_STATE) and not runner.ran("set_shutdown_at")
     assert any("(dry run) the unit would stay on" in line for line in ui.output)
 
 
-def test_finish_warns_when_the_shutdown_time_stays_set(env, monkeypatch):
-    runner = _finish_env(env, monkeypatch, extra=[("get_shutdown_time", "28 21:12:00\n", 0)])
+def test_finish_warns_when_the_shutdown_time_cant_be_moved(env, monkeypatch):
+    runner = _finish_env(env, monkeypatch, extra=[("set_shutdown_at", "", 1)])
     ctx, ui = ctx_for(["n", "n"], runner)
     fs.step_finish(ctx)
-    assert any("shutdown time is still 28 21:12:00" in line for line in ui.output)
+    assert any("Could not move the Witty Pi's shutdown time" in line for line in ui.output)
+
+
+def test_grace_needs_the_timer_running_not_only_enabled(env, monkeypatch):
+    from tools import max_awake
+    runner = _finish_env(env, monkeypatch, extra=[("is-active max-awake.timer", "inactive\n", 3)])
+    ctx, _ = ctx_for(["n", "n"], runner)
+    fs.step_finish(ctx)
+    assert not os.path.exists(max_awake.GRACE_STATE) and not runner.ran("set_shutdown_at")
+
+
+def test_grace_and_exit_code_constants_agree():
+    from tools import initial_health_check as hc, max_awake
+    assert fs.FINISH_GRACE_MIN + fs.FINISH_SHUTDOWN_MARGIN_MIN <= max_awake.GRACE_MAX_MIN + 10
+    assert fs.FINISH_GRACE_MIN <= max_awake.GRACE_MAX_MIN
+    assert fs.HEALTH_GPS_ONLY == hc.EXIT_GPS_ONLY

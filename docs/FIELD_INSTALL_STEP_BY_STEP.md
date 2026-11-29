@@ -361,7 +361,7 @@ wrong (for example "still held awake", "wittypi-recovery" or "Witty Pi Default
 ON"): choose `r` once; if it fails again, call the team. Don't leave a unit
 whose finish step failed: it may not come back on after a cloudy week.
 
-After this step the unit **stays on for at least 20 minutes** for your last
+After this step the unit **stays on for about 20 to 30 minutes** for your last
 checks (sections H and I), then switches itself off and wakes on its schedule. Go
 straight on to section H. If it has already switched off (the Witty Pi's white
 light blinks every few seconds), skip H and go to section I, step 2.
