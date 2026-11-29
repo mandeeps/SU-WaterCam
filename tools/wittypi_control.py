@@ -198,13 +198,16 @@ def rearm_schedule_unprivileged(now=None, schedule_text=None, set_startup=None, 
             with open(SCHEDULE_FILE_PATH) as f:
                 schedule_text = f.read()
         except OSError:
+            print("⚠️ Schedule not re-armed: no schedule.wpi to read")
             return "-"
     schedule = rb.parse_schedule(schedule_text)
     now = time.time() if now is None else now
     slot = rb.next_on_start(schedule, now + REARM_MARGIN_S) if schedule else None
     if slot is None:
+        print("⚠️ Schedule not re-armed: no usable ON slot in schedule.wpi (empty, or WAIT states)")
         return "-"
     if not (set_startup or set_startup_at)(slot):
+        print("⚠️ Schedule not re-armed: the Witty Pi startup alarm could not be set")
         return "-"
     (clear_shutdown or clear_shutdown_time)()
     return f"{datetime.fromtimestamp(slot):%Y-%m-%d %H:%M:%S}"

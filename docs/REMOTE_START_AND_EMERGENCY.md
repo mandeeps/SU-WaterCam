@@ -84,7 +84,10 @@ so the command arrives before the normal cycle ends.
   (`tools/max_awake.py`) does: 15 minutes plus one `emergency_frequency` past that deadline it turns
   `emergency_mode` off and powers the unit off; the next slot is armed on the way down.
   A unit that sleeps between captures doesn't wait that long: a wake that runs past
-  `max_awake_minutes` (default 60) is powered off with emergency mode left on.
+  `max_awake_minutes` (default 60) is powered off with emergency mode left on. If that
+  unit couldn't arm its next capture (a Witty Pi I2C fault), it stays up capturing until
+  then, and after the power-off it wakes at its next schedule slot, which can be hours
+  away at night: emergency captures pause until then.
 
 ## Older nodes
 

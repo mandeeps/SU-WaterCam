@@ -207,7 +207,8 @@ def decide(uptime_min: Optional[float], limit_min: float, session_active: bool,
         return "stay: held for bench work (hold_awake)"
     if emergency and not emergency_over and not emergency_sleeps:
         return "stay: emergency mode"
-    # Below emergency: a grace never keeps a unit up past emergency mode's deadline
+    # Below emergency: a grace never keeps a unit up past emergency mode's deadline. It
+    # does apply to an emergency unit that sleeps between captures (capped at GRACE_MAX_MIN)
     if grace_min is not None and not (emergency and emergency_over):
         return f"stay: installer's grace after field setup ({grace_min:.0f} min left)"
     return "shutdown"
