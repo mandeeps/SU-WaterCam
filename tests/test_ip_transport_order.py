@@ -902,10 +902,22 @@ class TestNmcli:
         release.assert_called_once_with("cellular")
 
     def test_down_still_active_after_success_is_reported(self):
-        with patch("tools.transmit_ip.subprocess.run", return_value=_proc(0, "activated\n")), \
-             patch("tools.usb_power.release"):
-            with pytest.raises(transmit_ip.CellularDownError):
+        # `nmcli connection down` exits 0, but the connection still shows activated
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append(cmd[:3])
+            if cmd[:3] == ["nmcli", "connection", "down"]:
+                return _proc(0, "")
+            if cmd[:3] == ["nmcli", "-g", "GENERAL.STATE"]:
+                return _proc(0, "activated\n")
+            raise AssertionError(f"unexpected command {cmd}")
+        with patch("tools.transmit_ip.subprocess.run", side_effect=run), \
+             patch("tools.usb_power.release") as release:
+            with pytest.raises(transmit_ip.CellularDownError, match="still active"):
                 transmit_ip.cellular_down("Quectel")
+        assert calls == [["nmcli", "connection", "down"], ["nmcli", "-g", "GENERAL.STATE"]]
+        release.assert_called_once_with("cellular")
 
     def test_down_timeout_with_unknown_state_is_reported(self):
         import subprocess

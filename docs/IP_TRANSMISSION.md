@@ -459,8 +459,8 @@ On by default. Each capture's IP uplink:
    the queued backlog are sent (5 readings or 200 KB a wake on cellular, the
    rest waits; WiFi sends it all). Cellular goes down again once the upload and
    the command poll are done, or on any failure, so Tailscale stops using data.
-   If `nmcli connection down` fails and the connection is still active, the
-   teardown stays owed and the next upload tries again (USB is released
+   If the connection is still active after `nmcli connection down`, or
+   nmcli failed and its state can't be read, the teardown stays owed and the next upload tries again (USB is released
    either way).
    Two uploads can run in one wake: one finding cellular already up uses it, and
    the last one to finish takes it down (`CellularUsers` in

@@ -326,3 +326,10 @@ class TestUplink:
         assert tx.send_uplink.call_args.kwargs["ip_fallback"] is False
         assert "ip_at" in ipf.load()
         m["down"].assert_not_called()
+
+
+def test_failed_ip_queue_check_is_logged(capsys):
+    from tools import wifi_policy
+    with patch("tools.transmit_ip.ip_backlog_pending", side_effect=OSError("disk")):
+        assert wifi_policy._ip_backlog() is False
+    assert "IP queue check failed (disk)" in capsys.readouterr().out

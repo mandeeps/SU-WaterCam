@@ -99,10 +99,12 @@ def _ip_fallback_due() -> bool:
 
 
 def _ip_backlog() -> bool:
+    """Whether the IP queue holds readings to send (apply() calls it once a wake)."""
     try:
         from tools.transmit_ip import ip_backlog_pending
         return ip_backlog_pending()
-    except Exception:
+    except Exception as exc:   # noqa: BLE001
+        print(f"⚠️ WiFi policy: IP queue check failed ({exc}); not keeping WiFi on for it")
         return False
 
 
