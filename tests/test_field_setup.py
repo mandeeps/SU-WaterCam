@@ -420,8 +420,10 @@ def test_wifi_job_reports_a_reachable_site_network(tmp_path, monkeypatch):
 # ── the whole thing, as a rehearsal ─────────────────────────────────────────
 
 def test_a_full_dry_run_rehearsal_changes_nothing(env, monkeypatch):
+    # Default ON off: finish would set it, so the dry run must say so and not run i2cset
+    regs = {7: 0, 17: 0, 21: 70, 41: 0, 47: 10}
     runner = FakeRunner([("rpicam-still", _camera((2592, 1944)), 0), ("--mode log", "cal=3/3/3/3\n", 124),
-                         ("connection show", "Pixel hotspot:802-11-wireless\n", 0)] + NODE)
+                         ("connection show", "Pixel hotspot:802-11-wireless\n", 0)] + _wittypi_rules(regs) + NODE)
     monkeypatch.setattr(fs, "WIGGLE_S", 0.05)
     real_init = fs.Context.__init__
 
@@ -446,6 +448,8 @@ def test_a_full_dry_run_rehearsal_changes_nothing(env, monkeypatch):
     assert set(statuses) == set(fs.STEP_IDS)
     assert "fail" not in statuses.values(), statuses
     assert session.values["site"]["mount_height_m"] == 2.5
+    assert regs[17] == 0 and not runner.ran("i2cset")
+    assert [c for c in session.data["changes"] if "Default ON" in c["what"] and c["dry_run"]]
 
 
 # ── the final check reads the Witty Pi alarms with i2cget on PATH ────────────
@@ -547,3 +551,9 @@ def test_rerun_doesnt_offer_the_lora_rejoin_again(env):
     fs.step_connectivity(ctx)
     rejoin = [d for p, d in asked if "Rejoin" in p]
     assert rejoin == [False]
+
+
+@pytest.fixture(autouse=True)
+def _no_i2c_retry_pause(monkeypatch):
+    from tools import wittypi_settings
+    monkeypatch.setattr(wittypi_settings, "READ_PAUSE_S", 0)

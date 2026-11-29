@@ -1185,7 +1185,11 @@ def step_finish(ctx: Context) -> StepResult:
                    before=wp[st.reg], timeout=15)
     if not ctx.dry_run:
         wp = wps.read(wp_run)
-    ui.say("  Witty Pi settings: " + wps.describe(wp))
+    if len(wps.unread(wp)) == len(wps.SETTINGS):
+        ui.say("  Witty Pi settings: could not be read (is the Witty Pi connected?)")
+    else:
+        ui.say("  Witty Pi settings" + (" (dry run: as they are now)" if ctx.dry_run else "") + ": "
+               + wps.describe(wp))
 
     setup = values.get("setup_connection")
     if setup:

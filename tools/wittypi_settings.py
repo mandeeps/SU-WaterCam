@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional
 
@@ -27,6 +28,9 @@ I2CGET = "/usr/sbin/i2cget"   # not on pi's PATH in an ssh session
 I2CSET = "/usr/sbin/i2cset"
 BUS, ADDR = "1", "0x08"
 REG_POWER_MODE = 7            # read-only: 0 = 5 V into the USB-C input, 1 = 6-30 V input
+# A read can fail while the board is busy (tools/rtc_early_clock.py retries too)
+READ_TRIES = 3
+READ_PAUSE_S = 0.3
 
 Runner = Callable[[List[str]], subprocess.CompletedProcess]
 
@@ -60,13 +64,16 @@ def _default_run(argv: List[str]) -> subprocess.CompletedProcess:
 
 
 def read_register(reg: int, run: Runner = _default_run) -> Optional[int]:
-    r = run([I2CGET, "-y", BUS, ADDR, str(reg)])
-    if r.returncode != 0:
-        return None
-    try:
-        return int((r.stdout or "").strip(), 16)
-    except ValueError:
-        return None
+    for attempt in range(READ_TRIES):
+        if attempt:
+            time.sleep(READ_PAUSE_S)
+        r = run([I2CGET, "-y", BUS, ADDR, str(reg)])
+        if r.returncode == 0:
+            try:
+                return int((r.stdout or "").strip(), 16)
+            except ValueError:
+                pass
+    return None
 
 
 def read(run: Runner = _default_run) -> Dict[int, Optional[int]]:
@@ -102,21 +109,28 @@ def main(argv=None) -> int:
     print(describe(values))
     if unread(values):
         print("Could not read: " + ", ".join(s.name for s in unread(values)) + " (is the Witty Pi connected?)")
-        return 1
     diff = differences(values)
     for s in diff:
         print(f"{s.name}: {values[s.reg]}, needs {s.value} ({s.why})")
     if not diff:
-        print("All as a deployed unit needs.")
-        return 0
+        if not unread(values):
+            print("All as a deployed unit needs.")
+        return 1 if unread(values) else 0
     if not args.apply:
         return 1
+    # Set what could be read, even if another register couldn't: Default ON matters most
     for s in diff:
         r = _default_run(set_command(s))
         print(f"set {s.name} to {s.value}: {'ok' if r.returncode == 0 else 'FAILED ' + (r.stderr or '').strip()}")
-    left = differences(read())
-    print("All as a deployed unit needs." if not left else "Still different: " + ", ".join(s.name for s in left))
-    return 0 if not left else 1
+    after = read()
+    left, missing = differences(after), unread(after)
+    if left:
+        print("Still different: " + ", ".join(s.name for s in left))
+    if missing:
+        print("Could not read: " + ", ".join(s.name for s in missing))
+    if not left and not missing:
+        print("All as a deployed unit needs.")
+    return 0 if not left and not missing else 1
 
 
 if __name__ == "__main__":

@@ -474,20 +474,21 @@ def check_wittypi_settings(ctx: Context) -> List[Check]:
     from tools import wittypi_settings as wps
     values = wps.read(lambda argv: ctx.run(argv))
     missing = wps.unread(values)
-    if len(missing) == len(wps.SETTINGS):
-        return [Check("Witty Pi settings", must(ctx), "could not read the Witty Pi over I2C",
-                      "check it is connected; tools/wittypi_settings.py")]
     out = []
+    # The power mode is the clue to the wiring even when the settings can't be read
+    mode = values.get(wps.REG_POWER_MODE)
+    if mode not in (None, 0):
+        out.append(Check("Witty Pi power mode", "warn", f"{mode}: not the 5 V USB-C input; the voltage "
+                         "thresholds (registers 19, 22) then act", "check the power wiring (guide 1.3.3)"))
+    if len(missing) == len(wps.SETTINGS):
+        return out + [Check("Witty Pi settings", must(ctx), "could not read the Witty Pi over I2C",
+                            "check it is connected; tools/wittypi_settings.py")]
     for s in wps.differences(values):
         out.append(Check(f"Witty Pi {s.name}", s.severity, f"{values[s.reg]}, needs {s.value}: {s.why}",
                          "field_setup.py --step finish, or tools/wittypi_settings.py --apply"))
     for s in missing:
         out.append(Check(f"Witty Pi {s.name}", must(ctx) if s.severity == "fail" else "warn", "could not be read",
                          "tools/wittypi_settings.py"))
-    mode = values.get(wps.REG_POWER_MODE)
-    if mode not in (None, 0):
-        out.append(Check("Witty Pi power mode", "warn", f"{mode}: not the 5 V USB-C input; the voltage "
-                         "thresholds (registers 19, 22) then act", "check the power wiring (guide 1.3.3)"))
     if not out:
         out.append(Check("Witty Pi settings", "pass", wps.describe(values)))
     return out

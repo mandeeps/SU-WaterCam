@@ -371,3 +371,21 @@ def test_unreadable_default_on_fails_once_deployed(unit):
     assert by_name(checks, "Witty Pi settings").status == "fail"
     checks = rc.run_checks(make(unit, stage="deployed", wittypi={17: None}))
     assert by_name(checks, "Witty Pi Default ON").status == "fail"
+
+
+@pytest.fixture(autouse=True)
+def _no_i2c_retry_pause(monkeypatch):
+    from tools import wittypi_settings
+    monkeypatch.setattr(wittypi_settings, "READ_PAUSE_S", 0)
+
+
+def test_power_mode_reported_even_when_the_settings_cant_be_read(unit):
+    checks = rc.run_checks(make(unit, wittypi={7: 1, 17: None, 21: None, 41: None, 47: None}))
+    assert by_name(checks, "Witty Pi power mode").status == "warn"
+    assert by_name(checks, "Witty Pi settings").status == "warn"
+
+
+def test_a_failed_i2c_read_is_retried(unit):
+    from tools import wittypi_settings as wps
+    answers = iter([subprocess.CompletedProcess([], 1, "", "busy"), subprocess.CompletedProcess([], 0, "0x01\n", "")])
+    assert wps.read_register(17, lambda argv: next(answers)) == 1
