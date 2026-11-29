@@ -90,8 +90,8 @@ arr = np.array(flat, dtype=np.uint8).reshape((height, width))
 
 JBIG-style adaptive coding (encoder and reference decoder: `tools/bitmap_cm.py`).
 Every pixel, in raster order (row 0 left to right, then row 1, ...), is one
-binary decision coded with a probability that depends on 10 neighbours already
-decoded. Neighbours outside the image are 0.
+binary decision coded with a probability that depends on 10 neighbors already
+decoded. Neighbors outside the image are 0.
 
 - **Context** (10 bits, first listed = most significant): row `y-2` at `x-1, x, x+1`;
   row `y-1` at `x-2, x-1, x, x+1, x+2`; row `y` at `x-2, x-1`.

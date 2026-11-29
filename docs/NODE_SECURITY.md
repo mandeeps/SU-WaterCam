@@ -74,7 +74,7 @@ Do these the same day, in this order:
    devices share.
 5. **Note it** in the deployment log: when, where, and what was done.
 
-A recovered unit is reflashed from the release image before it goes back out, with a
+A recovered unit is reflashed from a clean SD image before it goes back out, with a
 new Tailscale login, token, `pi` password and LoRaWAN keys.
 
 ## Software updates

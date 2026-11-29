@@ -11,7 +11,7 @@ The settings themselves are defined once, in `tools/config_schema.py`: the runti
 | `~/SU-WaterCam/lora_config.json` | Legacy: no longer written. Read only for old `lora_sf_*` values until `runtime_config.json` has a `lora_queue` section (below). | Yes (git-ignored) |
 | `~/SU-WaterCam/bno055_calibration.json`, `config/camera_calibration.json`, `images/registration_transform.json` | Calibration and the registration cache | Yes |
 | `config/*.service` | Service command lines and `Environment=`. Installed into `/etc/systemd/system`. | Reinstalled from the repo by the update steps |
-| `/etc/watercam/` | Two bench flag files (below) | Yes (outside the repo) |
+| `/etc/watercam/` | Flag files (below), `bench-unit` and `release_signers` | Yes (outside the repo) |
 | `/run/…`, `/tmp/…` | Per-boot markers and caches; not settings | No (cleared at boot) |
 
 **Remote** in the tables below means the parameter is settable by a downlink (LoRa or IP), with the command code. **Local** means `set_parameter()` on the node accepts it, but no downlink maps to it. **File** means it is edited in the file only, because `set_parameter()` refuses keys outside its parameter list.
@@ -30,15 +30,17 @@ Defaults are the code's (`tools/lora_runtime_integration.py` `_DEFAULT_PARAMS`, 
 | `monitoring_frequency` | 60; 1–10080 min | 60 | ticktalk_main; written by schedule_control | remote, via `15 95` | guide 1.5 |
 | `emergency_frequency` | 10; 1–240 min | 10 | ticktalk_main, emergency_sleep, photo_interval_watcher, max_awake | remote `13 93` | guide 1.5, REMOTE_START_AND_EMERGENCY |
 | `photo_interval` | 60; 30–1440 s | 60 | ticktalk_main, photo_interval_watcher | local | guide 1.5 |
-| `neighborhood_emergency_frequency` | 30; 1–1440 min | 30 | ticktalk_main | remote `14 94` | guide 1.5 |
+| `neighborhood_emergency_frequency` (the neighborhood emergency interval; remote `14 94` calls it the flood-code interval) | 30; 1–1440 min in the file, the remote command accepts 1–240 | 30 | ticktalk_main | remote `14 94` | guide 1.5 |
 | `emergency_mode` | false | false | ticktalk_main, emergency_sleep, max_awake, bitmap_policy, lora handler | remote `21 91` on, `99 99` off | REMOTE_START_AND_EMERGENCY, IP_TRANSMISSION |
-| `emergency_max_hours` | 24; 0–168 (0 = no expiry) | — | wittypi_control, max_awake, emergency_sleep | remote, in `21 91` | REMOTE_START_AND_EMERGENCY, guide |
+| `emergency_max_hours` | 24; 0–168 (0 = no expiry) | — | wittypi_control, max_awake, emergency_sleep | remote, in `21 91` (a nonzero HH also overwrites it) | REMOTE_START_AND_EMERGENCY, guide |
 | `emergency_since` | (timestamp) | — | wittypi_control, max_awake, emergency_sleep | set by `21 91` | REMOTE_START_AND_EMERGENCY |
 | `emergency_sleep` | true | — | emergency_sleep | local | REMOTE_START_AND_EMERGENCY, POWER_ANALYSIS (not in the guide 1.5 table) |
 | `debug_mode` | false | false | ticktalk_main (status prints, read live), debug_status_command | local | guide 1.5 |
 | `auto_shutdown_enabled` | true | true | ticktalk_main, `atomic_increment_iteration_count` | local | template only |
 | `shutdown_iteration_limit` | 3; 1–100 | 3 | ticktalk_main, photo_interval_watcher | local | POWER_ANALYSIS, SETUP_MODE_DESIGN (no table entry) |
 | `max_awake_minutes` | 60 (0 = off) | 60 | max_awake | file | guide 1.9 |
+| `lora_time_sync` | on (`on` or `off`) | — | lora_time | local | TIME_SYNC |
+| `lora_time_bias_s` | 0.21; -2 to 2 s | — | lora_time | local | TIME_SYNC |
 | `hold_awake` | false | — | max_awake | local | guide 1.9: keeps the unit up for bench work (replaces `/etc/watercam/hold-awake`) |
 | `data_retention_days` | 0; 0–365 (0 = keep all) | 0 | ticktalk_main, data_retention | local | guide 1.9.1 |
 | `storage_low_free_pct` / `storage_target_free_pct` | 20 / 30 % | — | data_retention | file | guide 1.9.1 |
@@ -85,7 +87,7 @@ Described in WITTYPI_SCHEDULING "Recovery boot".
 
 | Key | Default | Notes |
 |---|---|---|
-| `enabled` | true | The behaviour is described; the key is not named |
+| `enabled` | true | The behavior is described; the key is not named |
 | `min_delay_minutes` | 120 | |
 | `fallback_delay_minutes` | 120 | Not described |
 | `scheduled_wake_window_minutes` | 20 | |
@@ -129,7 +131,7 @@ It is no longer written. LoRa commands go to `runtime_config.json` through the d
 
 | File | What | Described in |
 |---|---|---|
-| `runtime_config.example.json` | The template for `runtime_config.json`. Lacks about ten keys the code reads (marked "—" in the Template column above). | guide 1.5 |
+| `runtime_config.example.json` | The template for `runtime_config.json`. Lacks about a dozen keys the code reads (marked "—" in the Template column above). | guide 1.5 |
 | `bno055_calibration.json` | IMU calibration (path override: `WATERCAM_CALIB_FILE`) | IMU_CALIBRATION, guide 1.7 |
 | `config/camera_calibration.json` | Lens calibration | CAPTURE_PIPELINE_NOTES, guide 1.8 |
 | `images/registration_transform.json` | Cached optical-to-thermal registration | guide 1.5 |
@@ -139,10 +141,12 @@ It is no longer written. LoRa commands go to `runtime_config.json` through the d
 
 | Path | Effect | Described in |
 |---|---|---|
-| `/etc/watercam/hold-awake` | Old switch for `hold_awake`; still honoured | guide 1.9 |
-| `/etc/watercam/usb-on-at-boot` | Old switch; still honoured. Instead: `systemctl mask usb-power-off.service` | guide 1.9 |
+| `/etc/watercam/hold-awake` | Old switch for `hold_awake`; still honored | guide 1.9 |
+| `/etc/watercam/usb-on-at-boot` | Old switch; still honored. Instead: `systemctl mask usb-power-off.service` | guide 1.9 |
+| `/etc/watercam/release_signers` | The allowed signers for release tags (public keys, installed from `config/release_signers`); read by `git` when verifying a tag | RELEASES |
+| `/etc/watercam/bench-unit` | Marks a bench unit so `pytest --hardware` tests run; never create it on a deployed unit | BENCH_HARDWARE_TESTS |
 
-New switches go in `runtime_config.json` or the systemd unit, not in `/etc`. These two have been replaced (`hold_awake`; masking `usb-power-off.service`, because it runs too early in boot to read the config). The old files are still honoured for now: drop them once no unit uses them.
+New switches go in `runtime_config.json` or the systemd unit, not in `/etc`. These two have been replaced (`hold_awake`; masking `usb-power-off.service`, because it runs too early in boot to read the config). The old files are still honored for now: drop them once no unit uses them.
 
 ## Environment variables
 
@@ -181,11 +185,9 @@ These are listed so a reader of `/run` and `/tmp` knows what they are:
 
 ## To review later
 
-1. **Template vs code defaults:** `emergency_frequency` is 10 in both. The template lacks `emergency_sleep`, `bitmap_*`, `storage_*`, `gps_*`, `wifi_when_lora_healthy` and `lora_min_margin_db`.
-2. **`lora_config.json` duplicates:** resolved. The file is no longer written, and its copies are ignored (`lora_queue` section above).
-3. **No effect:** resolved. `max_retransmissions`, `backup_enabled` and `compression_level` have been removed (`set_parameter` now refuses them; an existing unit's file may still hold them, harmlessly).
-4. **The `wittypi_*` keys:** only a last resort, used when emergency mode ends with no `schedule.wpi` and no fallback schedule. The repo's daylight preset is always a fallback, so in practice they are never used. `ticktalk_main.get_wittypi_schedule_config` is not called from the graph. They can go when ticktalk_main is next rebuilt.
-5. **Reserved:** `ip_upload.downlink_poll_interval_s` (deployments without Tailscale), and mDot store-and-forward (not built).
-6. **Missing descriptions:** `lora_sf_*`, `recovery_boot.fallback_delay_minutes`, `flood_baseline_water_pct`, `WATERCAM_CALIB_FILE`, `ip_upload.max_queue_*`, and the ticktalk `-d`/`-s` flags.
-7. **The two `/etc/watercam` flag files:** replaced (see Flag files); remove the fallback once no unit uses them.
-8. **After #256:** add `WATERCAM_DEBUG` to the environment table, and note that `debug_mode` also controls the LoRa handler's `DEBUG:` lines and the per-poll GPS lines, read once per process.
+1. **Template vs code defaults:** `emergency_frequency` is 10 in both. The template lacks `emergency_sleep`, `lora_time_sync`, `lora_time_bias_s`, `bitmap_*`, `storage_*`, `gps_*`, `wifi_when_lora_healthy` and `lora_min_margin_db`.
+2. **The `wittypi_*` keys:** only a last resort, used when emergency mode ends with no `schedule.wpi` and no fallback schedule. The repo's daylight preset is always a fallback, so in practice they are never used. `ticktalk_main.get_wittypi_schedule_config` is not called from the graph. They can go when ticktalk_main is next rebuilt.
+3. **Reserved:** `ip_upload.downlink_poll_interval_s` (deployments without Tailscale), and mDot store-and-forward (not built).
+4. **Missing descriptions:** `lora_sf_*`, `recovery_boot.fallback_delay_minutes`, `flood_baseline_water_pct`, `WATERCAM_CALIB_FILE`, `ip_upload.max_queue_*`, and the ticktalk `-d`/`-s` flags.
+5. **After #256:** add `WATERCAM_DEBUG` to the environment table, and note that `debug_mode` also controls the LoRa handler's `DEBUG:` lines and the per-poll GPS lines, read once per process.
+6. **`neighborhood_emergency_frequency` range:** the file and `set_parameter` accept 1–1440 min (`tools/config_schema.py`), but the remote command `14 94` accepts only 1–240 (`FLOOD_CODE_MINUTES` in `tools/transmit_ip.py`). Decide whether to align them.

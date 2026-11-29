@@ -14,7 +14,7 @@ The BNO055 has no internal non-volatile memory. Calibration offsets must be save
 
 **Calibration is split into two stages because of the pole installation constraint:**
 
-- **Stage 1 (pre-mount)** (the gyroscope and accelerometer indoors at the bench; the compass at the site, before mounting, in `tools/field_setup.py`'s compass step) captures the magnetic signature of the camera box's own hardware — PCB traces, connectors, screws, the Raspberry Pi. This requires free rotation of the box and cannot be done once it is fixed to a pole.
+- **Stage 1 (pre-mount)** (the gyroscope and accelerometer indoors at the bench; the compass at the site, before mounting, in `tools/field_setup.py`'s compass step) captures the magnetic signature of the camera box's own hardware — the wiring, connectors, screws, the Raspberry Pi. This requires free rotation of the box and cannot be done once it is fixed to a pole.
 - **Stage 2 (post-mount)** measures the residual heading error introduced by the mounting pole and local environment. This must be done after installation because the pole itself distorts the local magnetic field.
 
 ---
@@ -22,7 +22,7 @@ The BNO055 has no internal non-volatile memory. Calibration offsets must be save
 ## What you need
 
 **For Stage 1 (pre-mount):**
-- Assembled HazMapper unit (fully populated PCB, all components installed)
+- Assembled HazMapper unit (all components installed and wired)
 - Raspberry Pi powered and running
 - Outdoor location away from metal furniture, power supplies, and electrical panels
 - Laptop or SSH session to run the calibration script
@@ -51,7 +51,8 @@ Calibrate the unit fully assembled and powered as deployed (battery in place, an
 
 ```bash
 cd /home/pi/SU-WaterCam
-python tools/bno055_calibration.py \
+# unit_config_UFO006.json is the unit's config file from the field deployment guide
+venv/bin/python tools/bno055_calibration.py \
   --unit-config unit_config_UFO006.json \
   --mode calibrate
 ```
@@ -148,7 +149,7 @@ print(f"True bearing: {bearing:.2f}°")
 ### 2.2 Run mount mode
 
 ```bash
-python tools/bno055_calibration.py \
+venv/bin/python tools/bno055_calibration.py \
   --unit-config unit_config_UFO006.json \
   --mode mount \
   --known-bearing 70.3 \
@@ -205,7 +206,7 @@ The Earth's magnetic field drifts slowly (~0.1°/year at Syracuse, NY). Annual S
 ## Checking calibration status at any time
 
 ```bash
-python tools/bno055_calibration.py \
+venv/bin/python tools/bno055_calibration.py \
   --unit-config unit_config_UFO006.json \
   --mode log \
   --interval 2

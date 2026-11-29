@@ -276,9 +276,9 @@ FLIR Lepton 3.5 — Side View (with shutter)
 > **The Lepton module as a whole must never enter a coating process.** Remove from socket before board coating. Reinstall after coating is fully cured and masking removed.
 
 **Official Resources**
-- Engineering Datasheet Rev 400: Teledyne FLIR Doc. # 500-0771-01-09 (on file at `Docs/instructions/`)
+- Engineering Datasheet Rev 400: Teledyne FLIR Doc. # 500-0771-01-09 (on file in the team documentation repository, `instructions/`)
 - Mechanical IDD for Lepton 3.5: 500-0771-41 (request from Teledyne FLIR)
-- Breakout board schematic: `Docs/instructions/FLIR_Lepton_Breakout_Board_V2_Schematic-16912.pdf`
+- Breakout board schematic: (team documentation repository) `instructions/FLIR_Lepton_Breakout_Board_V2_Schematic-16912.pdf`
 
 ---
 
@@ -342,9 +342,9 @@ Lepton Breakout Board V2.0 — Top View (29.5 mm × 29.0 mm)
 > **Lepton module itself:** Remove from socket before coating. Do not coat. Reinstall after curing.
 
 **Official Resources**
-- Breakout board datasheet: `Docs/instructions/Lepton Camera Breakout Board-V2.0-Datasheet-US.pdf`
-- Schematic: `Docs/instructions/FLIR_Lepton_Breakout_Board_V2_Schematic-16912.pdf`
-- Getting started guide: `Docs/instructions/Getting started with the Raspberry Pi and Breakout Board V2.0.pdf`
+- Breakout board datasheet: (team documentation repository) `instructions/Lepton Camera Breakout Board-V2.0-Datasheet-US.pdf`
+- Schematic: (team documentation repository) `instructions/FLIR_Lepton_Breakout_Board_V2_Schematic-16912.pdf`
+- Getting started guide: (team documentation repository) `instructions/Getting started with the Raspberry Pi and Breakout Board V2.0.pdf`
 
 ---
 
@@ -446,9 +446,9 @@ Dorhea IR-Cut Camera — Top View (approximate)
 
 **Official Resources**
 - BNO055 Datasheet (Bosch Sensortec): https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bno055-ds000.pdf
-- BNO08X Datasheet Rev 1.17 (CEVA/Hillcrest): `Docs/instructions/BNO080_085-Datasheet.pdf`
-- Adafruit BNO085 breakout guide: `Docs/instructions/Adafruit-9-DOF-orientation-IMU-fusion-breakout-BNO085.pdf`
-- Calibration procedure: `Docs/instructions/BNO080-BNO085-Sensor-Calibration-Procedure.pdf`
+- BNO08X Datasheet Rev 1.17 (CEVA/Hillcrest): (team documentation repository) `instructions/BNO080_085-Datasheet.pdf`
+- Adafruit BNO085 breakout guide: (team documentation repository) `instructions/Adafruit-9-DOF-orientation-IMU-fusion-breakout-BNO085.pdf`
+- Calibration procedure: (team documentation repository) `instructions/BNO080-BNO085-Sensor-Calibration-Procedure.pdf`
 
 ---
 
@@ -496,7 +496,7 @@ AHT20 DFN-6 (3 mm × 3 mm) — Top View
 **Official Resources**
 - Datasheet (Aosong official): https://www.aosong.com/userfiles/files/media/Data%20Sheet%20AHT20.pdf
 - SparkFun mirror: https://cdn.sparkfun.com/assets/d/2/b/e/d/AHT20.pdf
-- Adafruit guide: `Docs/instructions/Adafruit-AHT20_TempHumiditySensor.pdf`
+- Adafruit guide: (team documentation repository) `instructions/Adafruit-AHT20_TempHumiditySensor.pdf`
 
 ---
 

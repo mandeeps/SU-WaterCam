@@ -46,8 +46,8 @@ category `18`, command `98`, value `NN`, read as hex.
 ## Session actions
 
 While a session is up, the admin can ask the node to do one thing and get a short
-answer over LoRa. Step 1 has one action, the status check; collect logs, test
-capture and restart service will use the same dispatch (`ACTIONS` in
+answer over LoRa. Currently there is one action, the status check; collect logs, test
+capture and restart service would use the same dispatch (`ACTIONS` in
 `tools/remote_debug.py`).
 
 **Command:** `1A 9A II AA` in a command frame (`[seq] 1A 9A II AA`, e.g. `00 1A 9A 0C 01`
@@ -180,9 +180,7 @@ boots caused by power returning, not switch presses.
 
 ```bash
 cd ~/SU-WaterCam
-sudo cp config/remote-debug.service config/remote-debug.timer config/remote-debug.path /etc/systemd/system/
-sudo cp config/doas.conf /etc/doas.conf
+sudo tools/install_system.py --apply   # installs the units and doas.conf (checked with `doas -C` first)
 mkdir -p data/remote_debug_actions   # optional: the node creates it on the first action
-sudo systemctl daemon-reload && sudo systemctl enable --now remote-debug.timer remote-debug.path
 sudo systemctl restart lora_daemon
 ```

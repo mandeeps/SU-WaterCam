@@ -213,7 +213,7 @@ than hex.
 | `01 06` | `move_threshold` | 4 | uint32 bool: 1 while the unit is away from its mount position (`tools/gps_home.py`) |
 | `04 01` | `gps_block` | 8 | int32 lat\_microdeg, int32 lon\_microdeg |
 | `04 02` | `gps_fix_age_s` | 4 | uint32 seconds: 0 for a live fix, more for the saved one (`tools/get_gps.py`) |
-| `04 03` | `gps_move_distance_m` | 4 | uint32 metres from the mount position, once it's known |
+| `04 03` | `gps_move_distance_m` | 4 | uint32 meters from the mount position, once it's known |
 | `05 01` | `temperature_c` | 2 | int16 (value × 100) |
 | `06 01` | `humidity_pct` | 1 | uint8 (0–100) |
 | `07 17` | `camera_flood_detect` | 4 | uint32 bool: water % ≥ baseline + `area_threshold`; only when `camera_flood_detection_enabled` and a baseline is set (`tools/flood_baseline.py`) |
@@ -299,7 +299,7 @@ packets queued without a known data rate use 51-byte chunks. The drain skips an
 entry with a payload over the limit and sends smaller ones behind it. After one
 send runs into the 75 s deadline, the rest of that wake's LoRa payloads are
 queued without trying (`tools/lora_send.py`). The stage threshold (`09 29`) is a
-u16 in centimetres; `0A 02` is no longer sent.
+u16 in centimeters; `0A 02` is no longer sent.
 
 ---
 
@@ -374,6 +374,14 @@ Manually set the transport type for a device.
 
 Usually not needed — `/ip/uplink` sets `transport_type = "ip"` automatically.
 
+### Other endpoints the field setup tool uses
+
+- `GET /ip/auth-status`: which units have an IP token, and whether the server enforces them.
+- `POST /ip/devices/{id}/reference-photo`: upload the reference photo.
+- `PUT /ip/devices/{id}/calibration`: store the unit's calibration.
+
+See the API repository's `docs/IP_TRANSPORT.md` for their request and response formats.
+
 ---
 
 ## Running the Tests
@@ -385,14 +393,15 @@ python tests/test_ip_upload.py
 # Or with pytest:
 pytest tests/test_ip_upload.py -v
 
-# Point at a different server:
+# WATERCAM_SERVER_URL must point at a test server, never production.
+# Without it the live tests skip.
 WATERCAM_SERVER_URL=http://192.168.1.50:8000 python tests/test_ip_upload.py
 
-# Use a different device ID (avoids polluting production data):
+# Use a different device ID (avoids polluting the server's data):
 WATERCAM_DEVICE_ID=test-device-ci python tests/test_ip_upload.py
 ```
 
-The tests **skip** (rather than fail) if the server is unreachable, so they are
+The live tests **skip** (rather than fail) if `WATERCAM_SERVER_URL` is not set or the server is unreachable, so they are
 safe to include in CI pipelines where the API may not be running.
 
 Tests that create real readings in InfluxDB/SQLite — the `device_id` used during
@@ -419,10 +428,9 @@ URL and device ID come from `runtime_config.json`.
 
 Two `@SQify` functions have been added to `ticktalk_main.py`:
 
-### `ip_uplink_transmit(bitmap, sensor_tracker)` (line ~1496)
+### `ip_uplink_transmit(bitmap, sensor_tracker)` 
 
-Collects a subset of sensor data (AHT20 temperature/humidity, GPS, WittyPi
-battery, flood bitmap, flood detect flag, and runtime threshold parameters),
+Collects a subset of sensor data (AHT20 temperature/humidity, GPS, battery percent (only when `battery_manager` has a real reading, which no unit does now), flood bitmap, flood detect flag, and runtime threshold parameters),
 encodes it as field-coded hex, and POSTs to `/ip/uplink`.  IMU orientation
 is intentionally omitted (no `03 01` field code).  Called from `ttmain` immediately
 after `lora_return`:
@@ -441,7 +449,8 @@ and vice versa.
 
 On by default. Each capture's IP uplink:
 
-1. **LoRa.** While the mDot is joined (`AT+NJS?` through the LoRa daemon), the
+1. **LoRa.** While a LoRa link check this boot found the link healthy (margin at
+   least `lora_min_margin_db`, default 5 dB; being joined is not enough), the
    IP uplink is skipped, and a cellular session left up is taken down. The IP
    queue is still sent on such a wake (`tools/ip_backlog.py`), so readings only
    IP holds don't age out (`max_queue_age_days`): over WiFi whenever it is
@@ -526,12 +535,13 @@ kept as the last resort for **data**, not power: a wake over cellular used
 Tailscale ([CELLULAR_DATA.md](CELLULAR_DATA.md)).
 
 **Effect on the other units:** with the defaults, units with `ip_upload.enabled`
-stop sending over IP while their LoRa is joined.
+stop sending over IP while their LoRa link is healthy (margin at least
+`lora_min_margin_db`); a unit with a weak link still sends over IP every wake.
 
 **Sensor data collected:**
 - AHT20: `temperature_celsius` → field code `05 01`, `relative_humidity` → `06 01`
 - GPS: `gps_lat` / `gps_lon` → field code `04 01`
-- WittyPi: `battery_voltage` converted to % → field code `02 01`
+- Battery percent (`battery_manager`, only when it has a real state-of-charge reading; otherwise left out) → field code `02 01`
 - Bitmap: contents → field code `08 18`; water % of the mask → `07 37`; flood detected / growing (when enabled) → `07 17` / `07 27`
 - Runtime params: area/stage thresholds, frequencies → field codes `09 19`–`09 59`
 
@@ -581,7 +591,7 @@ the 12 hours, so the defaults mean at most about two uploads (~180 KB) a day
 while LoRa can't carry bitmaps; a unit with WiFi in range costs no SIM data. Raise
 `ip_fallback_after_hours` on a unit with little SIM data left, or set it to 0.
 
-### `ip_downlink_poll_and_apply(lora_init)` (line ~1647)
+### `ip_downlink_poll_and_apply(lora_init)` 
 
 Polls `/ip/downlink/{device_id}` at the start of each wake cycle and applies
 any pending parameter-update commands (each acked, see above).  Called after `initialize_lora_integration`
@@ -612,7 +622,7 @@ ip_downlink = ip_downlink_poll_and_apply(lora_init)  # NEW
 | `99 99` | emergency mode off | no value | `emergency_mode` |
 | `50 01` | status request | no value; the ack is the status reply | none |
 
-Unrecognised codes are logged and ignored — forward-compatible with new server
+Unrecognized codes are logged and ignored — forward-compatible with new server
 commands.
 
 ### Enabling IP in the main application

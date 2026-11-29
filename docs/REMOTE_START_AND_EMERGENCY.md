@@ -5,7 +5,7 @@ Two separate commands, each with one meaning whatever the Pi's power state.
 | Downlink (fPort 10) | Meaning | Who handles it |
 |---|---|---|
 | `!` (0x21, exactly one byte) | **Remote start**: power a sleeping Pi on | The mDot. If the Pi is off (GPIO5/PA_6 low) it pulses the Witty Pi switch (PB_1, 1.5 s); if the Pi is on it does nothing. It never forwards the byte. |
-| `[seq] 21 91 HH` | **Emergency mode on** for `HH` hours (hex, `01`–`A8`, so up to 168 h); `21 91 00` uses `emergency_max_hours` (default 24) | The node, over LoRa or IP. It acks with its status (`{"ak":seq,"dbg":1,"em":1,...}`). |
+| `[seq] 21 91 HH` | **Emergency mode on** for `HH` hours (hex, `01`–`A8`, so up to 168 h); `21 91 00` uses `emergency_max_hours` (default 24; a nonzero `HH` is also stored as the new `emergency_max_hours`, so a later `21 91 00` uses that value) | The node, over LoRa or IP. It acks with its status (`{"ak":seq,"dbg":1,"em":1,...}`). |
 | `[seq] 99 99` | **Emergency mode off** | The node, over LoRa or IP. It acks with its status. |
 
 `21 91` and `99 99` are command frames: a leading `seq` byte, then the blocks

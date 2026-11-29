@@ -50,7 +50,7 @@ join them to a short run of 20 AWG wire instead.
    heat and flux stay away from the Pi.
 2. **Cut the far-end plug (USB-C or micro-USB) off the Y-cable,** leaving enough cable to reach P2
    with some slack.
-3. **Identify the wires with the meter,** not by colour. Plug the USB-A ends
+3. **Identify the wires with the meter,** not by color. Plug the USB-A ends
    into the battery and measure: 5 V wire to ground wire should read about
    +5.1 V. Then plug in **one USB-A leg at a time** and measure again: both
    legs must carry 5 V. Some older Y-cables carry power on only one leg (the
@@ -65,7 +65,7 @@ join them to a short run of 20 AWG wire instead.
 6. **Solder** the 5 V wire to the **5V** pad and the ground wire to the
    **GND** pad, from the top of the board. Leave VIN empty. Slide heat-shrink
    over each joint if it fits, or cover the joints with a dab of hot glue.
-7. **Strain relief:** tie the cable down within a few centimetres of P2, so a
+7. **Strain relief:** tie the cable down within a few centimeters of P2, so a
    pull on the cable can't reach the solder joints.
 8. **Cover the USB-C socket** with tape and write "do not use" on it.
    Plugging a charger in there would feed it against the battery.

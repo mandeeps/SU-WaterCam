@@ -174,7 +174,7 @@ The existing `config/gps.service` has:
 Requires=network-online.target
 After=network-online.target
 ```
-This gates GPS initialisation on network connectivity, so GPS never starts when
+This gates GPS initialization on network connectivity, so GPS never starts when
 the SIM is exhausted.
 
 ### Replacement: `quectel-gnss.service`
