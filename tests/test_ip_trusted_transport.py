@@ -10,7 +10,7 @@ import tools.transmit_ip as tip
 
 
 @pytest.mark.parametrize("url,ok", [
-    ("http://ist-rs-ccaicedo.taild7822.ts.net:8000", True),
+    ("http://server.example.ts.net:8000", True),
     ("http://100.101.102.103:8000", True),
     ("http://[fd7a:115c:a1e0::1]:8000", True),
     ("https://api.example.org", True),

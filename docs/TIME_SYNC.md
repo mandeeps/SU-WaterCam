@@ -6,8 +6,8 @@ the Witty Pi's own timekeeping, and the Witty Pi software turns NTP off itself
 (`timedatectl set-ntp 0` when it copies the RTC to the system clock).
 
 The rule: the clock takes the **first trustworthy source** that answers, and a
-later source replaces it only when the two disagree by more than the later
-one's own error. When they disagree, IP and GPS time win over LoRa time. A unit
+later source replaces it only when the two disagree by more than a tolerance
+(`CLOCK_TOLERANCE_S` in `tools/transmit_ip.py`, 2 s for network and server time). When they disagree, IP and GPS time win over LoRa time. A unit
 with an unreliable LoRa link (006) still gets LoRa time when an answer gets
 through, which is as accurate as on a strong link, and otherwise falls through
 to IP time; no setting is needed for that.
@@ -98,7 +98,7 @@ ChirpStack's deduplication delay changes, or to about 0 if a unit's gateway
 sends GPS timestamps; the GPS fixes in the time sync log show what is left. With
 the bias taken out, LoRa time is good to about 10 ms on 005.
 
-The API server runs NTP (systemd-timesyncd, offset under 1 ms when checked);
+The API server runs NTP (systemd-timesyncd; offset under 1 ms when last checked, date not recorded);
 ChirpStack runs on a different server, whose clock was only checked this way (above).
 
 The answer is authenticated by the device's LoRaWAN session keys and uses no

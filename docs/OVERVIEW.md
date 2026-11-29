@@ -2,7 +2,7 @@
 
 A map of what one HazMapper unit does, in order, and where each part lives in
 this repository. It points to the detailed docs and does not repeat them. Each
-statement was checked against the code on 2026-11-14.
+statement was checked against the code on 2026-11-14; later changes may not be reflected yet.
 
 A unit sleeps most of the time. The Witty Pi powers the Pi on at scheduled
 times. The Pi takes photos, makes a flood mask, sends the result, and shuts
@@ -14,7 +14,7 @@ itself down.
 |---|---|---|
 | Raspberry Pi 4B | runs everything below | |
 | Witty Pi 4 | RTC, wake schedule, cuts power to the Pi while it sleeps | `tools/witty_pi_4.py`, `tools/wittypi_control.py` |
-| Camera with a motorised IR-cut (NIR) filter (a generic third-party CSI camera, not an official Raspberry Pi camera) | two frames per capture, filter in and out | `tt_take_photos.py`, [NIR_FILTER.md](NIR_FILTER.md) |
+| Camera with a motorized IR-cut (NIR) filter (a generic third-party CSI camera, not an official Raspberry Pi camera) | two frames per capture, filter in and out | `tt_take_photos.py`, [NIR_FILTER.md](NIR_FILTER.md) |
 | FLIR Lepton 3.5 thermal camera | thermal band | `tt_take_photos.flir`, `lepton/` |
 | BNO055 IMU, AHT20 temperature and humidity (no unit uses a BNO085; it is being evaluated: same sensor, different firmware that reports some values more directly, and a driver exists) | pose, temperature, humidity | `tools/bno055_imu.py`, `tools/aht20_temperature.py` |
 | Quectel modem with GNSS | cellular uplink and GPS, normally powered off | `tools/usb_power.py`, `tools/get_gps.py`, `tools/gps_window.py` |
@@ -44,7 +44,7 @@ Build steps are in [README.md](../README.md); the install of the software is
 
 1. The Witty Pi powers the Pi on at the next slot of `~/wittypi/schedule.wpi`.
    The schedule follows the sun by default and can be set from the dashboard per
-   node or per neighbourhood (command `15 95`, `tools/schedule_control.py`,
+   node or per neighborhood (command `15 95`, `tools/schedule_control.py`,
    `tools/sun.py`); if the node has no position it uses a fixed fallback window.
    See [WITTYPI_SCHEDULING.md](WITTYPI_SCHEDULING.md) and
    [SYSTEM_REFERENCE.md](SYSTEM_REFERENCE.md#wake-schedule-15-95).
@@ -146,7 +146,7 @@ move) is marked in `capture_status.json` (`tools/capture_status.py`,
   `tools/field_setup_steps.py` and the deployment guide's manual step both use
   2592×1944, and the camera calibration (`tools/calibrate_node.py`) is made at it
   too, and the setup step warns if the photo comes out at any other size. The
-  reference photo is a normal colour photo: the setup step sets the IR-cut filter
+  reference photo is a normal color photo: the setup step sets the IR-cut filter
   in (GPIO 21 low) for it, because a released pin leaves the filter out. The
   small `rpicam-still` scripts (`tools/fast_photo.sh`, `tools/take_two_photos.sh`)
   ask for 2592×1944 as well; a photo at another size would not match the

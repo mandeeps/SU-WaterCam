@@ -49,7 +49,7 @@ in the periodic full send. LoRa status replies (`dbg`) carry `"v"` after `"em"`.
 2. **Bench checks:**
    - the hardware tests on 005 (`venv/bin/python -m pytest --hardware -rs tests/hardware`,
      [BENCH_HARDWARE_TESTS.md](BENCH_HARDWARE_TESTS.md));
-   - a wake test on 005, with shutdown intercepted (`~/test_wake.sh`);
+   - a wake test on 005, with shutdown intercepted (`~/test_wake.sh`, a script that lives in the bench unit's home directory, not in this repository);
    - for changes to waking, power, transport or the capture pipeline, a run of real
      scheduled wakes on 006 over WiFi and cellular, as on 2026-10-11.
 3. **Security patches**, on the bench over WiFi (nodes don't run

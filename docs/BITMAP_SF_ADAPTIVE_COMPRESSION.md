@@ -78,7 +78,7 @@ over LoRa only if any of these holds:
 - `camera_flood_detected` or `camera_flood_growing` is 1, or either changed since the last bitmap sent;
 - emergency mode is on;
 - the last bitmap sent is `bitmap_refresh_hours` old or more (runtime parameter,
-  default 24, range 0–168; 0 sends every bitmap, the previous behaviour);
+  default 24, range 0–168; 0 sends every bitmap, the previous behavior);
 - the capture's water % is unknown (no usable mask), so nothing is dropped silently.
 
 Otherwise the bitmap is skipped and the log has one line giving the reason, the
@@ -115,7 +115,7 @@ as due for a refresh.
 
 ## Payload Budget by SF (US915)
 
-| SF | LoRaWAN limit | Mode | Bitmap budget | Old behaviour |
+| SF | LoRaWAN limit | Mode | Bitmap budget | Old behavior |
 |---|---|---|---|---|
 | SF7 / 500 kHz | 242 B | tokenized | 228 B | 228 B — fits, unchanged |
 | SF7 / 125 kHz | 133 B | tokenized | 119 B | 228 B sent → **truncated to 133 B** |

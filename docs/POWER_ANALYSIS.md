@@ -24,8 +24,8 @@ what still needs measuring.
 | Raspberry Pi 4B | Stock clocks (1800 MHz) and no `initial_turbo` since `config/config.txt` dropped both; older units may still run `arm_freq=2000` (see [Peaks](#peaks-matter-more-than-averages)) |
 | Witty Pi 4 | Power switching, RTC and schedule; always powered |
 | Dorhea IR-Cut camera, FLIR Lepton 3.5 | Optical/NIR and thermal capture |
-| MultiTech mDot | LoRaWAN, Class C (listens continuously). Powered from the Witty Pi's always-on 3.3 V rail (P4, about 3.0 V), except on 005, which since 2026-11-10 feeds it from the battery's 5 V at the Witty Pi's P2 (see [The 5 V feed](#the-mdots-5-v-feed)) |
-| Quectel EC25 | LTE modem, on IP-transport units only (006 has one) |
+| MultiTech mDot | LoRaWAN, Class C (listens continuously). Fed from the battery's 5 V at the Witty Pi's P2 on 005 and 006, which is the standard (see [The 5 V feed](#the-mdots-5-v-feed)); the older wiring used the Witty Pi's always-on 3.3 V rail (P4, about 3.0 V) |
+| Quectel EC25 | LTE modem, on units with cellular (005, 006 and 009-011 have one) |
 | AHT20, BNO055/BNO085 | Negligible draw |
 | Voltaic V75, new design (aluminium case) | All units since October 2026 (006 changed from a V50 on 2026-10-17). 72 Wh (20,100 mAh). Two USB-A Always On outputs, 2 A each (3 A combined). Own draw about 7 mA (26 mW). Solar input 5–6 V, at most 2 A, maximum power point 5.2 V, on the 3.5 × 1.1 mm jack or the side USB-C port. Stops charging below 0 °C and above 45 °C; cuts its output below −15 °C and above 60 °C ([Voltaic](https://voltaicsystems.com/v75)) |
 | Voltaic V50 (earlier units) | 48 Wh usable; A ports 2 A each (3 A combined); solar input capped at about 2 A |
@@ -284,7 +284,7 @@ alarm doesn't read back.
   - Thin branches cost 5–15%.
   - After the losses of weak light and slow charging: **about 2–3.5 Wh**.
   - The V75 charges from as little as 5 mA of input (Voltaic's spec), about 25 mW, so weak overcast light still counts.
-- **Clear day:** the sun is half a degree wide, so a twig a few metres away casts only a soft blur. Thin branches dim the whole panel by 10–25% rather than casting hard shadows across cells wired in series. **About 12–22 Wh.**
+- **Clear day:** the sun is half a degree wide, so a twig a few meters away casts only a soft blur. Thin branches dim the whole panel by 10–25% rather than casting hard shadows across cells wired in series. **About 12–22 Wh.**
 - **Below 0 °C** (the pack's cell temperature) **or with snow on the panel:** 0.
 
 | Day | Yield | Net, against 3.5–5 Wh |

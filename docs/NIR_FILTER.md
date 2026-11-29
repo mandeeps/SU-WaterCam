@@ -1,6 +1,6 @@
 # IR-cut (NIR) filter: how it is driven, testing it, expected lifetime
 
-The optical camera is a Dorhea OV5647 IR-cut camera. A small motorised filter
+The optical camera is a Dorhea OV5647 IR-cut camera. A small motorized filter
 slides in front of the sensor to block near-infrared (NIR), or out of the way
 to let it through. Each capture takes one frame with the filter in (NIR-OFF)
 and one with it out (NIR-ON); their difference is the NIR band.

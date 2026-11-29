@@ -243,6 +243,6 @@ The graph's deadline for the thermal step is 80 s (was 30 s) so the retry fits.
 - The segformer daemon hashes its model in the background after the socket is serving, and
   `segformer_daemon.service` waits up to 60 s for the socket.
 - Flood flags (`tools/flood_baseline.py`) need two captures in a row over their condition,
-  and ignore frames darker than 40 or brighter than 225 (mean grey level).
+  and ignore frames darker than 40 or brighter than 225 (mean gray level).
 - A home position (`tools/gps_home.py`) is learned only from fixes whose reported error is at
   most 15 m, at least 30 s apart.

@@ -116,7 +116,7 @@ Test the SD cards with F3: https://github.com/AltraMayor/f3
 
 ![](documentation_assets/cbbc013483ece19e1ff6cbd77a34d63fbe3192e2.png)
 
-Flash the current SD card image file to an unused microSD card: https://github.com/WaterCam-Team/sd-images/releases/latest (private repo; see its README) - NOTE: GPS set up has to be done for each cellular modem individually, this might be automated in the future.
+Flash the current SD card image file to an unused microSD card: https://github.com/WaterCam-Team/sd-images/releases/latest (team only: the repository is private; outside the team, build the card by following this guide) - NOTE: GPS set up has to be done for each cellular modem individually, this might be automated in the future.
 
 You can use the [Raspberry Pi Imager's](https://www.raspberrypi.com/software/) custom OS option to write the image file to a SD card. Simply click "Choose OS", scroll all the way down, select "use custom" and pick the file you downloaded, then click "Choose Storage" and pick your microSD card. You don't need to customize settings or options, just write the image - so select "No" when asked if you want to customize Once it's been written to, you can insert it in a Pi 4B and let it boot. It will automatically expand the filesystem to the full size of the card, so it will take some time on the first boot. Do not interrupt this, just let it run.
 
@@ -133,7 +133,7 @@ You can connect to the system using a serial cable. Once it's connected to a net
 
 Use Raspberry Pi Imager to install current stable 64-bit Raspberry Pi OS Lite (Trixie, Debian 13; the nodes no longer use Bookworm) to a microSD card with SSH enabled in the configuration options, along with the user account name and password, and configure a unique hostname for each system that makes sense (like the installation location)
 
-Trixie changed some modem behaviour (systemd 257, ModemManager 1.24); see [quectel-1nce-debugging.md](docs/quectel-1nce-debugging.md#trixie-specific-issues).
+Trixie changed some modem behavior (systemd 257, ModemManager 1.24); see [quectel-1nce-debugging.md](docs/quectel-1nce-debugging.md#trixie-specific-issues).
 
 https://www.raspberrypi.com/software/
 
@@ -315,7 +315,7 @@ Insert the cable into the camera with the metal pins facing the board:
 
 ![](documentation_assets/4d30de17d7fa64a534349d509ad71f28c22dfe91.jpg)
 
-On the Rapsberry Pi find the CAMERA slot. The other end of the ribbon cable should be installed with the metal pins facing away from the black plastic retainer towards the pins in the slot:
+On the Raspberry Pi find the CAMERA slot. The other end of the ribbon cable should be installed with the metal pins facing away from the black plastic retainer towards the pins in the slot:
 
 ![](documentation_assets/6d00c3ddceb155d7bbed6e278a3615e26f77ac0a.jpg)
 
@@ -632,7 +632,7 @@ or file service, and their firewall drops anything that doesn't arrive over
 Tailscale ([docs/NODE_SECURITY.md](docs/NODE_SECURITY.md)).
 
 ```
-rsync -av pi@ufo-01-01-NNN.taild7822.ts.net:SU-WaterCam/images/20260419-010500 .
+rsync -av pi@<unit>.<tailnet>.ts.net:SU-WaterCam/images/20260419-010500 .
 ```
 
 ### Filebrowser remote file access (handheld units only)
@@ -662,20 +662,20 @@ next reboot).
 
 with libcamera-apps-lite installed run:
 
-`libcamera-vid -t 0 --inline --listen -o tcp://0.0.0.0:8888`
+`rpicam-vid -t 0 --inline --listen -o tcp://0.0.0.0:8888`
 
 On your machine connected to the Pi over Tailscale (the node's firewall drops
 connections from the local network) use VLC to stream the video using 'open network stream' and enter tcp/h264://PI_ADDRESS_OR_HOSTNAME:8888 with the appropriate IP address and port number. 
 
-### Pytorch
+### PyTorch (model export only)
 
-`pip install torch torchvision` (in the venv)
+Segmentation on the node runs on ONNX Runtime; PyTorch is not installed on the node. It is only needed on a workstation to export a model (`tools/export_segformer_onnx.py`).
 
-old model based on FloodNet data set and DeepLab
+Old model based on FloodNet data set and DeepLab
 FloodNet: https://ieeexplore.ieee.org/document/9460988
 
 ### Boot Speed and Power Optimization
-If the cellular modem is not needed, networking and USB can be disabled to reduce boot time and power consumption. NetworkManager and ModemManager can be disabled.
+If the cellular modem is not needed, networking and USB can be disabled to reduce boot time and power consumption. NetworkManager and ModemManager stay enabled on cellular units: the modem's NetworkManager profile goes through ModemManager (see the field deployment guide, section 1.3.3, for what stays enabled and why).
 
 uhubctl for turning off USB: https://github.com/mvp/uhubctl
 

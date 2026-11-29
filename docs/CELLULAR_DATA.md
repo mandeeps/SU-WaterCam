@@ -86,8 +86,9 @@ the tailnet policy was tightened that day. Every upload succeeded.
 | Inbound UDP to the API server's Tailscale port through the campus firewall, so a direct path forms | ~10–25 KB | Campus IT |
 | Drop the `/health` probes over cellular; one POST per wake | ~5 KB | **Done:** after bringing cellular up, the node waits on `tailscale status` (local, no traffic) instead of probing `/health` every 2 s, and the POST is the check. The WiFi-side check is unchanged. |
 
-Together these might bring a cellular wake to roughly 40–70 KB. That is an
-estimate; confirm it with another recorded wake.
+Together these were expected to bring a cellular wake to roughly 40–70 KB. That was
+not reached: the 2026-10-12 measurements with the private-address filter on were
+94–317 KB.
 
 The baseline cost of Tailscale reconnecting its coordination and relay links,
 about 30–40 KB per link change, remains while it runs.
