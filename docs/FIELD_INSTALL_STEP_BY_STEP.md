@@ -18,7 +18,7 @@ two ever disagree, ask the team.
 
 ## How the installation works, in one paragraph
 
-A HazMapper unit is a sealed box with a camera, a small computer (a Raspberry Pi),
+A HazMapper unit is a weatherproof box with a camera, a small computer (a Raspberry Pi),
 a power-timer board (the Witty Pi) that switches it on and off on a schedule, and
 radios (LoRa, cellular, sometimes Wi-Fi) to send its readings. At the site you
 connect your laptop to the unit through your phone's hotspot and run one program,
@@ -231,7 +231,7 @@ mount the unit, because it's much harder to fix up a pole.
 
 ### Step 4: Compass calibration
 
-1. Carry the closed box **at least 10 meters (30 feet) away** from cars, the
+1. With the lid on (not yet sealed), carry the box **at least 10 meters (30 feet) away** from cars, the
    pole, fences and cables.
 2. When the program starts, move the box slowly in a **figure-eight** in the air,
    turning it over as you go.
@@ -375,6 +375,12 @@ unit sheet) and press Enter.
 
   ```
   cd ~/SU-WaterCam && sudo venv/bin/python tools/readiness_check.py --stage deployed --transport cellular
+  ```
+
+- Unit that sends over the site's Wi-Fi:
+
+  ```
+  cd ~/SU-WaterCam && sudo venv/bin/python tools/readiness_check.py --stage deployed --transport wifi
   ```
 
 Each line says PASS, WARN or FAIL. **There must be no FAIL.** Among other

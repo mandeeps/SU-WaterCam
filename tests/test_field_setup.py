@@ -19,7 +19,7 @@ import field_setup_steps as fs  # noqa: E402
 #: Commands that change the unit. None may run in a dry run.
 MUTATING = ("sudo", "set_parameter", "--reset", "--rejoin", "--set-from-latest", "connection modify",
             "connection up", "connection down", "--save-correction", "--mode calibrate", "systemd-run",
-            "last_downlink_check", "flood_baseline.py --set", "i2cset")
+            "last_downlink_check", "flood_baseline.py --set", "i2cset", "save_parameters")
 
 
 class FakeRunner:
@@ -557,3 +557,19 @@ def test_rerun_doesnt_offer_the_lora_rejoin_again(env):
 def _no_i2c_retry_pause(monkeypatch):
     from tools import wittypi_settings
     monkeypatch.setattr(wittypi_settings, "READ_PAUSE_S", 0)
+
+
+def test_finish_turns_recovery_boot_back_on_in_runtime_config(env, monkeypatch):
+    # The bench switch (guide 1.9): readiness_check fails a deployed unit with it off
+    cfg = env / "repo" / "runtime_config.json"
+    cfg.write_text(json.dumps({"recovery_boot": {"enabled": False, "min_delay_minutes": 120}}))
+    wittypi = env / "wittypi"
+    wittypi.mkdir()
+    monkeypatch.setattr(fs, "WITTYPI_DIR", str(wittypi))
+    regs = {7: 0, 17: 1, 21: 70, 41: 0, 47: 10}
+    runner = FakeRunner(_wittypi_rules(regs) + [("is-enabled", "enabled\n", 0)] + NODE)
+    ctx, _ = ctx_for(["n", "n"], runner)
+    res = fs.step_finish(ctx)
+    cmd = runner.ran("save_parameters")
+    assert len(cmd) == 1 and "'enabled': True" in cmd[0] and "'min_delay_minutes': 120" in cmd[0]
+    assert "recovery_boot" in res.message           # the fake runner didn't write it: still off
