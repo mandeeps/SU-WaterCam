@@ -1074,7 +1074,7 @@ journalctl -u ticktalk.service -f
 
 Watch the log for a completed photo capture and a successful LoRa/IP
 transmission. Then confirm the reading actually arrived — check the UFONet dashboard for this device's `device_id` and confirm a fresh
-reading shows up. Stop the service again if you still need to seal the case as the service will shutdown the Raspberry Pi once it has finished capturing data:
+reading shows up. Stop the service again if you still need the unit up, as the service shuts the Raspberry Pi down once it has finished capturing data:
 
 ```bash
 sudo systemctl stop ticktalk.service
@@ -1128,7 +1128,7 @@ sudo systemctl stop ticktalk.service
 
 ### 1.12 Weatherproofing
 
-Once everything above passes, follow `README.md`'s sealing steps (silicone sealant on the case's fixed openings, LWIR window installation for the Lepton, water resistance check) before transporting the unit. Leave the lid and the cable entries to seal at the site: field_setup's power tests need the case open, and the installer closes it after the final data check (2.5; [FIELD_INSTALL_STEP_BY_STEP.md](FIELD_INSTALL_STEP_BY_STEP.md) section J).
+Once everything above passes, follow `README.md`'s sealing steps (silicone sealant on the case's fixed openings, LWIR window installation for the Lepton, a water resistance check of those) before transporting the unit. Leave the lid and the cable entries to seal at the site: field_setup's power tests need the case open, and the installer closes it after the final data check (2.5; [FIELD_INSTALL_STEP_BY_STEP.md](FIELD_INSTALL_STEP_BY_STEP.md) section J).
 
 ### 1.13 Set the power schedule (WittyPi)
 
@@ -1244,7 +1244,14 @@ for the site:
       ```bash
       venv/bin/python -c "from tools.lora_runtime_integration import set_parameter; set_parameter('hold_awake', True)"
       sudo systemctl disable ticktalk.service wittypi-recovery.service
+      [ -f ~/wittypi/schedule.wpi ] && mv ~/wittypi/schedule.wpi ~/wittypi/schedule.wpi.deploy
+      (export PATH=$PATH:/usr/sbin; cd ~/wittypi && . ./utilities.sh && clear_startup_time && clear_shutdown_time \
+        && echo "startup $(get_startup_time) shutdown $(get_shutdown_time)")   # both 00 00:00:00
       ```
+      With no `schedule.wpi` and no alarms, nothing wakes the unit in storage and
+      nothing cuts it off during setup (the Witty Pi software arms a shutdown at
+      the end of the current ON slot when it boots with a schedule). The schedule
+      comes back from the dashboard at field_setup's `finish`.
       Leave `recovery_boot.enabled` true in `runtime_config.json`. Field_setup's
       `start` step keeps the hold, and `finish` removes it, enables both services
       and applies the Witty Pi settings. `readiness_check.py` (bench stage) reports
@@ -1323,7 +1330,20 @@ This is needed for the georeferencing process
 ssh <hostname>   # via Tailscale, once it reconnects
 ```
 
-Check that the monitoring software is running with `journalctl -u ticktalk.service -f`
+A unit shipped in pre-deployment mode (1.14, last item) stays up, held, with
+`ticktalk` disabled, until `field_setup.py`'s `finish` step. Doing Phase 2 by
+hand instead, finish the same way once 2.4.2 is done:
+
+```bash
+cd ~/SU-WaterCam
+venv/bin/python -c "from tools.lora_runtime_integration import set_parameter; set_parameter('hold_awake', False)"
+sudo systemctl enable ticktalk.service wittypi-recovery.service
+venv/bin/python tools/wittypi_settings.py --apply
+```
+
+then save the unit's schedule on the dashboard (it is applied at the next IP
+contact), and run the readiness report (Before You Leave). Check the monitoring
+software with `journalctl -u ticktalk.service -f` once it runs.
 
 GPS acquiring a fix outdoors from a cold start can take a few minutes (XTRA assistance doesn't work on the current modem firmware — see "XTRA assisted GPS data" in `README.md`). Give it time before troubleshooting.
 

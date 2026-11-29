@@ -431,7 +431,7 @@ tell from the server whether the unit tried to send.
 | The unit switched off in the middle of setup (the white light blinks every few seconds) | Press the Witty Pi button once, wait 2 minutes, reconnect and run the setup command again. It continues where it stopped. |
 | Finish fails on a "Witty Pi" setting | The board didn't accept the change. Choose `r` once; if it still fails, call the team. Don't touch the wiring. |
 | A step keeps failing | Choose `c` to carry on only if the message says it's safe (a `[WARN]`). For a `[FAIL]`, call the team with the exact message. |
-| You need to stop and come back another day | Type `q`. The program offers to put the unit back on its schedule: answer `n` if you'll come back to finish, `y` if the unit should start working as it is. |
+| You need to stop and come back another day | Type `q`. If it asks "Put it back on its normal schedule now?", answer `n`. Then type `sudo poweroff` and press Enter, so the unit doesn't drain its battery while it waits. Next time, press the Witty Pi button once its light blinks every few seconds, reconnect, and run the setup command again: it continues where it stopped. |
 | The program asks something not covered here | Press Enter to take the suggested answer only if you understand it; otherwise call the team. |
 
 Everything the program did is saved on the unit (in `~/field_setup/`), so the

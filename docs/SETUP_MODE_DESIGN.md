@@ -210,7 +210,7 @@ the existing Python tools rather than reimplementing them.
 | 9. Markers | Capture a still; tap each marker on the screen and name it; at least 4 required | port of Georeferencing `label_gcp.py` to touch |
 | 10. Pose | **With RTK:** import the marker survey, refine the pose on the node, show per-marker residuals and pass/fail. **Without RTK:** save the photo, labels and IMU readings; the pose is marked *provisional* | Georeferencing `refine_pose_from_gcps`, vendored as `camera_calibration.py` already is |
 | 11. First capture | One capture cycle with the shutdown held off (as `~/test_wake.sh` does on the bench): the mask and water %, the registration reference adopted at the new pose, an uplink seen by the server. The collaborator confirms normal conditions and sets the flood baseline from it | the capture graph, `tools/flood_baseline.py --set-from-latest` |
-| 12. Save and deploy | Writes the node's `unit_config` and sends it (and the pose) to the API; installs the wake schedule and re-arms the Witty Pi; enables the capture service and recovery boot, and applies the Witty Pi settings (`tools/wittypi_settings.py`); turns off the setup network's autoconnect so the site network is used for reporting; clears the GPS home, always, so the node learns the mount position from its first good fixes after this (a home learned at the bench, in transit or at the magnetometer spot would put every later `04 03` distance off by that much); copies the session's logs; marks setup complete and leaves maintenance mode | `unit_config` loader, `runScript.sh`, systemd, NetworkManager, `tools/gps_home.py --reset` |
+| 12. Save and deploy | Writes the node's `unit_config` and sends it (and the pose) to the API; installs the wake schedule and re-arms the Witty Pi; enables the capture service and recovery boot, and applies the Witty Pi settings (`tools/wittypi_settings.py`); offers to turn off the setup network's autoconnect (default yes) so the site network is used for reporting; clears the GPS home, always, so the node learns the mount position from its first good fixes after this (a home learned at the bench, in transit or at the magnetometer spot would put every later `04 03` distance off by that much); copies the session's logs; marks setup complete and leaves maintenance mode | `unit_config` loader, `runScript.sh`, systemd, NetworkManager, `tools/gps_home.py --reset` |
 
 Every step records its result. The summary page lists anything skipped or
 failed, and the dashboard shows the node as installed with those noted, so a
@@ -351,5 +351,5 @@ upload it by hand.
 - Client Wi-Fi outside setup is settled: it is the second reporting transport,
   joined during each wake, so it follows the wake schedule and needs no duty
   cycle of its own. The setup session's network (a team phone hotspot) is saved
-  for the visit and its autoconnect turned off at step 12, so the site's
+  for the visit and its autoconnect turned off at step 12 (it asks; default yes), so the site's
   network is the one used for reporting afterwards.

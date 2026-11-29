@@ -143,13 +143,23 @@ def main(argv=None) -> int:
         ui.say("")
         ui.say("Stopped. Progress is saved; run field_setup.py again to continue.")
         held = fs.read_config().get("hold_awake") is True
+        initial = session.values.get("initial") or {}
+        shipped_held = ((initial.get("hold_awake") is True or initial.get("hold_flag"))
+                        and not initial.get("ticktalk_enabled"))
         if held and not args.dry_run and "finish" not in session.data["steps"]:
             ui.say("The unit is still held awake: it will drain its battery if you leave it like this.")
-            try:
-                if ui.yes_no("Put it back on its normal schedule now?", default=False):
-                    fs.restore_normal(ctx)
-            except fs.Abort:
-                pass
+            if shipped_held:
+                # Pre-deployment mode (guide 1.14): putting back the initial state would
+                # change nothing, so say what does
+                ui.say("It arrived held for setup (pre-deployment mode). To leave it for another day,")
+                ui.say("switch it off: sudo poweroff. To put it on its schedule as it is now, run")
+                ui.say("field_setup.py --step finish.")
+            else:
+                try:
+                    if ui.yes_no("Put it back on its normal schedule now?", default=False):
+                        fs.restore_normal(ctx)
+                except fs.Abort:
+                    pass
     ui.say("")
     ui.say(summary(session))
     with open(os.path.join(session.path, "summary.txt"), "w") as f:
