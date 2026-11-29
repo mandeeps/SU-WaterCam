@@ -60,7 +60,8 @@ def _session_active() -> bool:
         import json
         with open(REMOTE_STATE) as f:
             st = json.load(f)
-        return bool(st.get("active")) and st.get("mode", "cellular") != "cellular"
+        from tools.remote_debug import session_in_force
+        return session_in_force(st) and st.get("mode", "cellular") != "cellular"
     except (OSError, ValueError):
         return False
 

@@ -43,6 +43,10 @@ DATA_DIR = os.path.join(REPO, "data")
 STATE_FILE = os.path.join(DATA_DIR, "remote_debug.json")
 REQUEST_FILE = os.path.join(DATA_DIR, "remote_debug_request.json")
 LOCK_FILE = os.path.join(DATA_DIR, "remote_debug.lock")
+#: Readers outside this service (max_awake, the last downlink check, the WiFi
+#: policy) still honor a session this long past "until": the tick that ends it
+#: runs every 30 s
+UNTIL_SLACK_S = 300
 
 MIN_MINUTES = 10
 MAX_MINUTES = 240
@@ -103,6 +107,23 @@ def _remove(path):
         os.unlink(path)
     except OSError:
         pass
+
+
+def session_in_force(state, now=None) -> bool:
+    """Whether a session state (the STATE_FILE contents) still holds the unit up.
+
+    "active" alone isn't enough: only tick() ends a session, so if
+    remote-debug.service fails or is disabled mid-session the file stays active
+    for good. A session also needs "until" in the future (plus UNTIL_SLACK_S);
+    one without a usable "until" is treated as over, as tick() treats it.
+    Pure, for the readers in other services.
+    """
+    if not isinstance(state, dict) or not state.get("active"):
+        return False
+    until = state.get("until")
+    if isinstance(until, bool) or not isinstance(until, (int, float)):
+        return False
+    return (time.time() if now is None else now) < until + UNTIL_SLACK_S
 
 
 def _boot_id():

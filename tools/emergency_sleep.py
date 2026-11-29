@@ -116,7 +116,8 @@ def prepare(get_param: Optional[Callable[[str, Any], Any]] = None,
             downlink_check: Optional[Callable[[], Dict[str, Any]]] = None,
             remote_active: Optional[Callable[[], bool]] = None,
             arm_fn: Callable[[float], bool] = arm, clock: Callable[[], float] = time.time,
-            boot: Optional[float] = None) -> Dict[str, Any]:
+            boot: Optional[float] = None,
+            before_arm: Optional[Callable[[], Any]] = None) -> Dict[str, Any]:
     """Decide what an emergency-mode iteration does next; arm the wake if sleeping.
 
     Returns {"action": "sleep" | "stay" | "continue", "why", "wake"}:
@@ -137,6 +138,11 @@ def prepare(get_param: Optional[Callable[[str, Any], Any]] = None,
                      enabled=bool(get_param('emergency_sleep', True)), hold=remote_active())
     if wake is None:
         return {"action": "stay", "why": why, "wake": None}
+    if before_arm is not None:
+        try:
+            before_arm()
+        except Exception as e:   # noqa: BLE001 - still sleep; the wake is re-timed below
+            print(f"⚠️ Before sleeping: {e}")
     # Commands sent during this wake, before going dark for an interval. One can
     # end emergency mode or start a remote session
     try:
@@ -147,7 +153,7 @@ def prepare(get_param: Optional[Callable[[str, Any], Any]] = None,
         return {"action": "continue", "why": "emergency mode was turned off", "wake": None}
     if remote_active():
         return {"action": "stay", "why": "a remote access session started", "wake": None}
-    now = clock()                                  # the check can take a while
+    now = clock()                    # the wait and the check can take a while
     if wake < now + SLEEP_MIN_OFF_S:
         wake = float(int(now + SLEEP_MIN_OFF_S) + 1)
     if not arm_fn(wake):
