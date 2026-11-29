@@ -446,8 +446,9 @@ On by default. Each capture's IP uplink:
    queue is still sent on such a wake (`tools/ip_backlog.py`), so readings only
    IP holds don't age out (`max_queue_age_days`): over WiFi whenever it is
    connected, and over cellular (capped as below) only when the oldest queued
-   reading is within 24 hours of aging out. WiFi stays on at wake start while
-   the queue holds readings (`tools/wifi_policy.py`). If LoRa turns unhealthy
+   reading is within 24 hours of aging out, at most once every 3 hours after an
+   attempt that sent nothing. WiFi stays on at wake start while the queue holds
+   readings that haven't aged out (`tools/wifi_policy.py`). If LoRa turns unhealthy
    during the wake (a failed send), the WiFi radio is turned on before the
    server is tried, so site WiFi gets its chance before cellular.
 2. **WiFi.** Otherwise the server is tried over WiFi. NetworkManager prefers

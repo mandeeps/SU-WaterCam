@@ -14,7 +14,8 @@ WiFi stays on:
 - when this wake will probably make an IP fallback upload (tools/ip_fallback.py):
   the server asked for one (17 97), or LoRa has held bitmaps back too long. On
   early, WiFi can join during the capture, before cellular would be tried.
-- while the IP queue (data/ip_uplink_pending) holds readings: a wake where LoRa
+- while the IP queue (data/ip_uplink_pending) holds readings that haven't aged
+  out (aged-out ones are dropped here): a wake where LoRa
   is healthy sends them over WiFi when it is connected (ticktalk_main.py), so
   they don't age out. With site WiFi in reach, the first such wake empties it.
 """

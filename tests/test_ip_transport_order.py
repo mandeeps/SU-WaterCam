@@ -57,6 +57,9 @@ def _tx(reachable, only_if_lora=True, cellular="Quectel"):
     return tx
 
 
+import tools.ip_backlog  # noqa: E402,F401  (patched in _run)
+
+
 def _run(tx, joined=False, status=ON_DEMAND_IDLE, wifi=False, up=True, in_range=False, later_status=None, lock_dir=None, down_effect=None, status_effect=None,
          down_run=None, ensure_on=None):
     """Run ip_uplink_transmit with hardware and NetworkManager patched; return the mocks."""
@@ -71,6 +74,7 @@ def _run(tx, joined=False, status=ON_DEMAND_IDLE, wifi=False, up=True, in_range=
         # keep the cellular-users lock and marker off the real /tmp paths
         stack.enter_context(patch("tools.lock_utils.CELLULAR_USERS_LOCK", tmp + "/users.lock"))
         stack.enter_context(patch("tools.lock_utils.CELLULAR_TEARDOWN_OWED", tmp + "/owed"))
+        stack.enter_context(patch("tools.ip_backlog.STATE_PATH", tmp + "/ip_backlog.json"))
         stack.enter_context(patch("tools.transmit_ip.IPTransmitter", return_value=tx))
         stack.enter_context(patch("tools.lora_handler_concurrent.get_lora_handler", return_value=handler))
         if status_effect is not None:
@@ -1138,6 +1142,25 @@ class TestIPBacklogOnLoRaWakes:
         tx._drain_queue.assert_not_called()
         m["down"].assert_called_once_with("Quectel")
 
+    def test_failed_cellular_attempt_is_not_retried_for_a_while(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            tx = self._tx(6.5)
+            tx.wait_tailnet.return_value = False    # the server can't be reached over cellular
+            m = _run(tx, joined=True, lock_dir=d)
+            m["up"].assert_called_once()
+            tx = self._tx(6.5)
+            m = _run(tx, joined=True, lock_dir=d)   # the next wake, within the retry time
+            m["up"].assert_not_called()
+            tx._drain_queue.assert_not_called()
+
+    def test_successful_cellular_drain_does_not_hold_the_next_back(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            _run(self._tx(6.5), joined=True, lock_dir=d)
+            m = _run(self._tx(6.5), joined=True, lock_dir=d)
+            m["up"].assert_called_once()
+
     def test_no_cellular_connection_just_waits(self):
         tx = self._tx(6.5)
         m = _run(tx, joined=True, status={"exists": False, "active": False, "autoconnect": False})
@@ -1166,4 +1189,30 @@ def test_backlog_oldest_skips_aged_out_entries(tmp_path):
         rec["enqueued_at"] = at
         path.write_text(json.dumps(rec))
     assert abs(tx.backlog_oldest() - (now - 3600)) < 1
-    assert transmit_ip.ip_backlog_pending(str(tmp_path / "q")) is True
+    assert len(os.listdir(tmp_path / "q")) == 1     # the aged-out entry is dropped
+    assert transmit_ip.ip_backlog_pending(str(tmp_path / "q"), str(tmp_path / "none.json")) is True
+
+
+def test_aged_out_queue_is_emptied_and_does_not_keep_wifi_on(tmp_path, monkeypatch):
+    import time
+    from tools import wifi_policy
+    q = tmp_path / "q"
+    tx = IPTransmitter(config_path=str(tmp_path / "none.json"), queue_dir=str(q))
+    tx._enqueue([{"code": "00 01", "payload_hex": "00"}], 1)
+    (q / "junk.json").write_text("not json")
+    name = next(f for f in os.listdir(q) if f != "junk.json")
+    rec = json.loads((q / name).read_text())
+    rec["enqueued_at"] = time.time() - 30 * 86400
+    (q / name).write_text(json.dumps(rec))
+    monkeypatch.setattr(transmit_ip, "_DEFAULT_QUEUE_DIR", str(q))
+    monkeypatch.setattr(transmit_ip, "_DEFAULT_CONFIG_PATH", str(tmp_path / "none.json"))
+    monkeypatch.setattr(transmit_ip.drop_counter, "record", lambda *a, **k: None)
+    with patch.object(wifi_policy, "_session_active", return_value=False), \
+         patch.object(wifi_policy, "_keep_on_param", return_value=False), \
+         patch.object(wifi_policy, "_moved", return_value=False), \
+         patch.object(wifi_policy, "_ip_fallback_due", return_value=False), \
+         patch.object(wifi_policy, "radio_is_on", return_value=True), \
+         patch.object(wifi_policy, "radio", return_value=True) as radio:
+        assert wifi_policy.apply({"healthy": True}) == "WiFi off: LoRa is healthy"
+    radio.assert_called_once_with(False)
+    assert [f for f in os.listdir(q) if f.endswith(".json")] == []

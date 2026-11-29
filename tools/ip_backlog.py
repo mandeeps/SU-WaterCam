@@ -7,11 +7,36 @@ there, so on a unit whose LoRa stays healthy it aged out after
 ip_upload.max_queue_age_days. drain_on_lora_wake sends it on such wakes.
 """
 
+import json
+import os
 import time
 
 # The IP backlog goes over cellular on a LoRa-healthy wake only when its oldest
 # reading would otherwise age out (ip_upload.max_queue_age_days) within this long
 CELLULAR_WINDOW_S = 24 * 3600
+# After a cellular attempt that sent nothing (no link, no server, a failed send),
+# the next one waits this long, so an unreachable server doesn't bring the modem
+# up on every wake inside the window
+CELLULAR_RETRY_S = 3 * 3600
+STATE_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                          "data", "ip_backlog.json")
+
+
+def _last_cellular_failure() -> float:
+    try:
+        with open(STATE_PATH) as f:
+            return float(json.load(f).get("cellular_failed_at", 0))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return 0.0
+
+
+def _record_cellular_failure() -> None:
+    try:
+        from tools import config_io
+        os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
+        config_io.write_json(STATE_PATH, {"cellular_failed_at": time.time()}, mode=0o644)
+    except Exception as exc:   # noqa: BLE001
+        print(f"⚠️ IP backlog: could not record the failed attempt: {exc}")
 
 
 def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
@@ -23,7 +48,8 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
     - over WiFi whenever WiFi is connected (wifi_policy keeps the radio on while
       the queue holds readings), at no data cost;
     - over cellular only when the oldest reading would age out within
-      CELLULAR_WINDOW_S, with the usual metered cap per wake. A
+      CELLULAR_WINDOW_S, with the usual metered cap per wake (5 readings or
+      200 KB), and not within CELLULAR_RETRY_S of a failed attempt. A
       session already up is used; one brought up here is taken down again, and
       its bytes are counted like any other (tools/cellular_usage.py).
     Returns the drain result, or None when nothing was sent."""
@@ -46,6 +72,10 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
     elif not on_demand:
         print(f"⚠️ IP backlog ages out in {max(0, left_s) / 3600:.0f} h and there is no WiFi or cellular to send it")
         return None
+    elif 0 <= time.time() - _last_cellular_failure() < CELLULAR_RETRY_S:
+        print(f"📶 IP backlog: the last cellular attempt failed less than "
+              f"{CELLULAR_RETRY_S // 3600} h ago — not trying again yet")
+        return None
     else:
         from tools.lock_utils import CellularUsers, PowerHold
         power = PowerHold()
@@ -66,6 +96,8 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
                 drain = tx._drain_queue(metered=True)
             else:
                 print(f"⚠️ IP backlog: server not reachable over {cell}")
+            if not drain or drain["failed"]:
+                _record_cellular_failure()
         finally:
             def _down():
                 try:

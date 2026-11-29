@@ -597,7 +597,8 @@ def update_release(tag: str, apply: bool, allow_cellular: bool, run: Runner, out
         add(f"signed tag is named {signed_as or '?'}, not {tag}: not checked out", "failed",
             (r.stderr or "").strip()[:300])
         raise SystemExit(2)
-    r = git("checkout", "-q", tag)
+    # The tag's commit, not a branch that happens to have the same name
+    r = git("checkout", "-q", f"refs/tags/{tag}^{{commit}}")
     if r.returncode:
         add("checkout failed (local edits in the way?)", "failed", (r.stderr or "").strip()[:300])
         raise SystemExit(1)

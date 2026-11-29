@@ -598,16 +598,24 @@ class IPTransmitter:
         """When the oldest queued reading that hasn't aged out was queued
         (enqueued_at, epoch seconds), or None when there is none. A wake where
         LoRa is healthy uses it to decide whether the backlog is worth cellular
-        data (ticktalk_main.py)."""
+        data (tools/ip_backlog.py), and wifi_policy whether to keep WiFi on.
+        Aged-out and unreadable entries are dropped on the way (counted as
+        _drain_queue does), so they never keep the radio on."""
         cutoff = time.time() - self.max_queue_age_days * 86400
         oldest = None
         for fname in self._queued_files():
+            path = os.path.join(self._queue_dir, fname)
             try:
-                with open(os.path.join(self._queue_dir, fname)) as f:
+                with open(path) as f:
                     at = float(json.load(f).get("enqueued_at", 0))
-            except (OSError, ValueError, TypeError, AttributeError):
+            except FileNotFoundError:
                 continue
-            if at >= cutoff and (oldest is None or at < oldest):
+            except (OSError, ValueError, TypeError, AttributeError):
+                self._drop_entry(path, "unreadable or malformed")
+                continue
+            if at < cutoff:
+                self._drop_entry(path, "stale")
+            elif oldest is None or at < oldest:
                 oldest = at
         return oldest
 
@@ -1654,12 +1662,16 @@ def cellular_up(connection: str, timeout_s: int = 90) -> bool:
         time.sleep(5)
 
 
-def ip_backlog_pending(queue_dir: Optional[str] = None) -> bool:
-    """Whether the IP queue holds any reading (cheap: no files are read)."""
-    try:
-        return any(f.endswith(".json") for f in os.listdir(queue_dir or _DEFAULT_QUEUE_DIR))
-    except OSError:
+def ip_backlog_pending(queue_dir: Optional[str] = None, config_path: Optional[str] = None) -> bool:
+    """Whether the IP queue holds a reading that hasn't aged out; drops the
+    aged-out and unreadable ones (IPTransmitter.backlog_oldest)."""
+    if not os.path.isdir(queue_dir or _DEFAULT_QUEUE_DIR):
         return False
+    tx = IPTransmitter(config_path=config_path, queue_dir=queue_dir)
+    try:
+        return tx.backlog_oldest() is not None
+    finally:
+        tx.close()
 
 
 class CellularDownError(RuntimeError):

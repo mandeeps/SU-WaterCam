@@ -364,5 +364,5 @@ def test_release_checked_out_when_the_signed_tag_name_matches(monkeypatch, tmp_p
     run = _ReleaseRunner("v2026.12.0")
     out = []
     ins.update_release("v2026.12.0", apply=True, allow_cellular=False, run=run, out=out)
-    assert any(c[3:5] == ["checkout", "-q"] for c in run.calls)
+    assert ["checkout", "-q", "refs/tags/v2026.12.0^{commit}"] in [c[3:] for c in run.calls]
     assert out[-1].status == "done"
