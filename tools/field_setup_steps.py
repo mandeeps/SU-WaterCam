@@ -1152,14 +1152,24 @@ def step_finish(ctx: Context) -> StepResult:
         ctx.change("remove the old hold-awake flag file", ["sudo", "rm", "-f", HOLD_FLAG], before="present")
     ctx.change("enable the capture service", ["sudo", "systemctl", "enable", "ticktalk"])
 
+    # A deployed unit always gets recovery boot and the Witty Pi settings it relies on to
+    # come back after a flat battery: installers aren't asked (docs/FIELD_INSTALL_STEP_BY_STEP.md)
     rec = (ctx.run(["systemctl", "is-enabled", "wittypi-recovery.service"], timeout=10).stdout or "").strip()
-    ui.say(f"  Recovery boot is {rec or 'not installed'}. With it on, the unit restarts by itself after a")
-    ui.say("  power cut once the battery has recovered (it then stays off for at least 2 hours).")
-    if rec in ("enabled", "disabled"):
-        want = ui.yes_no("  Keep recovery boot on?", default=rec == "enabled")
-        if want != (rec == "enabled"):
-            ctx.change(("enable" if want else "disable") + " recovery boot",
-                       ["sudo", "systemctl", "enable" if want else "disable", "wittypi-recovery.service"], before=rec)
+    ui.say("  Recovery boot: after a power cut the unit restarts by itself once the battery has")
+    ui.say("  recovered (it then stays off for at least 2 hours).")
+    if rec == "disabled":
+        ctx.change("enable recovery boot", ["sudo", "systemctl", "enable", "wittypi-recovery.service"], before=rec)
+    elif rec != "enabled":
+        ui.say(f"  Recovery boot is {rec or 'not installed'}: the team must install it (guide 1.9).")
+    from tools import wittypi_settings as wps
+    wp_run = lambda argv: ctx.run(argv, timeout=15)  # noqa: E731
+    wp = wps.read(wp_run)
+    for st in wps.differences(wp):
+        ctx.change(f"set the Witty Pi's {st.name} to {st.value} (was {wp[st.reg]})", wps.set_command(st),
+                   before=wp[st.reg], timeout=15)
+    if not ctx.dry_run:
+        wp = wps.read(wp_run)
+    ui.say("  Witty Pi settings: " + wps.describe(wp))
 
     setup = values.get("setup_connection")
     if setup:
@@ -1169,7 +1179,7 @@ def step_finish(ctx: Context) -> StepResult:
                        ["nmcli", "connection", "modify", setup, "connection.autoconnect", "no"], before="yes")
 
     checks = {}
-    for unit in ("ticktalk", "wittypi-next-wake", "max-awake.timer", "remote-debug.timer"):
+    for unit in ("ticktalk", "wittypi-next-wake", "wittypi-recovery.service", "max-awake.timer", "remote-debug.timer"):
         checks[unit] = (ctx.run(["systemctl", "is-enabled", unit], timeout=10).stdout or "").strip() or "missing"
     # utilities.sh calls i2cget from /usr/sbin, which isn't on pi's PATH: without it
     # every read fails (the Witty Pi log fills with "I2C read ... failed") and the
@@ -1193,11 +1203,13 @@ def step_finish(ctx: Context) -> StepResult:
                     shutil.copy2(f, logs)
                 except OSError:
                     pass
-    vals = {"final_services": checks}
-    problems = [u for u in ("ticktalk", "wittypi-next-wake") if checks.get(u) != "enabled"]
+    vals = {"final_services": checks, "wittypi_settings": {str(k): v for k, v in wp.items()}}
+    problems = [u for u in ("ticktalk", "wittypi-next-wake", "wittypi-recovery.service") if checks.get(u) != "enabled"]
+    problems += [f"Witty Pi {st.name}" for st in wps.differences(wp)]
+    problems += [f"Witty Pi {st.name} (unreadable)" for st in wps.unread(wp)]
     if (held or problems) and not ctx.dry_run:
         return StepResult("fail", "Not ready: " + ("still held awake; " if held else "")
-                                  + (f"not enabled: {', '.join(problems)}" if problems else ""), vals)
+                                  + (f"not right: {', '.join(problems)}" if problems else ""), vals)
     return StepResult("pass", "The unit is back on its schedule.", vals)
 
 

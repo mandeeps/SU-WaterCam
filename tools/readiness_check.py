@@ -14,12 +14,13 @@ with what to do, so a red item becomes a decision days ahead:
     tools/readiness_check.py --accept mdot_firmware   # a FAIL decided and accepted
 
 Checks: release and pickle, system files (tools/install_system.py, if present),
-services, deployment switches (hold, ticktalk, recovery), runtime_config.json
-(IP upload, emergency, WiFi policy), the transport the site will use, mDot firmware,
+services, deployment switches (hold, ticktalk, recovery), runtime_config.json (IP
+upload, emergency, WiFi policy), the transport the site will use, mDot firmware,
 watchdog and silence restart (through lora_daemon, read-only), IMU calibration and
 declination, camera calibration, segmentation models, the IR-cut filter's last
-verdict, the Witty Pi schedule, power flags and voltage, cellular data used, disk
-space and the clock against the server.
+verdict, the Witty Pi schedule and settings (Default ON and its delay), power
+flags and voltage, cellular data used, disk space and the clock against the
+server.
 
 Nothing is changed: no AT command that sets anything, no ATZ, no service started or
 stopped. The one network request is the server's /health (for the clock); --offline
@@ -221,8 +222,11 @@ def check_deployment_switches(ctx: Context) -> List[Check]:
         out.append(Check("hold awake", "fail" if held else "pass", "set" if held else "off",
                          "field_setup.py --step finish" if held else ""))
         out.append(Check("ticktalk", "pass" if tick == "enabled" else "fail", tick, "field_setup.py --step finish"))
-        out.append(Check("wittypi-recovery", "pass" if rec == "enabled" else "warn", rec,
-                         "" if rec == "enabled" else "enable it unless the unit is on mains power"))
+        # Without it a unit that ran its battery flat boots into the empty pack as soon as
+        # power returns, instead of resting until a schedule slot 2 h on
+        out.append(Check("wittypi-recovery", "pass" if rec == "enabled" else "fail", rec,
+                         "" if rec == "enabled" else "field_setup.py --step finish enables it "
+                         "(on mains power: --accept wittypi-recovery)"))
     else:
         out.append(Check("hold awake", "info", f"{'set' if held else 'off'}; ticktalk {tick}, wittypi-recovery {rec} "
                          "(field_setup.py's finish step sets these at the site)"))
@@ -465,6 +469,29 @@ def check_schedule(ctx: Context) -> List[Check]:
                                           " and no schedule.wpi.deploy fallback"))]
 
 
+def check_wittypi_settings(ctx: Context) -> List[Check]:
+    """Default ON, its delay, ignore-power-mode and the power-cut delay (I2C, read-only)."""
+    from tools import wittypi_settings as wps
+    values = wps.read(lambda argv: ctx.run(argv))
+    missing = wps.unread(values)
+    if len(missing) == len(wps.SETTINGS):
+        return [Check("Witty Pi settings", "warn", "could not read the Witty Pi over I2C",
+                      "check it is connected; tools/wittypi_settings.py")]
+    out = []
+    for s in wps.differences(values):
+        out.append(Check(f"Witty Pi {s.name}", s.severity, f"{values[s.reg]}, needs {s.value}: {s.why}",
+                         "field_setup.py --step finish, or tools/wittypi_settings.py --apply"))
+    for s in missing:
+        out.append(Check(f"Witty Pi {s.name}", "warn", "could not be read", "tools/wittypi_settings.py"))
+    mode = values.get(wps.REG_POWER_MODE)
+    if mode not in (None, 0):
+        out.append(Check("Witty Pi power mode", "warn", f"{mode}: not the 5 V USB-C input; the voltage "
+                         "thresholds (registers 19, 22) then act", "check the power wiring (guide 1.3.3)"))
+    if not out:
+        out.append(Check("Witty Pi settings", "pass", wps.describe(values)))
+    return out
+
+
 def check_power(ctx: Context) -> List[Check]:
     out = []
     r = ctx.run(["vcgencmd", "get_throttled"])
@@ -522,7 +549,7 @@ def check_disk_and_clock(ctx: Context) -> List[Check]:
 
 CHECKS = [check_release, check_system_files, check_services, check_deployment_switches, check_config,
           check_transport, check_mdot, check_imu, check_camera_and_models, check_nir, check_schedule,
-          check_power, check_journal, check_disk_and_clock]
+          check_wittypi_settings, check_power, check_journal, check_disk_and_clock]
 
 
 def run_checks(ctx: Context, accept=()) -> List[Check]:

@@ -19,7 +19,7 @@ import field_setup_steps as fs  # noqa: E402
 #: Commands that change the unit. None may run in a dry run.
 MUTATING = ("sudo", "set_parameter", "--reset", "--rejoin", "--set-from-latest", "connection modify",
             "connection up", "connection down", "--save-correction", "--mode calibrate", "systemd-run",
-            "last_downlink_check", "flood_baseline.py --set")
+            "last_downlink_check", "flood_baseline.py --set", "i2cset")
 
 
 class FakeRunner:
@@ -436,7 +436,7 @@ def test_a_full_dry_run_rehearsal_changes_nothing(env, monkeypatch):
                "",                          # coverage: at the spot
                "", "2.5", "45", "wood post", "", "n",   # mount
                "y", "y",                    # connectivity: rejoin, cellular
-               "y", "y", "y"]               # finish: schedule saved, recovery kept, hotspot off
+               "y", "y"]                    # finish: schedule saved, hotspot off
     f = env / "answers.txt"
     f.write_text("\n".join(answers) + "\n")
     assert cli.main(["--dry-run", "--answers", str(f)]) == 0
@@ -463,3 +463,43 @@ def test_finish_reads_the_alarms_with_usr_sbin_on_path(env, monkeypatch):
     assert len(calls) == 1
     assert "/usr/sbin" in calls[0] and str(wittypi) in calls[0]
     assert "~/wittypi" not in calls[0]
+
+
+# ── finish turns on recovery boot and the Witty Pi settings, without asking ──
+
+def _wittypi_rules(regs):
+    """i2cget answers from regs; i2cset writes into it, as the board would."""
+    def get(argv):
+        return f"0x{regs[int(argv[-1])]:02x}\n"
+
+    def put(argv):
+        regs[int(argv[-2])] = int(argv[-1])
+        return ""
+    return [("i2cget", get, 0), ("i2cset", put, 0)]
+
+
+def test_finish_enables_recovery_and_fixes_the_wittypi_settings(env, monkeypatch):
+    wittypi = env / "wittypi"
+    wittypi.mkdir()
+    monkeypatch.setattr(fs, "WITTYPI_DIR", str(wittypi))
+    regs = {7: 0, 17: 0, 21: 70, 41: 1, 47: 0}
+    runner = FakeRunner(_wittypi_rules(regs) + [("is-enabled wittypi-recovery", "disabled\n", 1)] + NODE)
+    ctx, ui = ctx_for(["n", "n"], runner)          # no schedule saved just now; keep the hotspot
+    fs.step_finish(ctx)
+    assert runner.ran("sudo systemctl enable wittypi-recovery.service")
+    assert regs == {7: 0, 17: 1, 21: 70, 41: 0, 47: 10}
+    assert all(c.startswith("/usr/sbin/i2cset -y 1 0x08 ") for c in runner.ran("i2cset"))
+    assert not [line for line in ui.output if "recovery" in line.lower() and "?" in line]
+
+
+def test_finish_fails_while_the_wittypi_is_wrong_or_recovery_is_off(env, monkeypatch):
+    wittypi = env / "wittypi"
+    wittypi.mkdir()
+    monkeypatch.setattr(fs, "WITTYPI_DIR", str(wittypi))
+    regs = {7: 0, 17: 0, 21: 70, 41: 0, 47: 10}
+    rules = [("i2cget", lambda argv: f"0x{regs[int(argv[-1])]:02x}\n", 0), ("i2cset", "", 1),  # write fails
+             ("is-enabled wittypi-recovery", "disabled\n", 1), ("set_parameter", "", 0)] + NODE
+    ctx, _ = ctx_for(["n", "n"], FakeRunner(rules))
+    res = fs.step_finish(ctx)
+    assert res.status == "fail"
+    assert "Default ON" in res.message and "wittypi-recovery" in res.message
