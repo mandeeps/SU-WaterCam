@@ -605,3 +605,28 @@ def test_a_dry_run_finish_doesnt_write_recovery_boot(env, monkeypatch):
     fs.step_finish(ctx)
     assert runner.ran("save_parameters") == []
     assert [c for c in ctx.session.data["changes"] if "recovery boot back on" in c["what"] and c["dry_run"]]
+
+
+def test_finish_passes_once_recovery_boot_is_written(env, monkeypatch):
+    cfg = env / "repo" / "runtime_config.json"
+    cfg.write_text(json.dumps({"recovery_boot": {"enabled": False, "min_delay_minutes": 120}}))
+    wittypi = env / "wittypi"
+    wittypi.mkdir()
+    monkeypatch.setattr(fs, "WITTYPI_DIR", str(wittypi))
+    regs = {7: 0, 17: 1, 21: 70, 41: 0, 47: 10}
+
+    def run_the_write(argv):
+        # Run the generated one-liner's dict as save_parameters(merge=True) would
+        import ast
+        code = argv[-1]
+        new = ast.literal_eval(code[code.index("{'recovery_boot'"):code.rindex("}") + 1])
+        data = json.loads(cfg.read_text())
+        data.update(new)
+        cfg.write_text(json.dumps(data))
+        return ""
+    runner = FakeRunner([("save_parameters", run_the_write, 0)] + _wittypi_rules(regs)
+                        + [("is-enabled", "enabled\n", 0)] + NODE)
+    ctx, _ = ctx_for(["n", "n"], runner)
+    res = fs.step_finish(ctx)
+    assert json.loads(cfg.read_text())["recovery_boot"] == {"enabled": True, "min_delay_minutes": 120}
+    assert res.status == "pass", res.message
