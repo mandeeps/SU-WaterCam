@@ -295,11 +295,23 @@ def software_report() -> str:
             + (f"{model['name']} ({model['sha256'][:8]})" if model else "unknown (segformer_daemon not running?)"))
 
 
+EXIT_GPS_ONLY = 3
+GPS_FAILURES = ('gps_unavailable', 'gps_invalid')
+
+
+def gps_only(failures) -> bool:
+    """True when every failure is about the GPS position (no fix yet, or no position in it)."""
+    return bool(failures) and all(f in GPS_FAILURES for f in failures)
+
+
 def main(argv=None) -> int:
     import argparse
     parser = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0])
     parser.add_argument('--no-alert', action='store_true',
                         help="don't send the LoRa alert on failure (bench runs)")
+    parser.add_argument('--gps-soft', action='store_true',
+                        help=f"exit {EXIT_GPS_ONLY} instead of 1 when GPS is the only failure "
+                             "(tools/field_setup.py: no fix yet is normal indoors or from a cold start)")
     args = parser.parse_args(argv)
 
     cpu_temp_c = read_cpu_temperature_c()
@@ -317,6 +329,8 @@ def main(argv=None) -> int:
         print(f"  WARN  {w}", flush=True)
 
     if result['status'] == 'fail':
+        if args.gps_soft and gps_only(result['failures']):
+            return EXIT_GPS_ONLY
         if not args.no_alert:
             sent = send_lora_alert()
             print(f"LoRa alert {'queued' if sent else 'could not be sent'}")

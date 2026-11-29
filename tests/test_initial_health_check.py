@@ -87,3 +87,10 @@ def test_gps_without_a_fix_in_the_window_is_empty(monkeypatch):
     monkeypatch.setattr(get_gps, "GNSS_DEVICE", "/nonexistent/ttyUSB1")
     monkeypatch.setattr(gps_window, "run_window", lambda why, timeout_s=0: False)
     assert hc.read_gps_location(window_s=5) == {}
+
+
+def test_gps_only_failures():
+    assert hc.gps_only(["gps_unavailable"])
+    assert hc.gps_only(["gps_invalid", "gps_unavailable"])
+    assert not hc.gps_only(["gps_unavailable", "imu_unavailable"])
+    assert not hc.gps_only([])

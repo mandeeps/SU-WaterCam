@@ -476,6 +476,8 @@ def step_start(ctx: Context) -> StepResult:
     cfg = read_config()
     device = (cfg.get("ip_upload") or {}).get("device_id") or "unknown"
     release = (ctx.tool("node_version.py", timeout=30).stdout or "").strip().splitlines()
+    # node_version prints "software: v2026.11.5 (commit ...)"; the label is ours
+    release = [re.sub(r"^software:\s*", "", line) for line in release]
     ui.say(f"  Unit: {device}   Software: {release[0] if release else 'unknown'}")
     offset = clock_offset_s()
     ui.say(f"  Clock: {time.strftime('%Y-%m-%d %H:%M:%S %Z')}"
@@ -523,12 +525,54 @@ def step_start(ctx: Context) -> StepResult:
     return StepResult("pass", "The unit stays awake until setup is finished.", out)
 
 
+HEALTH_GPS_ONLY = 3     # initial_health_check.py --gps-soft: GPS is the only failure
+FINISH_GRACE_MIN = 20   # time for the installer's last checks before max-awake may power off
+
+
+def finish_grace(ctx: Context) -> None:
+    """Leave the installer FINISH_GRACE_MIN for the readiness report and the data check
+    (guide sections H and I) before the unit powers off by itself: once the hold is
+    off, max-awake.timer would power off a unit that has been up over an hour within
+    5 minutes, and a schedule applied mid-slot arms the Witty Pi to cut power at the
+    slot's end. Only with max-awake.timer enabled, which then powers it off afterwards
+    (the next schedule slot is armed on the way down)."""
+    ui = ctx.ui
+    timer = (ctx.run(["systemctl", "is-enabled", "max-awake.timer"], timeout=10).stdout or "").strip()
+    if timer != "enabled":
+        ui.say("  max-awake.timer is not enabled, so the unit keeps the Witty Pi's own shutdown time.")
+        return
+    from tools import max_awake
+    until = time.time() + FINISH_GRACE_MIN * 60
+
+    def write():
+        os.makedirs(os.path.dirname(max_awake.GRACE_STATE), exist_ok=True)
+        with open(max_awake.GRACE_STATE, "w") as f:
+            json.dump({"until": until, "by": "field_setup finish", "at": _now()}, f)
+    ctx.change(f"keep the unit on for {FINISH_GRACE_MIN} minutes for your last checks", fn=write)
+    wp = ["bash", "-c", 'PATH="$PATH:/usr/sbin:/sbin"; '
+                        f"cd {shlex.quote(WITTYPI_DIR)} && . ./utilities.sh >/dev/null 2>&1 && "]
+    ok = ctx.change("clear the Witty Pi's shutdown time for now (the schedule's next wake stays armed)",
+                    wp[:2] + [wp[2] + "clear_shutdown_time"], timeout=30)
+    if ok and not ctx.dry_run:
+        got = (ctx.run(wp[:2] + [wp[2] + "get_shutdown_time"], timeout=30,
+                       cwd=os.path.expanduser("~")).stdout or "").strip()
+        if not got.endswith("00 00:00:00"):
+            ui.say(f"  The Witty Pi's shutdown time is still {got or 'unknown'}: the unit may power off "
+                   "at the end of this schedule slot.")
+    ui.say(f"  The unit stays on for {FINISH_GRACE_MIN} minutes for your last checks, then powers itself")
+    ui.say("  off and wakes on its schedule.")
+
+
 def step_health(ctx: Context) -> StepResult:
     ctx.ui.say("  Checking battery, radio, GPS, IMU and camera. The GPS part can take up to 2 minutes.")
-    r = ctx.tool("initial_health_check.py", "--no-alert", timeout=420, interactive=True)
+    r = ctx.tool("initial_health_check.py", "--no-alert", "--gps-soft", timeout=420, interactive=True)
     t = throttled(ctx)
     ctx.ui.say(f"  Power flags: {describe_throttled(t)}")
     vals = {"throttled_at_start": t}
+    if r.returncode == HEALTH_GPS_ONLY and not (t and t & 0x1):
+        return StepResult("warn", "Everything is fine except the GPS, which has no position yet. That is "
+                                  "normal indoors and for a few minutes after a cold start outdoors; the "
+                                  "first capture (step 11) waits for it. Carry on.", vals)
     if r.returncode != 0:
         return StepResult("fail", "The health check found a problem (see above). Fix it before mounting.", vals)
     if t and t & 0x1:
@@ -1205,6 +1249,8 @@ def step_finish(ctx: Context) -> StepResult:
         if ui.yes_no(f"  Stop it connecting to '{setup}' automatically?", default=True):
             ctx.change(f"turn off autoconnect for '{setup}'",
                        ["nmcli", "connection", "modify", setup, "connection.autoconnect", "no"], before="yes")
+
+    finish_grace(ctx)
 
     checks = {}
     for unit in ("ticktalk", "wittypi-next-wake", "wittypi-recovery.service", "max-awake.timer", "remote-debug.timer"):

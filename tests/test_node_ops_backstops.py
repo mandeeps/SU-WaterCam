@@ -209,3 +209,20 @@ def test_hold_awake_parameter_keeps_the_unit_up(tmp_path, monkeypatch):
     calls = _setup_check(monkeypatch, tmp_path, 500, cfg={"max_awake_minutes": 60, "hold_awake": True})
     assert max_awake.check().startswith("stay: held for bench work")
     assert calls == []
+
+
+# ── the installer's grace after field_setup's finish step ───────────────────
+
+def test_grace_keeps_the_unit_up_only_while_it_runs():
+    assert max_awake.decide(120, 60, False, False, False, grace_min=12).startswith("stay: installer's grace")
+    assert max_awake.decide(120, 60, False, False, False, grace_min=None) == "shutdown"
+
+
+def test_grace_left_ignores_over_missing_and_implausible_files():
+    now = 1_800_000_000
+    assert max_awake.grace_left_min({"until": now + 600}, now) == 10
+    assert max_awake.grace_left_min({"until": now - 1}, now) is None          # over
+    assert max_awake.grace_left_min({}, now) is None
+    assert max_awake.grace_left_min({"until": "soon"}, now) is None
+    # more than GRACE_MAX_MIN ahead (a wrong clock, a bad file): no grace
+    assert max_awake.grace_left_min({"until": now + (max_awake.GRACE_MAX_MIN + 1) * 60}, now) is None

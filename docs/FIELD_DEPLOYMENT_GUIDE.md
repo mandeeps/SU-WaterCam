@@ -825,7 +825,8 @@ the uptime and, past `max_awake_minutes` (`runtime_config.json`, default 60,
 `0` turns it off), runs the same `doas /usr/sbin/shutdown -h now` that
 `call_shutdown()` uses, so the Witty Pi sees a normal halt and
 `wittypi-next-wake.service` arms the next slot. It never powers off while a
-remote debug session is active, while `hold_awake` is true in
+remote debug session is active, during the installer's grace after field_setup's
+`finish` step (`data/max_awake_grace.json`, 20 minutes, never more than 30), while `hold_awake` is true in
 `runtime_config.json` (set it to keep a unit up on the bench, clear it
 afterwards; the old flag file `/etc/watercam/hold-awake` still works), or in
 emergency mode until that has run `emergency_max_hours` (default 24, `0` = no
@@ -1289,8 +1290,12 @@ anything. The sections below are the same procedure by hand
    straight away). The
    `finish` step applies the schedule again once you confirm it is saved on
    the dashboard. It also turns recovery boot on and sets the Witty Pi's
-   Default ON and delays (1.3.3) without asking, and fails if it can't. Before
-   you leave, check the next
+   Default ON and delays (1.3.3) without asking, and fails if it can't. Then it
+   leaves the installer 20 minutes for the readiness report and the data check:
+   it writes the max-awake grace and clears the Witty Pi's shutdown time for the
+   current slot (only with `max-awake.timer` enabled, which powers the unit off
+   afterwards and arms the next slot on the way down). Step `health` treats a
+   GPS-only failure (no fix yet) as a warning. Before you leave, check the next
    startup time with
    `export PATH=$PATH:/usr/sbin; cd ~/wittypi && . ./utilities.sh && get_startup_time`.
 3. **The camera orientation reference is set at the first capture after
