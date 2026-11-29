@@ -2,7 +2,7 @@
 
 **Audience:** Written assuming you have an assembled unit and flashed the SD card image (published as release assets of the team's private `sd-images` repository, as described in `README.md`) but need to set up remote access, the WittyPi schdedule, and the auto-start functionality. 
 
-**Scope:** This guide starts where the hardware build guide (`README.md`) ends, it assumes you have a fully assembled unit (all components installed, case ready to be sealed).
+**Scope:** This guide starts where the hardware build guide (`README.md`) ends, it assumes you have a fully assembled unit (all components installed, case prepared; the lid and cable entries are sealed at the site, 2.5).
 
 If any hardware step (soldering, wiring, case prep) hasn't been done yet, stop and follow `README.md` first.
 
@@ -327,8 +327,9 @@ correctly on the current modem firmware (README, "XTRA assisted GPS data").
 - **Default ON:** on (register 17 = 1) with a **10 s delay** (register 47), so
   the Pi isn't switched on into a supply that is still settling when power
   returns.
-- **Low-voltage cut-off and recovery voltage: disabled** (registers 19 and 22 =
-  255, register 41 "ignore power mode" = 0). Our units are fed 5 V into the
+- **Low-voltage cut-off and recovery voltage: not used** (register 41 "ignore
+  power mode" = 0; registers 19 and 22 are left as they are, since their value
+  doesn't matter then, and `tools/wittypi_settings.py` doesn't check them). Our units are fed 5 V into the
   Witty Pi's USB-C input (power mode 0, register 7), and in that mode the
   firmware ignores both thresholds: it never blocks an alarm on voltage and
   never shuts down or wakes on it (`canTriggerAlarm()`, the low-voltage and
@@ -870,8 +871,11 @@ under `recovery_boot` in `runtime_config.json`.
 
 This also applies when you first connect power, so a freshly connected unit
 goes straight back to sleep. **Press the WittyPi button** to start a normal
-cycle on the bench or at deployment. On the bench you can also set
-`"recovery_boot": {"enabled": false}`.
+cycle. On the bench, turn it off with `sudo systemctl disable
+wittypi-recovery.service` (part of pre-deployment mode, 1.14), not with
+`"recovery_boot": {"enabled": false}` in `runtime_config.json`; field_setup's
+`finish` step turns both back on, and `readiness_check.py --stage deployed`
+fails a unit with either off.
 
 Keep USB off unless something needs it. The cellular modem draws 0.6-0.9 W
 whenever it has power, even idle, and the microphone about 0.1 W
@@ -1070,7 +1074,7 @@ journalctl -u ticktalk.service -f
 
 Watch the log for a completed photo capture and a successful LoRa/IP
 transmission. Then confirm the reading actually arrived — check the UFONet dashboard for this device's `device_id` and confirm a fresh
-reading shows up. Stop the service again if you still need to seal the case as the service will shutdown the Raspberry Pi once it has finished capturing data:
+reading shows up. Stop the service again if you still need the unit up, as the service shuts the Raspberry Pi down once it has finished capturing data:
 
 ```bash
 sudo systemctl stop ticktalk.service
@@ -1124,7 +1128,7 @@ sudo systemctl stop ticktalk.service
 
 ### 1.12 Weatherproofing
 
-Once everything above passes, follow `README.md`'s sealing steps (silicone sealant on case openings, LWIR window installation for the Lepton, water resistance check) before transporting the unit.
+Once everything above passes, follow `README.md`'s sealing steps (silicone sealant on the case's fixed openings, LWIR window installation for the Lepton, a water resistance check of those) before transporting the unit. Leave the lid and the cable entries to seal at the site: field_setup's power tests need the case open, and the installer closes it after the final data check (2.5; [FIELD_INSTALL_STEP_BY_STEP.md](FIELD_INSTALL_STEP_BY_STEP.md) section J).
 
 ### 1.13 Set the power schedule (WittyPi)
 
@@ -1154,7 +1158,7 @@ cp /home/pi/SU-WaterCam/config/wittypi/beforeScript.sh /home/pi/wittypi/beforeSc
 red is decided at the bench, not at the site:
 
 ```bash
-cd ~/SU-WaterCam && sudo venv/bin/python tools/readiness_check.py --transport cellular   # or lora / wifi
+cd ~/SU-WaterCam && sudo venv/bin/python tools/readiness_check.py --transport cellular   # or lora / wifi; default auto
 ```
 
 It reads the unit itself rather than notes about it, and changes nothing. It checks:
@@ -1180,8 +1184,8 @@ for the site:
       pull-down resistor are insulated, and nudging them doesn't restart the unit
       (no new "System starts up" line in `~/wittypi/wittyPi.log`) (1.11.1).
 - [ ] `systemctl is-enabled remote-debug.timer remote-debug.path max-awake.timer` prints `enabled`
-      twice, `hold_awake` is not true in `runtime_config.json`, and
-      `/etc/watercam/hold-awake` doesn't exist.
+      (`hold_awake` is set again in the last item; field_setup's `finish`
+      clears it at the site).
 - [ ] `systemctl is-enabled rtc-early-clock.service` prints `enabled`, and after a
       reboot `journalctl -b -u rtc-early-clock` shows `system clock ... -> RTC ...`
       or a `skip:` reason (an RTC that lost power must be set before deploying).
@@ -1206,8 +1210,8 @@ for the site:
       ([IP_TRANSMISSION.md](IP_TRANSMISSION.md#installing-the-ip-token)); don't
       paste it into a chat or command line. A unit without a token is
       unauthenticated on the dashboard.
-- [ ] One full cycle (1.11) reached the dashboard, and `ticktalk.service` is
-      enabled.
+- [ ] One full cycle (1.11) reached the dashboard (with `ticktalk.service`
+      enabled for the test; the last item disables it again until the install).
 - [ ] The dashboard shows the unit's transport as LoRa before it leaves the
       bench. A routine IP upload switches it to `ip`; set it back in the device
       panel's Transport section.
@@ -1233,9 +1237,25 @@ for the site:
 - [ ] **Firewall:** `systemctl is-enabled watercam-firewall.service` says
       `enabled`, and `sudo nft list chain inet watercam_host input` shows
       `policy drop` (1.5.1).
-- [ ] **Last:** clear the mount position learned during the bench tests,
-      `venv/bin/python tools/gps_home.py --reset`, then shut down without
-      another test cycle (1.7.1).
+- [ ] **Last: pre-deployment mode.** Clear the mount position learned during the
+      bench tests, `venv/bin/python tools/gps_home.py --reset` (1.7.1). Then put
+      the unit in pre-deployment mode, so it stays on when the installer connects
+      power and doesn't run its schedule until `field_setup.py` finishes:
+      ```bash
+      venv/bin/python -c "from tools.lora_runtime_integration import set_parameter; set_parameter('hold_awake', True)"
+      sudo systemctl disable ticktalk.service wittypi-recovery.service
+      [ -f ~/wittypi/schedule.wpi ] && mv ~/wittypi/schedule.wpi ~/wittypi/schedule.wpi.deploy
+      (export PATH=$PATH:/usr/sbin; cd ~/wittypi && . ./utilities.sh && clear_startup_time && clear_shutdown_time \
+        && echo "startup $(get_startup_time) shutdown $(get_shutdown_time)")   # both 00 00:00:00
+      ```
+      With no `schedule.wpi` and no alarms, nothing wakes the unit in storage and
+      nothing cuts it off during setup (the Witty Pi software arms a shutdown at
+      the end of the current ON slot when it boots with a schedule). The schedule
+      comes back from the dashboard at field_setup's `finish`.
+      Leave `recovery_boot.enabled` true in `runtime_config.json`. Field_setup's
+      `start` step keeps the hold, and `finish` removes it, enables both services
+      and applies the Witty Pi settings. `readiness_check.py` (bench stage) reports
+      this state as info. Shut down without another test cycle.
 
 ## Phase 2: Field Installation
 
@@ -1262,8 +1282,11 @@ anything. The sections below are the same procedure by hand
    step (`start`) holds the unit awake. With ticktalk enabled, a button press
    does a full wake that ends in a shutdown, so without the hold the unit
    powers off in the middle of setup.
-2. **Plugging in power triggers the recovery boot.** It shuts down and arms the
-   next schedule slot at least 2 h away, which can be the next morning. The
+2. **Ship units in pre-deployment mode (1.14, last item).** Otherwise plugging in
+   power triggers the recovery boot: it shuts down and arms the next schedule
+   slot at least 2 h away, which can be the next morning (press the Witty Pi
+   button only once its light shows the Pi is off, then run `field_setup.py`
+   straight away). The
    `finish` step applies the schedule again once you confirm it is saved on
    the dashboard. It also turns recovery boot on and sets the Witty Pi's
    Default ON and delays (1.3.3) without asking, and fails if it can't. Before
@@ -1307,7 +1330,20 @@ This is needed for the georeferencing process
 ssh <hostname>   # via Tailscale, once it reconnects
 ```
 
-Check that the monitoring software is running with `journalctl -u ticktalk.service -f`
+A unit shipped in pre-deployment mode (1.14, last item) stays up, held, with
+`ticktalk` disabled, until `field_setup.py`'s `finish` step. Doing Phase 2 by
+hand instead, finish the same way once 2.4.2 is done:
+
+```bash
+cd ~/SU-WaterCam
+venv/bin/python -c "from tools.lora_runtime_integration import set_parameter; set_parameter('hold_awake', False)"
+sudo systemctl enable ticktalk.service wittypi-recovery.service
+venv/bin/python tools/wittypi_settings.py --apply
+```
+
+then save the unit's schedule on the dashboard (it is applied at the next IP
+contact), and run the readiness report (Before You Leave). Check the monitoring
+software with `journalctl -u ticktalk.service -f` once it runs.
 
 GPS acquiring a fix outdoors from a cold start can take a few minutes (XTRA assistance doesn't work on the current modem firmware — see "XTRA assisted GPS data" in `README.md`). Give it time before troubleshooting.
 

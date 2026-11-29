@@ -14,7 +14,7 @@ The BNO055 has no internal non-volatile memory. Calibration offsets must be save
 
 **Calibration is split into two stages because of the pole installation constraint:**
 
-- **Stage 1 (pre-mount)** captures the magnetic signature of the camera box's own hardware — PCB traces, connectors, screws, the Raspberry Pi. This requires free rotation of the box and cannot be done once it is fixed to a pole.
+- **Stage 1 (pre-mount)** (the gyroscope and accelerometer indoors at the bench; the compass at the site, before mounting, in `tools/field_setup.py`'s compass step) captures the magnetic signature of the camera box's own hardware — PCB traces, connectors, screws, the Raspberry Pi. This requires free rotation of the box and cannot be done once it is fixed to a pole.
 - **Stage 2 (post-mount)** measures the residual heading error introduced by the mounting pole and local environment. This must be done after installation because the pole itself distorts the local magnetic field.
 
 ---

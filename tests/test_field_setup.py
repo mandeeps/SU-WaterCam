@@ -19,7 +19,7 @@ import field_setup_steps as fs  # noqa: E402
 #: Commands that change the unit. None may run in a dry run.
 MUTATING = ("sudo", "set_parameter", "--reset", "--rejoin", "--set-from-latest", "connection modify",
             "connection up", "connection down", "--save-correction", "--mode calibrate", "systemd-run",
-            "last_downlink_check", "flood_baseline.py --set", "i2cset")
+            "last_downlink_check", "flood_baseline.py --set", "i2cset", "save_parameters")
 
 
 class FakeRunner:
@@ -557,3 +557,76 @@ def test_rerun_doesnt_offer_the_lora_rejoin_again(env):
 def _no_i2c_retry_pause(monkeypatch):
     from tools import wittypi_settings
     monkeypatch.setattr(wittypi_settings, "READ_PAUSE_S", 0)
+
+
+def test_finish_turns_recovery_boot_back_on_in_runtime_config(env, monkeypatch):
+    # The bench switch (guide 1.9): readiness_check fails a deployed unit with it off
+    cfg = env / "repo" / "runtime_config.json"
+    cfg.write_text(json.dumps({"recovery_boot": {"enabled": False, "min_delay_minutes": 120}}))
+    wittypi = env / "wittypi"
+    wittypi.mkdir()
+    monkeypatch.setattr(fs, "WITTYPI_DIR", str(wittypi))
+    regs = {7: 0, 17: 1, 21: 70, 41: 0, 47: 10}
+    runner = FakeRunner(_wittypi_rules(regs) + [("is-enabled", "enabled\n", 0)] + NODE)
+    ctx, _ = ctx_for(["n", "n"], runner)
+    res = fs.step_finish(ctx)
+    cmd = runner.ran("save_parameters")
+    assert len(cmd) == 1 and "'enabled': True" in cmd[0] and "'min_delay_minutes': 120" in cmd[0]
+    assert "recovery_boot" in res.message           # the fake runner didn't write it: still off
+
+
+def test_quitting_a_unit_shipped_held_says_to_power_off_not_restore(env, monkeypatch, capsys):
+    # Pre-deployment mode (guide 1.14): restoring the initial state would leave it held
+    (env / "repo" / "runtime_config.json").write_text(json.dumps({"hold_awake": True}))
+    runner = FakeRunner([("is-enabled ticktalk", "disabled\n", 1)] + NODE)
+    real_init = fs.Context.__init__
+
+    def init(self, ui, session, **kw):
+        kw["runner"] = runner
+        real_init(self, ui, session, **kw)
+    monkeypatch.setattr(fs.Context, "__init__", init)
+    f = env / "answers.txt"
+    f.write_text("q\n")                             # quit at the first question
+    cli.main(["--answers", str(f)])
+    out = capsys.readouterr().out
+    assert "sudo poweroff" in out and "--step finish" in out
+    assert "Put it back on its normal schedule" not in out
+    assert not runner.ran("sudo systemctl enable ticktalk")
+
+
+def test_a_dry_run_finish_doesnt_write_recovery_boot(env, monkeypatch):
+    (env / "repo" / "runtime_config.json").write_text(json.dumps({"recovery_boot": {"enabled": False}}))
+    wittypi = env / "wittypi"
+    wittypi.mkdir()
+    monkeypatch.setattr(fs, "WITTYPI_DIR", str(wittypi))
+    regs = {7: 0, 17: 1, 21: 70, 41: 0, 47: 10}
+    runner = FakeRunner(_wittypi_rules(regs) + [("is-enabled", "enabled\n", 0)] + NODE)
+    ctx, _ = ctx_for(["n", "n"], runner, dry_run=True)
+    fs.step_finish(ctx)
+    assert runner.ran("save_parameters") == []
+    assert [c for c in ctx.session.data["changes"] if "recovery boot back on" in c["what"] and c["dry_run"]]
+
+
+def test_finish_passes_once_recovery_boot_is_written(env, monkeypatch):
+    cfg = env / "repo" / "runtime_config.json"
+    cfg.write_text(json.dumps({"recovery_boot": {"enabled": False, "min_delay_minutes": 120}}))
+    wittypi = env / "wittypi"
+    wittypi.mkdir()
+    monkeypatch.setattr(fs, "WITTYPI_DIR", str(wittypi))
+    regs = {7: 0, 17: 1, 21: 70, 41: 0, 47: 10}
+
+    def run_the_write(argv):
+        # Run the generated one-liner's dict as save_parameters(merge=True) would
+        import ast
+        code = argv[-1]
+        new = ast.literal_eval(code[code.index("{'recovery_boot'"):code.rindex("}") + 1])
+        data = json.loads(cfg.read_text())
+        data.update(new)
+        cfg.write_text(json.dumps(data))
+        return ""
+    runner = FakeRunner([("save_parameters", run_the_write, 0)] + _wittypi_rules(regs)
+                        + [("is-enabled", "enabled\n", 0)] + NODE)
+    ctx, _ = ctx_for(["n", "n"], runner)
+    res = fs.step_finish(ctx)
+    assert json.loads(cfg.read_text())["recovery_boot"] == {"enabled": True, "min_delay_minutes": 120}
+    assert res.status == "pass", res.message

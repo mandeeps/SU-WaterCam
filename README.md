@@ -291,7 +291,7 @@ Modify NIR camera, install passive heatsink, install WittyPi 4 with CR2032 batte
 
 Drill holes for cameras and external power (and antennas if too large to fit within or signal blocked) into case, place components and battery into case, install cameras, connect antennas. Power on and test device.
 
-Apply silicone sealant to all openings into case, and install LWIR transmission window for Lepton. Check water-resistance before field installation. Connect to solar panel power.
+Apply silicone sealant to the case's fixed openings, and install LWIR transmission window for Lepton. Check the water resistance of the fixed openings and the window before field installation. The lid and cable entries are sealed at the site, after the setup checks (docs/FIELD_DEPLOYMENT_GUIDE.md 2.5). Connect to solar panel power.
 
 ### Optical Camera
 

@@ -1177,6 +1177,14 @@ def step_finish(ctx: Context) -> StepResult:
         ctx.change("enable recovery boot", ["sudo", "systemctl", "enable", "wittypi-recovery.service"], before=rec)
     elif rec != "enabled":
         ui.say(f"  Recovery boot is {rec or 'not installed'}: the team must install it (guide 1.9).")
+    # Its other switch: a bench may have turned it off in runtime_config.json (guide 1.9)
+    rb = read_config().get("recovery_boot")
+    if isinstance(rb, dict) and rb.get("enabled") is False:
+        new = dict(rb, enabled=True)
+        code = ("import sys; from tools.lora_runtime_integration import get_runtime_manager; "
+                f"sys.exit(0 if get_runtime_manager().save_parameters({{'recovery_boot': {new!r}}}, merge=True) else 1)")
+        ctx.change("turn recovery boot back on in runtime_config.json (save_parameters)",
+                   [VENV_PY, "-c", code], before=rb)
     from tools import wittypi_settings as wps
     wp_run = lambda argv: ctx.run(argv, timeout=15)  # noqa: E731
     wp = wps.read(wp_run)
@@ -1227,6 +1235,9 @@ def step_finish(ctx: Context) -> StepResult:
     problems = [u for u in ("ticktalk", "wittypi-next-wake", "wittypi-recovery.service") if checks.get(u) != "enabled"]
     # Only the settings a unit can't come back without block the install; a delay that
     # didn't take is reported (readiness_check warns about it too)
+    rb = read_config().get("recovery_boot")
+    if isinstance(rb, dict) and rb.get("enabled") is False:
+        problems.append("recovery_boot in runtime_config.json")
     problems += [f"Witty Pi {st.name}" for st in wps.differences(wp) if st.severity == "fail"]
     problems += [f"Witty Pi {st.name} (unreadable)" for st in wps.unread(wp) if st.severity == "fail"]
     for st in wps.differences(wp):

@@ -18,7 +18,7 @@ two ever disagree, ask the team.
 
 ## How the installation works, in one paragraph
 
-A HazMapper unit is a sealed box with a camera, a small computer (a Raspberry Pi),
+A HazMapper unit is a weatherproof box with a camera, a small computer (a Raspberry Pi),
 a power-timer board (the Witty Pi) that switches it on and off on a schedule, and
 radios (LoRa, cellular, sometimes Wi-Fi) to send its readings. At the site you
 connect your laptop to the unit through your phone's hotspot and run one program,
@@ -231,7 +231,7 @@ mount the unit, because it's much harder to fix up a pole.
 
 ### Step 4: Compass calibration
 
-1. Carry the closed box **at least 10 meters (30 feet) away** from cars, the
+1. With the lid on (not yet sealed), carry the box **at least 10 meters (30 feet) away** from cars, the
    pole, fences and cables.
 2. When the program starts, move the box slowly in a **figure-eight** in the air,
    turning it over as you go.
@@ -377,6 +377,12 @@ unit sheet) and press Enter.
   cd ~/SU-WaterCam && sudo venv/bin/python tools/readiness_check.py --stage deployed --transport cellular
   ```
 
+- Unit that sends over the site's Wi-Fi:
+
+  ```
+  cd ~/SU-WaterCam && sudo venv/bin/python tools/readiness_check.py --stage deployed --transport wifi
+  ```
+
 Each line says PASS, WARN or FAIL. **There must be no FAIL.** Among other
 things it checks that recovery boot is on and the Witty Pi settings are right. Take a photo of the
 screen (or copy the text) for the team. If there is a FAIL, read what it says to
@@ -425,7 +431,7 @@ tell from the server whether the unit tried to send.
 | The unit switched off in the middle of setup (the white light blinks every few seconds) | Press the Witty Pi button once, wait 2 minutes, reconnect and run the setup command again. It continues where it stopped. |
 | Finish fails on a "Witty Pi" setting | The board didn't accept the change. Choose `r` once; if it still fails, call the team. Don't touch the wiring. |
 | A step keeps failing | Choose `c` to carry on only if the message says it's safe (a `[WARN]`). For a `[FAIL]`, call the team with the exact message. |
-| You need to stop and come back another day | Type `q`. The program offers to put the unit back on its schedule: answer `n` if you'll come back to finish, `y` if the unit should start working as it is. |
+| You need to stop and come back another day | Type `q`. If it asks "Put it back on its normal schedule now?", answer `n`. Then type `sudo poweroff` and press Enter, so the unit doesn't drain its battery while it waits. Next time, press the Witty Pi button once its light blinks every few seconds, reconnect, and run the setup command again: it continues where it stopped. |
 | The program asks something not covered here | Press Enter to take the suggested answer only if you understand it; otherwise call the team. |
 
 Everything the program did is saved on the unit (in `~/field_setup/`), so the
