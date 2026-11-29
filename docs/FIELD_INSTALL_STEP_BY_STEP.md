@@ -215,6 +215,11 @@ minutes. Just wait.
 If it fails with "under-voltage" or a power problem: check that the battery is
 charged and its cable is pushed in firmly, then repeat.
 
+A `[WARN]` that says only the GPS has no position yet is normal, especially
+indoors or right after the unit was switched on: press Enter to carry on. The GPS
+gets its position outdoors within a few minutes, and the first capture (Step 11)
+waits for it.
+
 ### Step 2: New site or new angle
 
 **"Is this a new site, or is the camera being re-aimed?"**: type `y` for a new
@@ -355,6 +360,11 @@ summary of all the steps. A `[FAIL]` that says "Not ready" lists what is still
 wrong (for example "still held awake", "wittypi-recovery" or "Witty Pi Default
 ON"): choose `r` once; if it fails again, call the team. Don't leave a unit
 whose finish step failed: it may not come back on after a cloudy week.
+
+After this step the unit **stays on for about 20 to 30 minutes** for your last
+checks (sections H and I), then switches itself off and wakes on its schedule. Go
+straight on to section H. If it has already switched off (the Witty Pi's white
+light blinks every few seconds), skip H and go to section I, step 2.
 
 ---
 

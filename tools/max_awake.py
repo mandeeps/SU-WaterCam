@@ -13,6 +13,9 @@ backstop off). A normal wake is 10-15 min, so the default only ever fires on a
 fault.
 
 Never shuts down while
+- the installer's grace after tools/field_setup.py's finish step is running
+  (data/max_awake_grace.json, "until" an epoch time; at most GRACE_MAX_MIN ahead,
+  so a stale or wrong file can't keep the unit up),
 - a remote debug session is active (data/remote_debug.json, tools/remote_debug.py;
   sessions end on their own, at most 240 min),
 - `hold_awake` is true in runtime_config.json (bench work; the old flag file
@@ -51,6 +54,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 REPO = os.environ.get("WATERCAM_REPO", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 RUNTIME_CONFIG = os.path.join(REPO, "runtime_config.json")
 SESSION_STATE = os.path.join(REPO, "data", "remote_debug.json")
+GRACE_STATE = os.path.join(REPO, "data", "max_awake_grace.json")
+GRACE_MAX_MIN = 30
 HOLD_FLAG = "/etc/watercam/hold-awake"   # old switch, still honoured; hold_awake replaces it
 DEFAULT_MAX_MINUTES = 60
 # Same default as RuntimeParameterManager.EMERGENCY_MAX_HOURS and call_shutdown()
@@ -151,8 +156,20 @@ def clear_emergency_mode(path: str = None) -> bool:
         return False
 
 
+def grace_left_min(state: dict, now: float) -> Optional[float]:
+    """Minutes left of the installer's grace (data/max_awake_grace.json), or None when
+    there is none, it is over, or it reaches implausibly far ahead (more than
+    GRACE_MAX_MIN, as after a clock that was wrong when it was written)."""
+    until = _number(state.get("until"))
+    if until is None:
+        return None
+    left = (until - now) / 60
+    return left if 0 < left <= GRACE_MAX_MIN else None
+
+
 def decide(uptime_min: Optional[float], limit_min: float, session_active: bool,
-           hold: bool, emergency: bool, emergency_over: bool = False) -> str:
+           hold: bool, emergency: bool, emergency_over: bool = False,
+           grace_min: Optional[float] = None) -> str:
     """'shutdown' or 'stay', with the reason: ('stay: ...').
 
     emergency: emergency mode is on; emergency_over: it is past its deadline
@@ -169,6 +186,9 @@ def decide(uptime_min: Optional[float], limit_min: float, session_active: bool,
         return "stay: held for bench work (hold_awake)"
     if emergency and not emergency_over:
         return "stay: emergency mode"
+    # Below emergency: a grace never keeps a unit up past emergency mode's deadline
+    if grace_min is not None and not emergency:
+        return f"stay: installer's grace after field setup ({grace_min:.0f} min left)"
     return "shutdown"
 
 
@@ -182,6 +202,7 @@ def check(dry_run: bool = False) -> str:
         session_active=bool(_read_json(SESSION_STATE).get("active")),
         hold=cfg.get("hold_awake") is True or os.path.exists(HOLD_FLAG),
         emergency=emergency, emergency_over=over,
+        grace_min=grace_left_min(_read_json(GRACE_STATE), time.time()),
     )
     print(f"max_awake: {verdict}", flush=True)
     if verdict == "shutdown" and emergency:
