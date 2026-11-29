@@ -1,5 +1,6 @@
 """tools/last_downlink_check.py: the poll just before shutdown."""
 import json
+import time
 
 from tools import last_downlink_check as ldc
 
@@ -29,7 +30,7 @@ def _run(tx, params=None, tmp_path=None, monkeypatch=None, session=False):
     params = {} if params is None else params
     if monkeypatch is not None:
         state = tmp_path / "remote_debug.json"
-        state.write_text(json.dumps({"active": session}))
+        state.write_text(json.dumps({"active": session, "until": time.time() + 1800}))
         monkeypatch.setattr(ldc, "REMOTE_STATE", str(state))
     return ldc.check(set_param_fn=lambda k, v: params.__setitem__(k, v),
                      get_param_fn=lambda k, d=None: params.get(k, d), transmitter=tx), params
@@ -76,3 +77,15 @@ def test_never_raises(tmp_path, monkeypatch):
             raise RuntimeError("boom")
     out, _ = _run(Broken([]), tmp_path=tmp_path, monkeypatch=monkeypatch)
     assert out["status"] == "error" and not out["keep_awake"]
+
+
+def test_a_session_past_its_end_does_not_count(tmp_path, monkeypatch):
+    # remote-debug.service stopped mid-session: the file stays "active" (L7)
+    state = tmp_path / "remote_debug.json"
+    monkeypatch.setattr(ldc, "REMOTE_STATE", str(state))
+    state.write_text(json.dumps({"active": True, "until": time.time() + 600}))
+    assert ldc._remote_session_active() is True
+    state.write_text(json.dumps({"active": True, "until": time.time() - 3600}))
+    assert ldc._remote_session_active() is False
+    state.write_text(json.dumps({"active": True}))
+    assert ldc._remote_session_active() is False

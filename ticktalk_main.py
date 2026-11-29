@@ -1051,6 +1051,17 @@ def call_shutdown(state):
     emergency_since = None
     emergency_max_hours = 24
 
+    def _wait_for_gps_window():
+        # A GPS window that opened late in the wake runs to its end
+        # (tools/gps_window.py: up to the wake's awake time)
+        try:
+            from tools import gps_window
+            waited = gps_window.wait_until_done()
+            if waited:
+                print(f"🛰️ GPS window: {waited}")
+        except Exception as e:
+            print(f"⚠️ GPS window wait failed: {e}")
+
     # One heartbeat per iteration for ticktalk.service's WatchdogSec (#208)
     try:
         from tools.systemd_watchdog import heartbeat, note_progress
@@ -1103,10 +1114,14 @@ def call_shutdown(state):
             arm_emergency_backstop(emergency_since, emergency_max_hours)
         except Exception as e:
             print(f"⚠️ Could not set the emergency shutdown backstop: {e}")
-        # Sleep until the next capture rather than stay up (tools/emergency_sleep.py)
+        # Sleep until the next capture rather than stay up (tools/emergency_sleep.py).
+        # A GPS window still open (a knock, a server request) runs to its end
+        # before the wake is timed and armed: armed first, a long window could
+        # outlast the alarm and ensure_next_wake would fall back to the
+        # schedule's next slot, hours away at night
         try:
             from tools.emergency_sleep import prepare as prepare_emergency_sleep
-            sleep = prepare_emergency_sleep()
+            sleep = prepare_emergency_sleep(before_arm=_wait_for_gps_window)
         except Exception as e:
             print(f"⚠️ Emergency sleep check failed: {e}")
             sleep = {"action": "stay", "why": str(e)}
@@ -1136,15 +1151,9 @@ def call_shutdown(state):
             return "kept_awake_by_downlink"
         print(f"\n🚨 SHUTDOWN TRIGGERED: {new_count} iterations >= {shutdown_limit} limit\n")
 
-    try:
-        # A GPS window that opened late in the wake runs to its end
-        # (tools/gps_window.py: up to the wake's awake time)
-        from tools import gps_window
-        waited = gps_window.wait_until_done()
-        if waited:
-            print(f"🛰️ GPS window: {waited}")
-    except Exception as e:
-        print(f"⚠️ GPS window wait failed: {e}")
+    # A GPS window that opened late in the wake runs to its end (a no-op if
+    # the emergency path above already waited)
+    _wait_for_gps_window()
     try:
         # Finalize the in-progress audio segment so its WAV header is
         # written correctly before the OS goes down.

@@ -17,10 +17,14 @@ Never shuts down while
   (data/max_awake_grace.json, "until" an epoch time; at most GRACE_MAX_MIN ahead,
   so a stale or wrong file can't keep the unit up),
 - a remote debug session is active (data/remote_debug.json, tools/remote_debug.py;
-  sessions end on their own, at most 240 min),
+  sessions end on their own, at most 240 min; a file left "active" past its
+  "until", as when remote-debug.service stopped mid-session, doesn't count),
 - `hold_awake` is true in runtime_config.json (bench work; the old flag file
   /etc/watercam/hold-awake is still honoured), or
-- emergency mode is on, until its deadline: emergency_since + emergency_max_hours
+- emergency mode is on and the unit is meant to stay up between captures
+  (emergency_sleep false in runtime_config, or an emergency_frequency under
+  tools/emergency_sleep.MIN_SLEEP_INTERVAL_MIN), until its deadline:
+  emergency_since + emergency_max_hours
   (runtime_config; 24 h when unset, as `21 91 00` leaves it; 0 = no expiry) plus
   EMERGENCY_MARGIN_MIN. call_shutdown() normally ends emergency mode at
   emergency_max_hours, but only while the TickTalk graph runs; emergency mode
@@ -34,6 +38,12 @@ Never shuts down while
   the unit (the next slot is armed on the way down whatever the state) and can't
   keep it up forever (uptime only grows), where "started now" would restart the
   clock on every check.
+
+  An emergency wake that sleeps between captures (the default) lasts a few
+  minutes, so it gets the normal limit: a ticktalk that crashes or loops
+  without reaching call_shutdown() is powered off after max_awake_minutes
+  rather than at the emergency deadline, a day or more later. Emergency mode
+  stays on; the next boot (the next schedule slot) carries on with it.
 
 The shutdown is the one call_shutdown() uses: `doas /usr/sbin/shutdown -h now`
 (sudo as the fallback). That is a normal OS shutdown, so the Witty Pi sees the Pi
@@ -50,6 +60,7 @@ import time
 from typing import Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import remote_debug  # noqa: E402  (session_in_force; stdlib-only at import)
 
 REPO = os.environ.get("WATERCAM_REPO", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 RUNTIME_CONFIG = os.path.join(REPO, "runtime_config.json")
@@ -167,13 +178,23 @@ def grace_left_min(state: dict, now: float) -> Optional[float]:
     return left if 0 < left <= GRACE_MAX_MIN else None
 
 
+def emergency_stays_up(cfg: dict) -> bool:
+    """Whether emergency mode is set to keep the Pi up between captures, as
+    tools/emergency_sleep.plan() decides it (a remote session is checked apart)."""
+    import emergency_sleep
+    wake, _ = emergency_sleep.plan(0.0, 0.0, cfg.get("emergency_frequency", EMERGENCY_DEFAULT_FREQUENCY_MIN),
+                                   enabled=bool(cfg.get("emergency_sleep", True)))
+    return wake is None
+
+
 def decide(uptime_min: Optional[float], limit_min: float, session_active: bool,
            hold: bool, emergency: bool, emergency_over: bool = False,
-           grace_min: Optional[float] = None) -> str:
+           grace_min: Optional[float] = None, emergency_sleeps: bool = False) -> str:
     """'shutdown' or 'stay', with the reason: ('stay: ...').
 
     emergency: emergency mode is on; emergency_over: it is past its deadline
-    (emergency_expired()), so it no longer keeps the unit up."""
+    (emergency_expired()), so it no longer keeps the unit up; emergency_sleeps:
+    its wakes sleep between captures and last minutes, so it doesn't either."""
     if limit_min <= 0:
         return "stay: backstop disabled (max_awake_minutes=0)"
     if uptime_min is None:
@@ -184,10 +205,10 @@ def decide(uptime_min: Optional[float], limit_min: float, session_active: bool,
         return "stay: remote debug session active"
     if hold:
         return "stay: held for bench work (hold_awake)"
-    if emergency and not emergency_over:
+    if emergency and not emergency_over and not emergency_sleeps:
         return "stay: emergency mode"
     # Below emergency: a grace never keeps a unit up past emergency mode's deadline
-    if grace_min is not None and not emergency:
+    if grace_min is not None and not (emergency and emergency_over):
         return f"stay: installer's grace after field setup ({grace_min:.0f} min left)"
     return "shutdown"
 
@@ -199,17 +220,21 @@ def check(dry_run: bool = False) -> str:
     over = emergency_expired(cfg, uptime_min=uptime)
     verdict = decide(
         uptime, max_minutes(cfg),
-        session_active=bool(_read_json(SESSION_STATE).get("active")),
+        session_active=remote_debug.session_in_force(_read_json(SESSION_STATE)),
         hold=cfg.get("hold_awake") is True or os.path.exists(HOLD_FLAG),
         emergency=emergency, emergency_over=over,
         grace_min=grace_left_min(_read_json(GRACE_STATE), time.time()),
+        emergency_sleeps=emergency and not emergency_stays_up(cfg),
     )
     print(f"max_awake: {verdict}", flush=True)
-    if verdict == "shutdown" and emergency:
+    if verdict == "shutdown" and emergency and over:
         print("max_awake: emergency mode is past emergency_since + emergency_max_hours"
               f" + {EMERGENCY_MARGIN_MIN} min", flush=True)
+    elif verdict == "shutdown" and emergency:
+        print("max_awake: emergency wakes sleep between captures and last minutes;"
+              " this one didn't end, so emergency mode stays on for the next boot", flush=True)
     if verdict == "shutdown" and not dry_run:
-        if emergency:
+        if emergency and over:
             clear_emergency_mode()
         print("max_awake: awake past the limit, powering off", flush=True)
         for cmd in SHUTDOWN_COMMANDS:

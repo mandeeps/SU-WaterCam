@@ -116,10 +116,14 @@ def test_cellular_session_leaves_wifi_policy_alone(tmp_path, monkeypatch):
     import json
     state = tmp_path / "remote_debug.json"
     monkeypatch.setattr(wp, "REMOTE_STATE", str(state))
-    state.write_text(json.dumps({"active": True, "mode": "cellular"}))
+    import time
+    until = time.time() + 1800
+    state.write_text(json.dumps({"active": True, "mode": "cellular", "until": until}))
     assert wp._session_active() is False
-    state.write_text(json.dumps({"active": True, "mode": "auto"}))
+    state.write_text(json.dumps({"active": True, "mode": "auto", "until": until}))
     assert wp._session_active() is True
+    state.write_text(json.dumps({"active": True, "mode": "auto", "until": time.time() - 3600}))
+    assert wp._session_active() is False           # left active past its end
 
 
 # ── the check history: 30 days, the verdict and this boot's IP uploads ────────

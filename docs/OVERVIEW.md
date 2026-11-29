@@ -293,8 +293,8 @@ default 3 passes, expect about a minute more. The Witty Pi's ON window and
 
 Backstops, in order: the systemd watchdog restarts a stalled `ticktalk`;
 `max-awake.timer` (every 5 minutes) shuts the Pi down once it has been up more
-than `max_awake_minutes` (default 60; `hold_awake` and active remote sessions
-override it); the Witty Pi's own off time in the schedule cuts power if the Pi
+than `max_awake_minutes` (default 60; `hold_awake`, active remote sessions and
+an emergency mode that stays up between captures override it); the Witty Pi's own off time in the schedule cuts power if the Pi
 itself hangs. Details: FIELD_DEPLOYMENT_GUIDE 1.9.
 
 ## 9. The clock

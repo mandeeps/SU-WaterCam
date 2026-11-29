@@ -116,6 +116,69 @@ def test_sleep_off_or_short_interval_stays_without_polling():
     check.assert_not_called()
 
 
+# A schedule with a morning slot only, so a missed emergency wake falls to 08:00
+SCHEDULE = """BEGIN 2026-01-01 08:00:00
+END   2035-07-31 23:59:59
+ON    M15
+OFF   H23 M45
+"""
+
+
+def _gps_wait_then_shutdown(wait_s, before_arm_used):
+    """An emergency wake 60 s after boot whose GPS window runs wait_s more; returns
+    the wake prepare() armed and ensure_next_wake's verdict at the shutdown."""
+    from tools import ensure_next_wake as enw
+    clock = {"now": NOW}
+
+    def gps_wait():
+        clock["now"] += wait_s
+    arm = MagicMock(return_value=True)
+    out = es.prepare(get_param=params(), downlink_check=lambda: {},
+                     remote_active=lambda: False, arm_fn=arm, clock=lambda: clock["now"],
+                     boot=NOW - 60, before_arm=gps_wait if before_arm_used else None)
+    if not before_arm_used:
+        gps_wait()                                   # the old order: wait after arming
+    assert out["action"] == "sleep"
+    halted = clock["now"] + 10                       # the OS shutdown
+    return out["wake"], enw.decide(halted, out["wake"], SCHEDULE)
+
+
+def test_a_long_gps_window_does_not_lose_the_emergency_wake():
+    # H1: a knock starts a GPS window that runs 9 min 20 s past the capture.
+    # The wake is timed after the wait, so ensure_next_wake keeps it
+    wake, (rearm, why) = _gps_wait_then_shutdown(560, before_arm_used=True)
+    assert wake >= NOW + 560 + es.SLEEP_MIN_OFF_S
+    assert rearm is None, why
+
+
+def test_arming_before_the_wait_loses_the_wake():
+    # what the hook fixes: armed first, ensure_next_wake falls back to the schedule
+    wake, (rearm, why) = _gps_wait_then_shutdown(560, before_arm_used=False)
+    assert rearm is not None and rearm > wake + 3600, why
+
+
+def test_before_arm_runs_only_when_sleeping_and_before_the_check():
+    order = []
+    out = es.prepare(get_param=params(), downlink_check=lambda: order.append("check"),
+                     remote_active=lambda: False, arm_fn=lambda w: order.append("arm") or True,
+                     clock=lambda: NOW, boot=NOW - 200, before_arm=lambda: order.append("wait"))
+    assert out["action"] == "sleep" and order == ["wait", "check", "arm"]
+    wait = MagicMock()
+    out = es.prepare(get_param=params(emergency_sleep=False), downlink_check=lambda: {},
+                     remote_active=lambda: False, arm_fn=lambda w: True, clock=lambda: NOW,
+                     boot=NOW - 200, before_arm=wait)
+    assert out["action"] == "stay"
+    wait.assert_not_called()
+
+
+def test_a_failing_before_arm_still_sleeps():
+    def boom():
+        raise OSError("gps")
+    out = es.prepare(get_param=params(), downlink_check=lambda: {}, remote_active=lambda: False,
+                     arm_fn=lambda w: True, clock=lambda: NOW, boot=NOW - 200, before_arm=boom)
+    assert out["action"] == "sleep"
+
+
 # ── backstop at boot ─────────────────────────────────────────────────────────
 
 def test_backstop_rearmed_at_boot_in_emergency_only():
@@ -170,6 +233,27 @@ def test_emergency_stay_keeps_capturing(emergency_shutdown):
     result, calls = emergency_shutdown({"action": "stay", "why": "a remote access session is active"})
     assert result == "emergency_mode_active"
     calls.assert_not_called()
+
+
+def test_call_shutdown_waits_for_the_gps_window_before_arming(emergency_shutdown):
+    import ticktalk_main as tm
+    seen = {}
+
+    def fake_prepare(before_arm=None, **kw):
+        before_arm()                                  # prepare runs it before arming
+        seen["waits_before_arming"] = wait.call_count
+        return {"action": "sleep", "why": "next capture", "wake": NOW}
+    wait = MagicMock(return_value=None)
+    with patch("tools.wittypi_control.arm_emergency_backstop"), \
+            patch("tools.emergency_sleep.prepare", fake_prepare), \
+            patch("tools.gps_window.wait_until_done", wait), \
+            patch("subprocess.call", MagicMock(return_value=0)), \
+            patch("sys.exit", side_effect=SystemExit):
+        try:
+            tm.call_shutdown.__wrapped__(None)
+        except SystemExit:
+            pass
+    assert seen["waits_before_arming"] == 1
 
 
 def test_emergency_ended_by_command_continues(emergency_shutdown):

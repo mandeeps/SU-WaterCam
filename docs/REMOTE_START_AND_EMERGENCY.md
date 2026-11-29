@@ -46,7 +46,9 @@ so the command arrives before the normal cycle ends.
 - Between captures the Pi is off (`tools/emergency_sleep.py`): after each
   capture and its uploads it picks up commands, arms the startup alarm for the
   next capture (this boot plus `emergency_frequency`, at least 3 minutes away)
-  and shuts down; the shutdown keeps that alarm rather than the schedule's next
+  and shuts down. A GPS window still open at that point (a knock, a server
+  request) runs to its end first, and the wake is timed after it, so a long
+  window can't outlast the alarm; the shutdown keeps that alarm rather than the schedule's next
   slot (`tools/ensure_next_wake.py` never moves a wake later). It stays up and
   captures on the loop's period instead when the interval is under 3 minutes,
   during a remote access session, with `emergency_sleep` false, or if the alarm
@@ -60,7 +62,10 @@ so the command arrives before the normal cycle ends.
   for its next capture).
   `call_shutdown` re-arms the backstop each iteration, so a resend moves it out
   too. Three layers end emergency mode: the graph at the time limit,
-  `max_awake.py` 15 minutes plus one capture interval later if the graph hangs, and the Witty Pi's backstop
+  `max_awake.py` 15 minutes plus one capture interval later if the graph hangs
+  (when the unit sleeps between captures, as by default, `max_awake.py` already
+  powers off a wake that runs past `max_awake_minutes`, leaving emergency mode
+  on), and the Witty Pi's backstop
   an hour later if the Pi itself is stuck (#209); the startup alarm then brings
   the unit back by itself. With `emergency_max_hours` 0 (no limit) the shutdown
   alarm is cleared instead.
@@ -70,10 +75,16 @@ so the command arrives before the normal cycle ends.
   back: `~/wittypi/schedule.wpi.deploy`, else the newest `schedule.wpi.deploy-*`
   (in `~/wittypi` or `~`), else the newest `~/wittypi/schedule.wpi.bak-*`, else
   `config/wittypi/watercam_daylight_2h.wpi`; only if none can be installed does it
-  generate one from the `wittypi_*` settings.
+  generate one from the `wittypi_*` settings. When the LoRa daemon ends it (a LoRa
+  `99 99`), `runScript.sh` can't run (the daemon has `NoNewPrivileges`, so sudo
+  fails): it arms the startup alarm for the schedule's next slot directly and
+  clears the backstop's shutdown alarm; the next boot's `runScript.sh` arms both
+  as usual.
 - If the capture graph is hung and can't end it, `max-awake.timer`
   (`tools/max_awake.py`) does: 15 minutes plus one `emergency_frequency` past that deadline it turns
   `emergency_mode` off and powers the unit off; the next slot is armed on the way down.
+  A unit that sleeps between captures doesn't wait that long: a wake that runs past
+  `max_awake_minutes` (default 60) is powered off with emergency mode left on.
 
 ## Older nodes
 

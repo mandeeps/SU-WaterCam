@@ -61,13 +61,61 @@ def test_check_dry_run_and_session_and_hold(monkeypatch, tmp_path):
     calls = _setup_check(monkeypatch, tmp_path, 90)
     max_awake.check(dry_run=True)
     assert calls == []
-    calls = _setup_check(monkeypatch, tmp_path, 90, session={"active": True})
+    import time
+    calls = _setup_check(monkeypatch, tmp_path, 90, session={"active": True, "until": time.time() + 600})
     assert max_awake.check().startswith("stay")
     calls = _setup_check(monkeypatch, tmp_path, 90, hold=True)
     assert max_awake.check().startswith("stay")
-    calls = _setup_check(monkeypatch, tmp_path, 90, cfg={"emergency_mode": True})
+    # emergency mode that stays up between captures (emergency_sleep off)
+    calls = _setup_check(monkeypatch, tmp_path, 90, cfg={"emergency_mode": True, "emergency_sleep": False})
     assert max_awake.check().startswith("stay")
     assert calls == []
+
+
+def test_check_ignores_a_session_left_active_past_its_end(monkeypatch, tmp_path):
+    # remote-debug.service stopped mid-session: "active" stays true for good (L7)
+    import time
+    calls = _setup_check(monkeypatch, tmp_path, 90, session={"active": True, "until": time.time() - 3600})
+    assert max_awake.check() == "shutdown" and calls
+    calls = _setup_check(monkeypatch, tmp_path, 90, session={"active": True})
+    assert max_awake.check() == "shutdown" and calls
+
+
+@pytest.mark.parametrize("cfg, stays", [
+    ({}, False),                                                  # the defaults: sleep, 10 min
+    ({"emergency_sleep": False}, True),
+    ({"emergency_frequency": 2}, True),                           # under MIN_SLEEP_INTERVAL_MIN
+    ({"emergency_frequency": 3}, False),
+    ({"emergency_frequency": "x"}, True),                         # as emergency_sleep.plan: stay
+])
+def test_emergency_stays_up_follows_emergency_sleep(cfg, stays):
+    assert max_awake.emergency_stays_up(cfg) is stays
+
+
+def test_sleeping_emergency_mode_gets_the_normal_limit(monkeypatch, tmp_path):
+    # A crashed or looping ticktalk in emergency mode (M1): emergency wakes that
+    # sleep between captures last minutes, so the normal limit applies, and
+    # emergency mode stays on for the next boot
+    import json
+    import time
+    cfg = {"emergency_mode": True, "emergency_since": time.time() - 3600, "emergency_max_hours": 24}
+    calls = _setup_check(monkeypatch, tmp_path, 90, cfg=cfg)
+    assert max_awake.check() == "shutdown"
+    assert calls == [["doas", "/usr/sbin/shutdown", "-h", "now"]]
+    saved = json.loads((tmp_path / "rc.json").read_text())
+    assert saved["emergency_mode"] is True and saved["emergency_since"] == cfg["emergency_since"]
+    calls = _setup_check(monkeypatch, tmp_path, 50, cfg=cfg)        # within the limit
+    assert max_awake.check().startswith("stay") and calls == []
+
+
+def test_decide_sleeping_emergency():
+    assert max_awake.decide(61, 60, False, False, True, emergency_sleeps=True) == "shutdown"
+    assert max_awake.decide(61, 60, False, False, True, emergency_sleeps=False).startswith("stay")
+    # a session or a hold still keeps it up; so does the installer's grace
+    assert max_awake.decide(61, 60, True, False, True, emergency_sleeps=True).startswith("stay")
+    assert max_awake.decide(61, 60, False, True, True, emergency_sleeps=True).startswith("stay")
+    assert max_awake.decide(61, 60, False, False, True, emergency_sleeps=True,
+                            grace_min=10).startswith("stay: installer's grace")
 
 
 def test_emergency_exempt_only_until_deadline():

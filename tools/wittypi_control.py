@@ -33,7 +33,7 @@ def get_data():
 def set_schedule(start_hour, start_minute, interval_length_minutes, num_repetitions_per_day):
     _require_wittypi()
     witty_pi_4.generate_schedule(start_hour, start_minute, interval_length_minutes, num_repetitions_per_day)
-    next_startup_time = witty_pi_4.apply_schedule()
+    next_startup_time = rearm_schedule()   # works under NoNewPrivileges too
     return next_startup_time
 
 def clear_shutdown_time():
@@ -157,9 +157,71 @@ def install_fallback_schedule():
         from witty_pi_4 import install_fallback_schedule as install
     return install()
 
+def no_new_privileges(status_path="/proc/self/status"):
+    """True in a process that can't gain privileges (systemd NoNewPrivileges=yes,
+    as lora_daemon.service sets): sudo and doas always fail there."""
+    try:
+        with open(status_path) as f:
+            for line in f:
+                if line.startswith("NoNewPrivs:"):
+                    return line.split(":", 1)[1].strip() == "1"
+    except OSError:
+        pass
+    return False
+
+
+#: As tools/ensure_next_wake.MARGIN_S: the Witty Pi ignores a startup closer than this
+REARM_MARGIN_S = 120
+
+
+def rearm_schedule_unprivileged(now=None, schedule_text=None, set_startup=None, clear_shutdown=None):
+    """Re-arm without sudo, for a process that can't run runScript.sh (lora_daemon).
+
+    Arms the startup alarm for the installed schedule.wpi's next slot (as
+    tools/ensure_next_wake.py does at shutdown) and clears the shutdown alarm,
+    so an emergency backstop can't cut power later. The alarm registers are
+    reachable as pi; the next boot's runScript.sh arms both alarms as usual.
+    Returns the next startup as runScript.sh prints it, or "-".
+    """
+    import time
+    from datetime import datetime
+    try:
+        from tools import recovery_boot as rb
+    except ImportError:
+        import recovery_boot as rb
+    if schedule_text is None:
+        try:
+            from tools.witty_pi_4 import SCHEDULE_FILE_PATH
+        except ImportError:
+            from witty_pi_4 import SCHEDULE_FILE_PATH
+        try:
+            with open(SCHEDULE_FILE_PATH) as f:
+                schedule_text = f.read()
+        except OSError:
+            return "-"
+    schedule = rb.parse_schedule(schedule_text)
+    now = time.time() if now is None else now
+    slot = rb.next_on_start(schedule, now + REARM_MARGIN_S) if schedule else None
+    if slot is None:
+        return "-"
+    if not (set_startup or set_startup_at)(slot):
+        return "-"
+    (clear_shutdown or clear_shutdown_time)()
+    return f"{datetime.fromtimestamp(slot):%Y-%m-%d %H:%M:%S}"
+
+
 def rearm_schedule():
     """Re-arm the Witty Pi's alarms from the installed schedule.wpi (runScript.sh),
-    without rewriting the file. Returns the next startup time, or "-"."""
+    without rewriting the file. Returns the next startup time, or "-".
+
+    runScript.sh needs sudo, which always fails under NoNewPrivileges (in
+    lora_daemon, which handles a LoRa 99 99 or an emergency_mode change): there
+    the alarms are set directly instead (rearm_schedule_unprivileged), rather
+    than spend five failed sudo attempts and a network time sync on the
+    downlink path and leave the backstop's shutdown alarm armed.
+    """
+    if no_new_privileges():
+        return rearm_schedule_unprivileged()
     _require_wittypi()
     return witty_pi_4.apply_schedule()
 

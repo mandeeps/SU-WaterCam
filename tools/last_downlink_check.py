@@ -27,9 +27,11 @@ REACH_TIMEOUT_S = 2
 
 
 def _remote_session_active() -> bool:
+    """A remote access session is active and not past its end ("until")."""
     try:
+        from tools.remote_debug import session_in_force
         with open(REMOTE_STATE) as f:
-            return bool(json.load(f).get("active"))
+            return session_in_force(json.load(f))
     except (OSError, ValueError):
         return False
 

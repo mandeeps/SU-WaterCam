@@ -825,15 +825,21 @@ the uptime and, past `max_awake_minutes` (`runtime_config.json`, default 60,
 `0` turns it off), runs the same `doas /usr/sbin/shutdown -h now` that
 `call_shutdown()` uses, so the Witty Pi sees a normal halt and
 `wittypi-next-wake.service` arms the next slot. It never powers off while a
-remote debug session is active, during the installer's grace after field_setup's
+remote debug session is active (one left marked active past its end, as when
+`remote-debug.service` stopped mid-session, doesn't count), during the installer's grace after field_setup's
 `finish` step (`data/max_awake_grace.json`, 20 minutes, never more than 30; not past
 emergency mode's deadline), while `hold_awake` is true in
 `runtime_config.json` (set it to keep a unit up on the bench, clear it
 afterwards; the old flag file `/etc/watercam/hold-awake` still works), or in
-emergency mode until that has run `emergency_max_hours` (default 24, `0` = no
-expiry) plus 15 minutes from `emergency_since`. The capture graph normally ends
-emergency mode at `emergency_max_hours`; this covers a hung graph, which would
-otherwise keep the unit up until the battery is flat. (The Witty Pi's shutdown
+emergency mode set to stay up between captures (`emergency_sleep` false, or an
+`emergency_frequency` under 3 minutes) until that has run `emergency_max_hours`
+(default 24, `0` = no expiry) plus 15 minutes plus one `emergency_frequency` from
+`emergency_since`. An emergency wake that sleeps between captures (the default)
+lasts minutes, so it gets the normal limit: a crashed or looping `ticktalk` is
+powered off after `max_awake_minutes`, emergency mode stays on, and the next
+boot carries on with it. The capture graph normally ends emergency mode at
+`emergency_max_hours`; this covers a hung graph, which would otherwise keep the
+unit up until the battery is flat. (The Witty Pi's shutdown
 alarm, moved to an hour after that end, is the last resort if the Pi itself hangs.)
 Past that deadline it turns `emergency_mode` off and powers off as above. A
 missing or unusable `emergency_since` counts from boot. `tools/max_awake.py
