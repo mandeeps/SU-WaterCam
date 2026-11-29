@@ -814,11 +814,16 @@ def step_connectivity(ctx: Context) -> StepResult:
             r = ctx.py("import sys; from tools import transmit_ip as t\n"
                        f"up = t.cellular_up({conn!r}, 90)\n"
                        "ok = up and t.IPTransmitter().is_reachable()\n"
-                       f"t.cellular_down({conn!r})\n"
+                       "try:\n"
+                       f"    t.cellular_down({conn!r})\n"
+                       "except Exception as e:\n"
+                       "    print('cellular may still be up:', e)\n"
                        "print('reachable' if ok else ('up' if up else 'down'))", timeout=200)
             state = ((r.stdout or "").strip().splitlines() or ["down"])[-1]
             results["cellular"] = state == "reachable"
             ui.say(f"  Cellular: {'reaches the server' if results['cellular'] else 'did not reach the server'} ({state})")
+            if "cellular may still be up" in (r.stdout or ""):
+                ui.say(f"  Warning: '{conn}' could not be taken down and may still be using data.")
 
     paths = [n for n, ok in (("LoRa", results["lora_healthy"]), ("site Wi-Fi", (results["wifi"] or {}).get("ok")),
                              ("cellular", results.get("cellular"))) if ok]

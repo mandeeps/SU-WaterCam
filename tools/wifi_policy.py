@@ -14,6 +14,9 @@ WiFi stays on:
 - when this wake will probably make an IP fallback upload (tools/ip_fallback.py):
   the server asked for one (17 97), or LoRa has held bitmaps back too long. On
   early, WiFi can join during the capture, before cellular would be tried.
+- while the IP queue (data/ip_uplink_pending) holds readings: a wake where LoRa
+  is healthy sends them over WiFi when it is connected (ticktalk_main.py), so
+  they don't age out. With site WiFi in reach, the first such wake empties it.
 """
 import os
 import subprocess
@@ -94,13 +97,22 @@ def _ip_fallback_due() -> bool:
         return False
 
 
-def ensure_on(wait_s: float = 20) -> bool:
-    """Radio on for an IP fallback upload decided mid-wake; waits up to wait_s for
-    a saved network to show up. True if it was turned on here."""
+def _ip_backlog() -> bool:
+    try:
+        from tools.transmit_ip import ip_backlog_pending
+        return ip_backlog_pending()
+    except Exception:
+        return False
+
+
+def ensure_on(wait_s: float = 20, why: str = "IP fallback upload") -> bool:
+    """Radio on for an IP upload decided mid-wake (an IP fallback upload, or
+    LoRa found unhealthy after the wake started with it off); waits up to wait_s
+    for a saved network to show up. True if it was turned on here."""
     if radio_is_on() is not False:
         return False
     ok = radio(True)
-    print("📶 WiFi on: IP fallback upload" + ("" if ok else " (nmcli failed)"))
+    print(f"📶 WiFi on: {why}" + ("" if ok else " (nmcli failed)"))
     if ok:
         import time
         from tools.transmit_ip import wifi_connected, wifi_in_range
@@ -120,6 +132,8 @@ def apply(health: dict) -> str:
         want, why = True, "unit moved from its mount"
     elif health.get("healthy") and _ip_fallback_due():
         want, why = True, "IP fallback upload due"
+    elif health.get("healthy") and _ip_backlog():
+        want, why = True, "IP queue holds readings to send over WiFi"
     elif health.get("healthy"):
         want, why = False, "LoRa is healthy"
     else:

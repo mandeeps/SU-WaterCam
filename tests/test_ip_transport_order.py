@@ -52,10 +52,13 @@ def _tx(reachable, only_if_lora=True, cellular="Quectel"):
     tx._drain_queue.return_value = {"drained": 0, "failed": False, "failed_file": None, "drained_ts": []}
     tx.send_uplink.return_value = {"success": True, "attempts": 1}
     tx.poll_downlink.return_value = {"success": True, "commands": []}
+    tx.backlog_oldest.return_value = None
+    tx.max_queue_age_days = 7.0
     return tx
 
 
-def _run(tx, joined=False, status=ON_DEMAND_IDLE, wifi=False, up=True, in_range=False, later_status=None, lock_dir=None, down_effect=None, status_effect=None):
+def _run(tx, joined=False, status=ON_DEMAND_IDLE, wifi=False, up=True, in_range=False, later_status=None, lock_dir=None, down_effect=None, status_effect=None,
+         down_run=None, ensure_on=None):
     """Run ip_uplink_transmit with hardware and NetworkManager patched; return the mocks."""
     import ticktalk_main
     handler = MagicMock()
@@ -83,7 +86,12 @@ def _run(tx, joined=False, status=ON_DEMAND_IDLE, wifi=False, up=True, in_range=
         m["health"] = stack.enter_context(patch("tools.lora_health.assess",
                                                 return_value={"healthy": joined, "reason": "test"}))
         m["up"] = stack.enter_context(patch("tools.transmit_ip.cellular_up", return_value=up))
-        m["down"] = stack.enter_context(patch("tools.transmit_ip.cellular_down", side_effect=down_effect))
+        if down_run is None:
+            m["down"] = stack.enter_context(patch("tools.transmit_ip.cellular_down", side_effect=down_effect))
+        else:   # the real cellular_down against a fake nmcli
+            stack.enter_context(patch("tools.transmit_ip.subprocess.run", side_effect=down_run))
+            m["release"] = stack.enter_context(patch("tools.usb_power.release"))
+        m["ensure_on"] = stack.enter_context(patch("tools.wifi_policy.ensure_on", side_effect=ensure_on))
         m["dedup"] = stack.enter_context(patch("tools.lora_store_forward.remove_delivered", return_value=0))
         m["result"] = ticktalk_main.ip_uplink_transmit.__wrapped__(bitmap=[], _sensor_tracker=None, dirname=None)
     return m
@@ -385,15 +393,43 @@ class TestSharedCellularSession:
 
 
 class TestTeardownFailure:
+    @staticmethod
+    def _nmcli(down_rc, state):
+        """A fake subprocess.run for the real cellular_down: `nmcli connection
+        down` exits down_rc, and the connection then shows `state`."""
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append(cmd)
+            if cmd[:3] == ["nmcli", "connection", "down"]:
+                return MagicMock(returncode=down_rc, stdout="",
+                                 stderr="" if down_rc == 0 else "Error: deactivation failed")
+            if cmd[:3] == ["nmcli", "-g", "GENERAL.STATE"]:
+                return _proc(0, state + "\n")
+            raise AssertionError(f"unexpected command {cmd}")
+        run.downs = lambda: [c for c in calls if c[:3] == ["nmcli", "connection", "down"]]
+        return run
+
     def test_failed_teardown_stays_owed_for_the_next_upload(self):
+        # The real cellular_down, with nmcli failing and the connection still up
         import os, tempfile
         with tempfile.TemporaryDirectory() as d:
-            m = _run(_tx(reachable=False), lock_dir=d, down_effect=OSError("nmcli failed"))
-            m["down"].assert_called_once_with("Quectel")
+            run = self._nmcli(4, "activated")
+            m = _run(_tx(reachable=False), lock_dir=d, down_run=run)
+            assert run.downs() == [["nmcli", "connection", "down", "Quectel"]]
+            m["release"].assert_called_once_with("cellular")    # USB goes back all the same
             assert os.path.exists(d + "/owed")
             # the next upload (Wi-Fi, no cellular of its own) retries it and clears it
-            m = _run(_tx(reachable=True), lock_dir=d, wifi=True)
-            m["down"].assert_called_once_with("Quectel")
+            run = self._nmcli(0, "")
+            _run(_tx(reachable=True), lock_dir=d, wifi=True, down_run=run)
+            assert run.downs() == [["nmcli", "connection", "down", "Quectel"]]
+            assert not os.path.exists(d + "/owed")
+
+    def test_teardown_of_an_already_down_connection_is_not_owed(self):
+        # nmcli exits non-zero for a connection that isn't active: nothing owed
+        import os, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            _run(_tx(reachable=False), lock_dir=d, down_run=self._nmcli(10, ""))
             assert not os.path.exists(d + "/owed")
 
     def test_teardown_runs_when_the_status_check_fails(self):
@@ -850,6 +886,47 @@ class TestNmcli:
             assert transmit_ip.cellular_status("Quectel")["exists"] is False
             assert transmit_ip.wifi_connected() is False
 
+    def test_down_failure_is_reported_and_usb_released(self):
+        def run(cmd, **kw):
+            if cmd[:3] == ["nmcli", "connection", "down"]:
+                return _proc(4)
+            return _proc(0, "activated\n")
+        with patch("tools.transmit_ip.subprocess.run", side_effect=run), \
+             patch("tools.usb_power.release") as release:
+            with pytest.raises(transmit_ip.CellularDownError):
+                transmit_ip.cellular_down("Quectel")
+        release.assert_called_once_with("cellular")
+
+    def test_down_still_active_after_success_is_reported(self):
+        with patch("tools.transmit_ip.subprocess.run", return_value=_proc(0, "activated\n")), \
+             patch("tools.usb_power.release"):
+            with pytest.raises(transmit_ip.CellularDownError):
+                transmit_ip.cellular_down("Quectel")
+
+    def test_down_timeout_with_unknown_state_is_reported(self):
+        import subprocess
+        with patch("tools.transmit_ip.subprocess.run",
+                   side_effect=subprocess.TimeoutExpired("nmcli", 30)), \
+             patch("tools.usb_power.release") as release:
+            with pytest.raises(transmit_ip.CellularDownError):
+                transmit_ip.cellular_down("Quectel")
+        release.assert_called_once_with("cellular")
+
+    def test_down_of_an_inactive_connection_is_fine(self):
+        def run(cmd, **kw):
+            if cmd[:3] == ["nmcli", "connection", "down"]:
+                return _proc(10)
+            return _proc(0, "\n")
+        with patch("tools.transmit_ip.subprocess.run", side_effect=run), \
+             patch("tools.usb_power.release"):
+            transmit_ip.cellular_down("Quectel")
+
+    def test_down_ok(self):
+        with patch("tools.transmit_ip.subprocess.run", return_value=_proc(0, "")), \
+             patch("tools.usb_power.release") as release:
+            transmit_ip.cellular_down("Quectel")
+        release.assert_called_once_with("cellular")
+
     def test_status_active_on_demand(self):
         with patch("tools.transmit_ip.subprocess.run", return_value=_proc(0, "no\nactivated\n")):
             assert transmit_ip.cellular_status("Quectel") == {"exists": True, "active": True, "autoconnect": False}
@@ -993,3 +1070,100 @@ class TestMovedUnit:
         tx = _tx(reachable=True)
         m = _run(tx, joined=True, wifi=True)
         assert m["result"]["status"] == "skipped_lora_joined"
+
+
+class TestWiFiWhenLoRaTurnsUnhealthy:
+    """A wake that started with LoRa healthy has the WiFi radio off; when the IP
+    path finds LoRa unhealthy, the radio goes on before the reachability check."""
+
+    def test_radio_on_before_reachability_when_lora_unhealthy(self):
+        tx = _tx(reachable=True)
+        order = []
+        tx.is_reachable.side_effect = lambda **kw: order.append("reachable") or True
+        m = _run(tx, joined=False, ensure_on=lambda **kw: order.append("wifi on"))
+        m["ensure_on"].assert_called_once()
+        assert order[:2] == ["wifi on", "reachable"]
+
+    def test_radio_left_alone_when_lora_healthy(self):
+        m = _run(_tx(reachable=True), joined=True)
+        m["ensure_on"].assert_not_called()
+
+
+class TestIPBacklogOnLoRaWakes:
+    """The IP queue is sent on LoRa-healthy wakes: over WiFi when connected, over
+    cellular only when its oldest reading is within a day of aging out."""
+
+    @staticmethod
+    def _tx(age_days):
+        import time
+        tx = _tx(reachable=True)
+        tx.backlog_oldest.return_value = time.time() - age_days * 86400
+        tx._drain_queue.return_value = {"drained": 2, "failed": False, "failed_file": None,
+                                        "drained_ts": [11, 12]}
+        return tx
+
+    def test_drained_over_wifi(self):
+        tx = self._tx(1)
+        m = _run(tx, joined=True, wifi=True)
+        assert m["result"]["status"] == "skipped_lora_joined"
+        tx._drain_queue.assert_called_once_with(metered=False)
+        m["dedup"].assert_called_once_with([11, 12])
+        tx.send_uplink.assert_not_called()
+        m["up"].assert_not_called()
+
+    def test_waits_for_wifi_while_far_from_aging_out(self):
+        tx = self._tx(5)
+        m = _run(tx, joined=True)
+        tx._drain_queue.assert_not_called()
+        m["up"].assert_not_called()
+
+    def test_cellular_when_about_to_age_out(self):
+        tx = self._tx(6.5)
+        m = _run(tx, joined=True)
+        m["up"].assert_called_once()
+        tx._drain_queue.assert_called_once_with(metered=True)
+        m["down"].assert_called_once_with("Quectel")
+        assert m["result"]["drained"] == 2
+
+    def test_session_already_up_is_used_then_taken_down(self):
+        tx = self._tx(6.5)
+        m = _run(tx, joined=True, status=ON_DEMAND_UP)
+        m["up"].assert_not_called()
+        tx._drain_queue.assert_called_once_with(metered=True)
+        m["down"].assert_called_once_with("Quectel")
+
+    def test_failed_cellular_up_is_taken_down(self):
+        tx = self._tx(6.5)
+        m = _run(tx, joined=True, up=False)
+        tx._drain_queue.assert_not_called()
+        m["down"].assert_called_once_with("Quectel")
+
+    def test_no_cellular_connection_just_waits(self):
+        tx = self._tx(6.5)
+        m = _run(tx, joined=True, status={"exists": False, "active": False, "autoconnect": False})
+        m["up"].assert_not_called()
+        tx._drain_queue.assert_not_called()
+
+    def test_empty_queue_does_nothing(self):
+        tx = _tx(reachable=True)
+        m = _run(tx, joined=True, wifi=True)
+        tx._drain_queue.assert_not_called()
+        tx.is_reachable.assert_not_called()
+
+
+def test_backlog_oldest_skips_aged_out_entries(tmp_path):
+    import time
+    tx = IPTransmitter(config_path=str(tmp_path / "none.json"), queue_dir=str(tmp_path / "q"))
+    assert tx.backlog_oldest() is None
+    assert transmit_ip.ip_backlog_pending(str(tmp_path / "q")) is False
+    now = time.time()
+    tx._enqueue([{"code": "00 01", "payload_hex": "00"}], 1)
+    tx._enqueue([{"code": "00 01", "payload_hex": "00"}], 2)
+    files = sorted(os.listdir(tmp_path / "q"))
+    for name, at in zip(files, (now - 30 * 86400, now - 3600)):
+        path = tmp_path / "q" / name
+        rec = json.loads(path.read_text())
+        rec["enqueued_at"] = at
+        path.write_text(json.dumps(rec))
+    assert abs(tx.backlog_oldest() - (now - 3600)) < 1
+    assert transmit_ip.ip_backlog_pending(str(tmp_path / "q")) is True

@@ -42,6 +42,10 @@ Cellular is the last resort: LoRa first, then WiFi (see
 - **A capped backlog.** A cellular wake sends its reading and at most 5 queued
   readings or 200 KB of them (`CELLULAR_DRAIN_MAX_ENTRIES`,
   `CELLULAR_DRAIN_MAX_BYTES` in `tools/transmit_ip.py`); WiFi sends them all.
+- **A backlog waits for WiFi while LoRa works.** On a wake where LoRa is
+  healthy, queued IP readings go over WiFi when it is connected; cellular is
+  used for them only when the oldest is within 24 hours of aging out
+  (`max_queue_age_days`), with the same cap, and the modem goes down again after.
 - **One bitmap in the queue.** Queued readings keep only the newest bitmap, the
   largest part of a reading, so a long outage doesn't send a stack of scenes.
   The bitmap goes base64 (a third smaller than hex).

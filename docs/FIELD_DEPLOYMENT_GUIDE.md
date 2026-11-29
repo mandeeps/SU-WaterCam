@@ -1017,7 +1017,8 @@ failed check in the last three wakes. History: `data/lora_health.json`.
 wake, as cellular already is; otherwise WiFi comes on so the IP uplink can use
 it before cellular (`tools/wifi_policy.py`). NetworkManager remembers the
 radio state, so the next boot starts with WiFi off too. WiFi stays on during a
-remote access session, while the unit counts as moved from its mount, and with
+remote access session, while the unit counts as moved from its mount, while the
+IP queue holds readings (they go over WiFi on the next connected wake), and with
 `"wifi_when_lora_healthy": true` in `runtime_config.json`. **Set that on bench
 units before updating them, and before running a test cycle on one**, or a unit
 with good LoRa drops off SSH: a single ticktalk cycle turns the radio off, and it

@@ -205,6 +205,7 @@ def test_wifi_stays_on_when_fallback_due():
     with patch.object(wifi_policy, "_session_active", return_value=False), \
          patch.object(wifi_policy, "_keep_on_param", return_value=False), \
          patch.object(wifi_policy, "_moved", return_value=False), \
+         patch.object(wifi_policy, "_ip_backlog", return_value=False), \
          patch.object(wifi_policy, "radio_is_on", return_value=True), \
          patch.object(wifi_policy, "radio") as radio:
         with patch.object(wifi_policy, "_ip_fallback_due", return_value=True):
@@ -214,6 +215,19 @@ def test_wifi_stays_on_when_fallback_due():
             assert wifi_policy.apply({"healthy": True}) == "WiFi off: LoRa is healthy"
         radio.assert_called_once_with(False)
 
+
+
+def test_wifi_stays_on_while_the_ip_queue_holds_readings():
+    from tools import wifi_policy
+    with patch.object(wifi_policy, "_session_active", return_value=False), \
+         patch.object(wifi_policy, "_keep_on_param", return_value=False), \
+         patch.object(wifi_policy, "_moved", return_value=False), \
+         patch.object(wifi_policy, "_ip_fallback_due", return_value=False), \
+         patch.object(wifi_policy, "_ip_backlog", return_value=True), \
+         patch.object(wifi_policy, "radio_is_on", return_value=False), \
+         patch.object(wifi_policy, "radio", return_value=True) as radio:
+        assert wifi_policy.apply({"healthy": True}).startswith("WiFi on: IP queue")
+        radio.assert_called_once_with(True)
 
 # ── ip_uplink_transmit ───────────────────────────────────────────────────────
 

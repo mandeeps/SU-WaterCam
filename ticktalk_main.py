@@ -1980,6 +1980,15 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
         except Exception as e:
             print(f"⚠️ IP uplink: LoRa health unknown ({e}) — sending over IP")
             lora_joined = False
+        if not lora_joined:
+            # The wake may have started with LoRa healthy and the WiFi radio off
+            # (tools/wifi_policy.py) before a failed send changed the verdict:
+            # turn it on so site WiFi gets its chance before cellular.
+            try:
+                from tools.wifi_policy import ensure_on
+                ensure_on(why="LoRa not healthy for the IP upload")
+            except Exception as e:
+                print(f"⚠️ IP uplink: WiFi radio check failed: {e}")
         moved = False
         if lora_joined:
             try:
@@ -1990,6 +1999,12 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
         if lora_joined and moved:
             print("🚨 Unit moved from its mount position — sending over IP as well as LoRa")
         elif lora_joined:
+            backlog = None
+            try:
+                from tools.ip_backlog import drain_on_lora_wake
+                backlog = drain_on_lora_wake(tx, cell, on_demand, cellular_active)
+            except Exception as e:
+                print(f"⚠️ IP backlog: {e}")
             if cellular_active:
                 # Down now if no other upload is using it; otherwise the last
                 # one to finish takes it down (#337)
@@ -2008,7 +2023,10 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
                     print(f"📶 LoRa is back — {cell} goes down when the other upload using it finishes")
             print("📡 LoRa is healthy — IP uplink not needed this cycle")
             tx.close()
-            return {"status": "skipped_lora_joined", "success": False}
+            out = {"status": "skipped_lora_joined", "success": False}
+            if backlog:
+                out["drained"] = backlog["drained"]
+            return out
 
     cellular_started = False
     live_entry = None   # the reading queued before its send (#311)
