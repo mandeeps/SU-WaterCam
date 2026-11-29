@@ -538,10 +538,11 @@ def finish_grace(ctx: Context) -> None:
     (the next schedule slot is armed on the way down)."""
     ui = ctx.ui
     timer = (ctx.run(["systemctl", "is-enabled", "max-awake.timer"], timeout=10).stdout or "").strip()
-    if timer != "enabled":
-        ui.say("  max-awake.timer is not enabled, so the unit keeps the Witty Pi's own shutdown time.")
-        return
     from tools import max_awake
+    if timer != "enabled" or max_awake.max_minutes(read_config()) <= 0:
+        ui.say("  The max-awake backstop is off (timer disabled or max_awake_minutes 0), so the unit")
+        ui.say("  keeps the Witty Pi's own shutdown time and may power off at the end of this slot.")
+        return
     until = time.time() + FINISH_GRACE_MIN * 60
 
     def write():
@@ -559,8 +560,11 @@ def finish_grace(ctx: Context) -> None:
         if not got.endswith("00 00:00:00"):
             ui.say(f"  The Witty Pi's shutdown time is still {got or 'unknown'}: the unit may power off "
                    "at the end of this schedule slot.")
-    ui.say(f"  The unit stays on for {FINISH_GRACE_MIN} minutes for your last checks, then powers itself")
-    ui.say("  off and wakes on its schedule.")
+    if ctx.dry_run:
+        ui.say(f"  (dry run) the unit would stay on at least {FINISH_GRACE_MIN} minutes for your last checks.")
+        return
+    ui.say(f"  The unit stays on at least {FINISH_GRACE_MIN} minutes for your last checks (until it has")
+    ui.say("  been on about an hour), then powers itself off and wakes on its schedule.")
 
 
 def step_health(ctx: Context) -> StepResult:
@@ -569,14 +573,14 @@ def step_health(ctx: Context) -> StepResult:
     t = throttled(ctx)
     ctx.ui.say(f"  Power flags: {describe_throttled(t)}")
     vals = {"throttled_at_start": t}
-    if r.returncode == HEALTH_GPS_ONLY and not (t and t & 0x1):
+    if t and t & 0x1:
+        return StepResult("fail", "The supply is under-voltage right now: check the battery and the power cable.", vals)
+    if r.returncode == HEALTH_GPS_ONLY:
         return StepResult("warn", "Everything is fine except the GPS, which has no position yet. That is "
                                   "normal indoors and for a few minutes after a cold start outdoors; the "
                                   "first capture (step 11) waits for it. Carry on.", vals)
     if r.returncode != 0:
         return StepResult("fail", "The health check found a problem (see above). Fix it before mounting.", vals)
-    if t and t & 0x1:
-        return StepResult("fail", "The supply is under-voltage right now: check the battery and the power cable.", vals)
     return StepResult("pass", "The unit is healthy.", vals)
 
 
@@ -1250,8 +1254,6 @@ def step_finish(ctx: Context) -> StepResult:
             ctx.change(f"turn off autoconnect for '{setup}'",
                        ["nmcli", "connection", "modify", setup, "connection.autoconnect", "no"], before="yes")
 
-    finish_grace(ctx)
-
     checks = {}
     for unit in ("ticktalk", "wittypi-next-wake", "wittypi-recovery.service", "max-awake.timer", "remote-debug.timer"):
         checks[unit] = (ctx.run(["systemctl", "is-enabled", unit], timeout=10).stdout or "").strip() or "missing"
@@ -1292,6 +1294,7 @@ def step_finish(ctx: Context) -> StepResult:
     if (held or problems) and not ctx.dry_run:
         return StepResult("fail", "Not ready: " + ("still held awake; " if held else "")
                                   + (f"not right: {', '.join(problems)}" if problems else ""), vals)
+    finish_grace(ctx)
     return StepResult("pass", "The unit is back on its schedule.", vals)
 
 

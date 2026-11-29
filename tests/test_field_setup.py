@@ -660,7 +660,7 @@ def test_finish_leaves_a_grace_and_clears_the_shutdown_time(env, monkeypatch):
     left = max_awake.grace_left_min(json.loads(grace.read_text()), __import__("time").time())
     assert left is not None and fs.FINISH_GRACE_MIN - 1 < left <= fs.FINISH_GRACE_MIN
     assert runner.ran("clear_shutdown_time")
-    assert any("stays on for" in line for line in ui.output)
+    assert any("stays on at least" in line for line in ui.output)
 
 
 def test_finish_keeps_the_witty_pi_shutdown_without_the_max_awake_timer(env, monkeypatch):
@@ -690,3 +690,53 @@ def test_start_shows_the_release_without_a_doubled_label(env):
     fs.step_start(ctx)
     assert any("Software: v2026.11.1" in line for line in ui.output)
     assert not any("software: software" in line.lower() for line in ui.output)
+
+
+def test_gps_only_with_under_voltage_now_is_still_a_power_failure(env):
+    runner = FakeRunner([("initial_health_check.py", "", fs.HEALTH_GPS_ONLY),
+                         ("vcgencmd get_throttled", "throttled=0x50001\n", 0)] + NODE)
+    ctx, _ = ctx_for([], runner)
+    res = fs.step_health(ctx)
+    assert res.status == "fail" and "under-voltage" in res.message
+
+
+def _finish_env(env, monkeypatch, cfg=None, extra=()):
+    wittypi = env / "wittypi"
+    wittypi.mkdir(exist_ok=True)
+    monkeypatch.setattr(fs, "WITTYPI_DIR", str(wittypi))
+    if cfg is not None:
+        (env / "repo" / "runtime_config.json").write_text(json.dumps(cfg))
+    regs = {7: 0, 17: 1, 21: 70, 41: 0, 47: 10}
+    return FakeRunner(list(extra) + _wittypi_rules(regs) + [("is-enabled", "enabled\n", 0)] + NODE)
+
+
+def test_no_grace_when_max_awake_minutes_is_zero(env, monkeypatch):
+    from tools import max_awake
+    runner = _finish_env(env, monkeypatch, cfg={"max_awake_minutes": 0})
+    ctx, _ = ctx_for(["n", "n"], runner)
+    fs.step_finish(ctx)
+    assert not os.path.exists(max_awake.GRACE_STATE) and not runner.ran("clear_shutdown_time")
+
+
+def test_no_grace_when_finish_fails(env, monkeypatch):
+    from tools import max_awake
+    runner = _finish_env(env, monkeypatch, extra=[("is-enabled ticktalk", "disabled\n", 1)])
+    ctx, _ = ctx_for(["n", "n"], runner)
+    assert fs.step_finish(ctx).status == "fail"
+    assert not os.path.exists(max_awake.GRACE_STATE) and not runner.ran("clear_shutdown_time")
+
+
+def test_a_dry_run_finish_leaves_no_grace(env, monkeypatch):
+    from tools import max_awake
+    runner = _finish_env(env, monkeypatch)
+    ctx, ui = ctx_for(["n", "n"], runner, dry_run=True)
+    fs.step_finish(ctx)
+    assert not os.path.exists(max_awake.GRACE_STATE) and not runner.ran("clear_shutdown_time")
+    assert any("(dry run) the unit would stay on" in line for line in ui.output)
+
+
+def test_finish_warns_when_the_shutdown_time_stays_set(env, monkeypatch):
+    runner = _finish_env(env, monkeypatch, extra=[("get_shutdown_time", "28 21:12:00\n", 0)])
+    ctx, ui = ctx_for(["n", "n"], runner)
+    fs.step_finish(ctx)
+    assert any("shutdown time is still 28 21:12:00" in line for line in ui.output)

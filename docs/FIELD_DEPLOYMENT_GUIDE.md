@@ -1290,11 +1290,13 @@ anything. The sections below are the same procedure by hand
    straight away). The
    `finish` step applies the schedule again once you confirm it is saved on
    the dashboard. It also turns recovery boot on and sets the Witty Pi's
-   Default ON and delays (1.3.3) without asking, and fails if it can't. Then it
-   leaves the installer 20 minutes for the readiness report and the data check:
+   Default ON and delays (1.3.3) without asking, and fails if it can't. When it
+   passes, it leaves the installer at least 20 minutes (until the unit has been
+   up about `max_awake_minutes`) for the readiness report and the data check:
    it writes the max-awake grace and clears the Witty Pi's shutdown time for the
-   current slot (only with `max-awake.timer` enabled, which powers the unit off
-   afterwards and arms the next slot on the way down). Step `health` treats a
+   current slot (only with `max-awake.timer` enabled and `max_awake_minutes`
+   above 0, so the backstop powers the unit off afterwards and the next slot is
+   armed on the way down). Step `health` treats a
    GPS-only failure (no fix yet) as a warning. Before you leave, check the next
    startup time with
    `export PATH=$PATH:/usr/sbin; cd ~/wittypi && . ./utilities.sh && get_startup_time`.
