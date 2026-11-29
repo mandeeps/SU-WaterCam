@@ -503,3 +503,47 @@ def test_finish_fails_while_the_wittypi_is_wrong_or_recovery_is_off(env, monkeyp
     res = fs.step_finish(ctx)
     assert res.status == "fail"
     assert "Default ON" in res.message and "wittypi-recovery" in res.message
+
+
+def test_finish_only_notes_a_delay_that_did_not_take(env, monkeypatch):
+    # The delays matter less than Default ON: a board that won't keep one mustn't block the install
+    wittypi = env / "wittypi"
+    wittypi.mkdir()
+    monkeypatch.setattr(fs, "WITTYPI_DIR", str(wittypi))
+    regs = {7: 0, 17: 1, 21: 70, 41: 0, 47: 0}
+    rules = [("i2cget", lambda argv: f"0x{regs[int(argv[-1])]:02x}\n", 0), ("i2cset", "", 1),
+             ("is-enabled", "enabled\n", 0)] + NODE
+    ctx, ui = ctx_for(["n", "n"], FakeRunner(rules))
+    res = fs.step_finish(ctx)
+    assert "Witty Pi" not in res.message
+    assert any("Default ON delay" in line and "tell the team" in line for line in ui.output)
+
+
+# ── a rerun after the Wi-Fi test dropped the session ─────────────────────────
+
+def test_rerun_shows_the_earlier_wifi_test_instead_of_starting_another(env):
+    runner = FakeRunner([("--active", "Pixel hotspot:802-11-wireless\n", 0),
+                         ("NAME,TYPE", "Pixel hotspot:802-11-wireless\nsite:802-11-wireless\n", 0)] + NODE)
+    ctx, ui = ctx_for([""], runner)                 # Enter: keep the earlier result
+    ctx.session.values["setup_connection"] = "Pixel hotspot"
+    job = os.path.join(ctx.session.path, "wifi_test")
+    os.makedirs(job)
+    with open(os.path.join(job, "job.json"), "w") as f:
+        json.dump({"setup": "Pixel hotspot", "site": "site"}, f)
+    with open(os.path.join(job, "result.json"), "w") as f:
+        json.dump({"site": "site", "ok": True, "setup_restored": True}, f)
+    res = fs._site_wifi_test(ctx)
+    assert res["ok"] is True
+    assert not runner.ran("systemd-run")
+    assert any("reaches the server" in line for line in ui.output)
+
+
+def test_rerun_doesnt_offer_the_lora_rejoin_again(env):
+    ctx, ui = ctx_for([], FakeRunner(NODE))
+    ctx.session.values["lora_rejoined"] = True
+    asked = []
+    ui.yes_no = lambda prompt, default=None: (asked.append((prompt, default)), False)[1]
+    ui.number = lambda *a, **k: 1
+    fs.step_connectivity(ctx)
+    rejoin = [d for p, d in asked if "Rejoin" in p]
+    assert rejoin == [False]

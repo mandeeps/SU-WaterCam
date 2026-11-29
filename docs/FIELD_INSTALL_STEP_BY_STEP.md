@@ -28,8 +28,11 @@ that the unit can send data on its own, close the box, and leave.
 
 **Plan for about 1 hour on site, plus the time to mount the unit, and do it in
 daylight.** The compass calibration, the reference photo and the first capture
-all need light. Start no later than **2 hours before sunset** (in November in
-Syracuse, that means starting by about 2:30 pm).
+all need light. Start no later than **2 hours before local sunset** (the unit
+sheet gives the latest start time).
+
+This guide's own sections are lettered (A to J). The setup program's steps are
+numbered (Step 0 to Step 12), and the headings for them use the same numbers.
 
 ---
 
@@ -45,13 +48,14 @@ You don't do these steps, but before you leave, ask the team to confirm each one
 - [ ] The unit's **site settings** are on it: the magnetic declination for the
       site, and which way it will send data (LoRa, cellular, or both).
 - [ ] **The project's setup hotspot is saved on the unit** (its name and
-      password are on the unit sheet; you set your phone's hotspot to match), and your laptop can log in to the
-      unit (see "Before the trip", step 3). Test this at the office, not at the
-      site.
+      password are on the unit sheet; you set your phone's hotspot to match),
+      and your laptop can log in to the unit (see section C). Test this at the
+      office, not at the site.
 - [ ] **Old Wi-Fi networks are removed** from the unit (home, office, guest), so
       only the setup hotspot and the site's own Wi-Fi (if there is one) are saved.
 - [ ] The unit is left in **pre-deployment mode**: it stays switched on when it
-      gets power and doesn't run its capture schedule until you finish setup.
+      gets power (recovery boot off; the setup program turns it back on at the
+      end) and doesn't run its capture schedule until you finish setup.
 - [ ] Someone with a **dashboard account that can change settings** will be
       reachable by phone during the install, or that's you (you'll set the wake
       schedule in Part 3).
@@ -63,7 +67,7 @@ The team fills in a **unit sheet** for you (the template is at the
 
 ## Part 1: Before the trip
 
-### 1. Pack the kit
+### A. Pack the kit
 
 - [ ] The unit, its solar panel and battery, and all cables.
 - [ ] Mounting hardware for the pole or wall (brackets, clamps, bolts, zip ties)
@@ -78,7 +82,7 @@ The team fills in a **unit sheet** for you (the template is at the
       talk you through using it.
 - [ ] Optional: an RTK GPS receiver, if the team asked you to survey the site.
 
-### 2. Set up your phone's hotspot
+### B. Set up your phone's hotspot
 
 Set the hotspot's **name and password exactly** as on the unit sheet, including
 capital letters. The unit only joins a network whose name and password it
@@ -95,7 +99,7 @@ already knows. Any phone works:
 Don't write the name or password anywhere else (chats, documents, photos of the
 unit sheet).
 
-### 3. Set up your laptop (once)
+### C. Set up your laptop (once)
 
 1. Install **Tailscale** (tailscale.com/download) and sign in with the account
    the team gives you. This is how your laptop finds the unit.
@@ -118,7 +122,7 @@ unit sheet).
    If it asks for a password, the team hasn't set up your login yet: ask them
    before the trip. Don't write the password into any chat or document.
 
-### 4. Check the dashboard login
+### D. Check the dashboard login
 
 Open the dashboard address from the unit sheet in the phone's browser and log
 in. You'll use it on site to see the unit's readings.
@@ -127,7 +131,7 @@ in. You'll use it on site to see the unit's readings.
 
 ## Part 2: At the site, before mounting
 
-### 5. Pick the spot
+### E. Pick the spot
 
 - The camera must see the area to watch (the stream, the street, the low ground),
   with nothing in the way.
@@ -137,10 +141,11 @@ in. You'll use it on site to see the unit's readings.
   wind. If the camera moves, the water maps are wrong.
 - Keep the unit away from large metal objects if you can; they confuse the compass.
 
-### 6. Power on the unit and connect
+### F. Power on the unit and connect
 
 1. Turn on your phone's hotspot.
-2. Connect the unit's battery. Keep the box open.
+2. Connect the unit's battery. Keep the box open. The unit switches itself on
+   after about 10 seconds.
 3. Connect your laptop to the **same hotspot**.
 4. Wait 2 minutes, then in the terminal type:
 
@@ -148,11 +153,16 @@ in. You'll use it on site to see the unit's readings.
    ssh pi@ufo-01-01-NNN
    ```
 
-   **If it doesn't connect** after 5 minutes: on the Witty Pi board (the board
-   on top of the Raspberry Pi, with a small push button), press the button once,
-   wait 2 minutes and try again. Still nothing: call the team.
+   **If it doesn't connect** after 5 minutes, look at the small white light on
+   the **Witty Pi board** (the board on top of the Raspberry Pi, with a small
+   push button):
+   - **It blinks briefly every few seconds:** the unit is off. Press the button
+     once, wait 2 minutes and try again.
+   - **Anything else:** the unit is on. **Don't press the button**: on a running
+     unit it means "switch off". Check that the laptop is on the hotspot and
+     signed in to Tailscale, then call the team.
 
-### 7. Start the setup program
+### G. Start the setup program
 
 At the unit's command line (the line ending in `$`), copy and paste this, then
 press Enter:
@@ -182,7 +192,7 @@ setup.
   | `[FAIL]` | Must be fixed | Read the message, fix what it says, then press Enter to repeat the step. If you can't fix it, call the team. |
 
 - **If the connection drops** (laptop sleeps, hotspot hiccups), nothing is lost.
-  Reconnect (step 6.4) and paste the same command again. It asks "Continue it?":
+  Reconnect (section F, item 4) and paste the same command again. It asks "Continue it?":
   press Enter (yes), and it carries on from where it stopped.
 - To stop on purpose, type `q`.
 
@@ -272,10 +282,12 @@ This step tests each way the unit can send data. It takes a few minutes.
 
 - **"Rejoin the LoRa network now?"**: `y` for a LoRa unit (it can take up to 4
   minutes). For a **cellular-only** unit, type `n`.
-- **Site Wi-Fi** (only if the unit has one saved): to test it, the unit leaves
-  your hotspot for up to 6 minutes, so **your connection will drop**. Wait 5
-  minutes, reconnect (step 6.4), and paste the setup command again. It shows the
-  Wi-Fi result and continues.
+- **Site Wi-Fi** (only if the unit has one saved): **"Start the test?"**: `y`.
+  To test it, the unit leaves your hotspot for up to 6 minutes, so **your
+  connection will drop**. Wait 5 minutes, reconnect (section F, item 4), and
+  paste the setup command again. It comes back to this step: answer `n` to
+  "Rejoin the LoRa network now?" (it already did that) and press Enter at "Test
+  the site Wi-Fi again?". It then shows the Wi-Fi result and carries on.
 - **"Test cellular?"**: `y`.
 
 Good: `[ OK ]` with the ways that work, for example "Working: LoRa, cellular".
@@ -287,12 +299,13 @@ team.
 ### Step 8: Power at the mount
 
 Checks that the unit hasn't restarted since the wiggle test and that the voltage
-is good. If it fails, a cable was disturbed while mounting: check the power
-connections.
+is good. If it fails, a cable was disturbed while mounting: call the team
+before touching the wiring. Keep the case open for now; you close it in
+section J.
 
 ### Step 9: Mount heading (with RTK)
 
-Skipped unless you entered an RTK position in step 6. Then it asks for the
+Skipped unless you entered an RTK position in Step 6. Then it asks for the
 position of a surveyed point near the middle of the camera's view.
 
 ### Step 10: Reference photo
@@ -347,7 +360,7 @@ whose finish step failed: it may not come back on after a cloudy week.
 
 ## Part 4: Before you leave
 
-### 13. Run the readiness report
+### H. Run the readiness report
 
 Still logged in to the unit, paste the line for this unit's transport (from the
 unit sheet) and press Enter.
@@ -369,7 +382,7 @@ things it checks that recovery boot is on and the Witty Pi settings are right. T
 screen (or copy the text) for the team. If there is a FAIL, read what it says to
 do, and call the team if it isn't clear.
 
-### 14. Prove the unit can send data by itself
+### I. Prove the unit can send data by itself
 
 So far the unit has been talking over your phone's hotspot. This step checks
 that it can send a reading with the hotspot gone, the way it will every day.
@@ -381,18 +394,21 @@ Every earlier step can pass while this one fails, so don't skip it.
    sudo poweroff
    ```
 
-   Your connection closes. Wait 1 minute.
+   Your connection closes. Wait until the white light on the Witty Pi board
+   blinks briefly every few seconds: the unit is now off.
 2. **Turn off your phone's hotspot** (keep the phone's mobile data on, so you can
    use the dashboard).
 3. Press the **button on the Witty Pi board** once. The unit starts, takes its
    photos, sends them, and switches itself off. This takes about 2 to 5 minutes.
-4. On the dashboard, refresh the unit's page. Within 10 minutes of pressing the
-   button there must be a **new reading** with the time you pressed the button.
+4. On the dashboard, refresh the unit's page every few minutes. A **new
+   reading**, timed after you pressed the button, usually appears within 10
+   minutes.
 
-If no reading arrives within 15 minutes, don't leave yet: call the team. They can
+If there is no new reading 15 minutes after the button press, don't leave yet:
+call the team. They can
 tell from the server whether the unit tried to send.
 
-### 15. Close up
+### J. Close up
 
 1. Close the case and seal every cable entry.
 2. Check that the solar panel and its cable are secure.
@@ -405,9 +421,9 @@ tell from the server whether the unit tried to send.
 
 | Problem | What to try |
 |---|---|
-| `ssh` says "Could not resolve hostname" or times out | Check the laptop and the unit are on the same hotspot and Tailscale is signed in on the laptop. Press the Witty Pi button once, wait 2 minutes, try again. |
-| The unit switched off in the middle of setup | Press the Witty Pi button, wait 2 minutes, reconnect and run the setup command again. It continues where it stopped. |
-| Finish fails on a "Witty Pi" setting | The board didn't accept the change. Check its cables are seated, choose `r`; if it still fails, call the team. |
+| `ssh` says "Could not resolve hostname" or times out | Check the laptop and the unit are on the same hotspot and Tailscale is signed in on the laptop. If the Witty Pi's white light blinks every few seconds (unit off), press its button once, wait 2 minutes, try again. Otherwise don't press it; call the team. |
+| The unit switched off in the middle of setup (the white light blinks every few seconds) | Press the Witty Pi button once, wait 2 minutes, reconnect and run the setup command again. It continues where it stopped. |
+| Finish fails on a "Witty Pi" setting | The board didn't accept the change. Choose `r` once; if it still fails, call the team. Don't touch the wiring. |
 | A step keeps failing | Choose `c` to carry on only if the message says it's safe (a `[WARN]`). For a `[FAIL]`, call the team with the exact message. |
 | You need to stop and come back another day | Type `q`. The program offers to put the unit back on its schedule: answer `n` if you'll come back to finish, `y` if the unit should start working as it is. |
 | The program asks something not covered here | Press Enter to take the suggested answer only if you understand it; otherwise call the team. |
@@ -432,7 +448,7 @@ hotspot password.
 | Wake schedule to choose on the dashboard | |
 | Dashboard address | |
 | Team phone number during the install | |
-| Sunset on install day / latest start time | |
+| Sunset on install day / latest start time (2 h before) | |
 | Part 0 checklist confirmed by (name, date) | |
 | RTK survey wanted? | yes / no |
 

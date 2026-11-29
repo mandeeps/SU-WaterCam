@@ -364,3 +364,10 @@ def test_recovery_boot_off_fails_once_deployed(unit):
     assert by_name(checks, "wittypi-recovery").status == "fail"
     assert by_name(rc.run_checks(make(unit, stage="deployed", enabled=SERVICES | {"ticktalk.service"}),
                                  accept=("wittypi-recovery",)), "wittypi-recovery").status == "info"
+
+
+def test_unreadable_default_on_fails_once_deployed(unit):
+    checks = rc.run_checks(make(unit, stage="deployed", wittypi={17: None, 21: None, 41: None, 47: None}))
+    assert by_name(checks, "Witty Pi settings").status == "fail"
+    checks = rc.run_checks(make(unit, stage="deployed", wittypi={17: None}))
+    assert by_name(checks, "Witty Pi Default ON").status == "fail"
