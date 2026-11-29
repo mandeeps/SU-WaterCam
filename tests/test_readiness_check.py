@@ -18,9 +18,12 @@ ATI = "MultiTech mDot\nFirmware: 4.1.5-wc2610-sw9\nLibrary: 4.1.33"
 
 class FakeRunner:
     def __init__(self, enabled=(), active=("lora_daemon.service", "segformer_daemon.service"),
-                 quectel="no\niot.1nce.net", throttled="0x0", storage="persistent"):
+                 quectel="no\niot.1nce.net", throttled="0x0", storage="persistent", wittypi=None):
         self.enabled, self.active, self.quectel, self.throttled = set(enabled), set(active), quectel, throttled
         self.storage = storage
+        # Witty Pi registers as a deployed unit has them (None = the read fails)
+        self.wittypi = {7: 0, 17: 1, 21: 70, 41: 0, 47: 10}
+        self.wittypi.update(wittypi or {})
         self.calls = []
 
     def __call__(self, argv, timeout=30):
@@ -36,6 +39,9 @@ class FakeRunner:
             out = "site:802-11-wireless\nQuectel:gsm"
         elif argv[0] == "systemd-analyze":
             out = f"[Journal]\nStorage=volatile\n# zz\n[Journal]\nStorage={self.storage}\n"
+        elif argv[0].endswith("i2cget"):
+            v = self.wittypi.get(int(argv[-1]))
+            out, rc_ = (f"0x{v:02x}", 0) if v is not None else ("", 1)
         elif argv[0] == "vcgencmd":
             out = f"throttled={self.throttled}"
         return subprocess.CompletedProcess(argv, rc_, out, "")
@@ -319,3 +325,67 @@ def test_mdot_info_timeout_and_partial_replies_are_no_answer():
     h._at_query = lambda cmd, timeout, done: replies.get(cmd, [cmd.decode().strip(), "1", "OK"])
     info = h.mdot_info()
     assert info["ati"] is None and info["wdog"] is None and info["silence"] == "ERROR" and info["fsb"] == "1"
+
+
+# ── Witty Pi settings and recovery boot ───────────────────────────────────────
+
+def test_wittypi_settings_pass_when_as_deployed(unit):
+    assert by_name(rc.run_checks(make(unit)), "Witty Pi settings").status == "pass"
+
+
+def test_default_on_off_fails_and_a_delay_off_warns(unit):
+    checks = rc.run_checks(make(unit, wittypi={17: 0, 47: 0}))
+    assert by_name(checks, "Witty Pi Default ON").status == "fail"
+    assert by_name(checks, "Witty Pi Default ON delay (s)").status == "warn"
+    assert not [c for c in checks if c.name == "Witty Pi settings"]
+
+
+def test_ignore_power_mode_set_fails_and_other_power_mode_warns(unit):
+    checks = rc.run_checks(make(unit, wittypi={41: 1, 7: 1}))
+    assert by_name(checks, "Witty Pi ignore power mode").status == "fail"
+    assert by_name(checks, "Witty Pi power mode").status == "warn"
+
+
+def test_unreadable_wittypi_warns_and_reads_with_the_full_path(unit):
+    ctx = make(unit, wittypi={17: None, 21: None, 41: None, 47: None})
+    checks = rc.run_checks(ctx)
+    assert by_name(checks, "Witty Pi settings").status == "warn"
+    # i2cget is in /usr/sbin, not on pi's PATH in an ssh session
+    assert all(c[0] == "/usr/sbin/i2cget" for c in ctx.run.calls if c[0].endswith("i2cget"))
+
+
+def test_recovery_boot_off_fails_once_deployed(unit):
+    repo, root = unit
+    cfg = json.loads((repo / "runtime_config.json").read_text())
+    cfg["hold_awake"] = False
+    (repo / "runtime_config.json").write_text(json.dumps(cfg))
+    (root / "home/pi/wittypi/schedule.wpi").write_text("BEGIN")
+    checks = rc.run_checks(make(unit, stage="deployed", enabled=SERVICES | {"ticktalk.service"}))
+    assert by_name(checks, "wittypi-recovery").status == "fail"
+    assert by_name(rc.run_checks(make(unit, stage="deployed", enabled=SERVICES | {"ticktalk.service"}),
+                                 accept=("wittypi-recovery",)), "wittypi-recovery").status == "info"
+
+
+def test_unreadable_default_on_fails_once_deployed(unit):
+    checks = rc.run_checks(make(unit, stage="deployed", wittypi={17: None, 21: None, 41: None, 47: None}))
+    assert by_name(checks, "Witty Pi settings").status == "fail"
+    checks = rc.run_checks(make(unit, stage="deployed", wittypi={17: None}))
+    assert by_name(checks, "Witty Pi Default ON").status == "fail"
+
+
+@pytest.fixture(autouse=True)
+def _no_i2c_retry_pause(monkeypatch):
+    from tools import wittypi_settings
+    monkeypatch.setattr(wittypi_settings, "READ_PAUSE_S", 0)
+
+
+def test_power_mode_reported_even_when_the_settings_cant_be_read(unit):
+    checks = rc.run_checks(make(unit, wittypi={7: 1, 17: None, 21: None, 41: None, 47: None}))
+    assert by_name(checks, "Witty Pi power mode").status == "warn"
+    assert by_name(checks, "Witty Pi settings").status == "warn"
+
+
+def test_a_failed_i2c_read_is_retried(unit):
+    from tools import wittypi_settings as wps
+    answers = iter([subprocess.CompletedProcess([], 1, "", "busy"), subprocess.CompletedProcess([], 0, "0x01\n", "")])
+    assert wps.read_register(17, lambda argv: next(answers)) == 1

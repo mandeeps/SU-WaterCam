@@ -6,6 +6,11 @@
 
 If any hardware step (soldering, wiring, case prep) hasn't been done yet, stop and follow `README.md` first.
 
+**Installing a prepared unit at its site without a technical background?** Use
+[FIELD_INSTALL_STEP_BY_STEP.md](FIELD_INSTALL_STEP_BY_STEP.md): the same field
+procedure (Phase 2) in plain language, with what the team must do first and a
+unit sheet to print.
+
 ---
 
 ## Overview:
@@ -335,9 +340,10 @@ correctly on the current modem firmware (README, "XTRA assisted GPS data").
   brief dips at power-on and during uploads, and could cut a cycle short.
 - **Power-cut delay:** 7 s (register 21 = 70).
 
-Check them with the read-only register dump in
-[WITTYPI_SCHEDULING.md](WITTYPI_SCHEDULING.md) section 7 (add 7 and 41), and
-set them with `cd ~/wittypi && sudo ./wittyPi.sh` if different.
+Check them with `venv/bin/python tools/wittypi_settings.py` (read-only; the
+readiness report runs the same check) and set any that differ with `--apply`.
+field_setup's `finish` step applies them at the site too. The full register
+dump is in [WITTYPI_SCHEDULING.md](WITTYPI_SCHEDULING.md) section 7.
 
 **Expected from the image, leave enabled:**
 - `fake-hwclock`: keeps the clock moving forward across boots. Each boot starts
@@ -1210,9 +1216,14 @@ for the site:
       release, 1.9), and `journalctl -u ticktalk -b | grep "network message"` prints
       nothing after a bench capture.
 - [ ] **WiFi:** `nmcli -t -f NAME,TYPE con show | grep wireless` lists only the
-      site's network. Delete bench, home and guest profiles (`sudo nmcli con delete
-      NAME`): the unit joins any network with a saved name, and anyone can set up a
-      look-alike of an open or shared-password network ([NODE_SECURITY.md](NODE_SECURITY.md)).
+      site's network and the project's setup hotspot (a project-specific name
+      and password that installers set on their phone; kept on the private unit
+      sheet, never in the repository). Delete bench, home and guest profiles
+      (`sudo nmcli con delete NAME`): the unit joins any network with a saved name,
+      and anyone can set up a look-alike of an open or shared-password network
+      ([NODE_SECURITY.md](NODE_SECURITY.md)). Never save an open network. The
+      setup hotspot stays until the install: field_setup's `finish` step turns its
+      autoconnect off, so a deployed unit no longer joins it.
 - [ ] **No auth key in the shell history:** `grep -c tskey ~/.bash_history` prints
       `0` (if not, revoke that key in the Tailscale admin console and edit the
       line out).
@@ -1227,6 +1238,8 @@ for the site:
       another test cycle (1.7.1).
 
 ## Phase 2: Field Installation
+
+Plain-language version for installers: [FIELD_INSTALL_STEP_BY_STEP.md](FIELD_INSTALL_STEP_BY_STEP.md).
 
 **The easy way:** at the site, connect to the unit over your phone's hotspot
 (saved on the unit before the trip, so the unit and your laptop both join it)
@@ -1252,7 +1265,9 @@ anything. The sections below are the same procedure by hand
 2. **Plugging in power triggers the recovery boot.** It shuts down and arms the
    next schedule slot at least 2 h away, which can be the next morning. The
    `finish` step applies the schedule again once you confirm it is saved on
-   the dashboard; before you leave, check the next
+   the dashboard. It also turns recovery boot on and sets the Witty Pi's
+   Default ON and delays (1.3.3) without asking, and fails if it can't. Before
+   you leave, check the next
    startup time with
    `export PATH=$PATH:/usr/sbin; cd ~/wittypi && . ./utilities.sh && get_startup_time`.
 3. **The camera orientation reference is set at the first capture after

@@ -125,11 +125,6 @@ def main(argv=None) -> int:
     ctx = fs.Context(ui, session, dry_run=args.dry_run, upload=not args.no_upload)
     ui.say(f"Session folder: {session.path}")
 
-    # A Wi-Fi test that finished while this session was disconnected
-    job = os.path.join(session.path, "wifi_test")
-    if os.path.exists(os.path.join(job, "result.json")) and "connectivity" not in session.data["steps"]:
-        fs.wait_wifi_result(ctx, job)
-
     steps = [s for s in fs.STEPS if s.id == args.step] if args.step else fs.STEPS
     try:
         phase = None

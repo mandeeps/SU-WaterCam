@@ -714,11 +714,18 @@ def step_connectivity(ctx: Context) -> StepResult:
     results: Dict[str, Any] = {}
 
     ui.say("  LoRa: the right sub-band and a fresh join from the final position.")
-    if ui.yes_no("  Rejoin the LoRa network now? (recommended after a move)", default=True):
+    # A rerun after the Wi-Fi test dropped the session: the rejoin was already done
+    rejoined = ctx.session.values.get("lora_rejoined")
+    if rejoined:
+        ui.say("  LoRa was already rejoined in this session.")
+    if ui.yes_no("  Rejoin the LoRa network now? (recommended after a move)", default=not rejoined):
         ctx.change("stop the LoRa service for the rejoin", ["sudo", "systemctl", "stop", "lora_daemon"])
         ctx.change("check the mDot's sub-band and rejoin", [VENV_PY, "tools/mdot_subband.py", "--rejoin"],
                    timeout=240)
         ctx.change("start the LoRa service again", ["sudo", "systemctl", "start", "lora_daemon"])
+        if not ctx.dry_run:
+            ctx.session.values["lora_rejoined"] = True
+            ctx.session.save()
         if not ctx.dry_run:
             time.sleep(10)
     checks = []
@@ -778,13 +785,22 @@ def _site_wifi_test(ctx: Context) -> Optional[Dict[str, Any]]:
         ok = transmit_ip.IPTransmitter().is_reachable()
         ui.say(f"  Site Wi-Fi: {'reaches the server' if ok else 'does NOT reach the server'}.")
         return {"site": site, "ok": ok, "in_place": True}
+    job = os.path.join(ctx.session.path, "wifi_test")
+    # Rerun after the test dropped this session: show that test's result (or wait for
+    # it) instead of starting another one and dropping the session again
+    if not ctx.dry_run and os.path.exists(os.path.join(job, "job.json")):
+        if not os.path.exists(os.path.join(job, "result.json")):
+            ui.say("  Site Wi-Fi: the test started earlier is still running; waiting for it.")
+            return wait_wifi_result(ctx, job)
+        res = wait_wifi_result(ctx, job)
+        if not ui.yes_no("  Test the site Wi-Fi again? (this drops your connection again)", default=False):
+            return res
     ui.say(f"  Site Wi-Fi: '{site}' is tested from a background job, because switching to it")
     ui.say(f"  cuts this connection: it leaves '{setup}', tries '{site}' and the server,")
     ui.say(f"  then comes back to '{setup}', usually within 2 minutes (at most about 6).")
     ui.say("  If this session drops, reconnect and run field_setup.py again: it shows the result.")
     if not ui.yes_no("  Start the test?", default=True):
         return None
-    job = os.path.join(ctx.session.path, "wifi_test")
     if ctx.dry_run:
         ui.say("  (dry run) would start the background Wi-Fi test")
         return None
@@ -885,7 +901,7 @@ def step_power_mount(ctx: Context) -> StepResult:
         return StepResult("fail", "The supply is under-voltage now: check the battery and the cable.", vals)
     if v is not None and v < MIN_VOUT:
         return StepResult("fail", f"The output is {v:.2f} V (needs {MIN_VOUT} V or more).", vals)
-    return StepResult("pass", "Power is good at the mount. You can seal the case now.", vals)
+    return StepResult("pass", "Power is good at the mount.", vals)
 
 
 def step_heading(ctx: Context) -> StepResult:
@@ -1130,8 +1146,8 @@ def check_capture(out: str) -> Dict[str, Any]:
 
 def step_finish(ctx: Context) -> StepResult:
     ui, values = ctx.ui, ctx.session.values
-    ui.say("  On the dashboard, set this unit's wake schedule now (device view, Schedule")
-    ui.say("  panel), or check the one it has.")
+    ui.say("  On the dashboard, set this unit's wake schedule now (the unit's page, Wake")
+    ui.say("  Schedule), or check the one it has.")
     if ui.yes_no("  Have you saved a schedule on the dashboard just now?", default=True):
         # Collecting applies the waiting commands (the schedule among them): a change
         if ctx.dry_run:
@@ -1152,14 +1168,28 @@ def step_finish(ctx: Context) -> StepResult:
         ctx.change("remove the old hold-awake flag file", ["sudo", "rm", "-f", HOLD_FLAG], before="present")
     ctx.change("enable the capture service", ["sudo", "systemctl", "enable", "ticktalk"])
 
+    # A deployed unit always gets recovery boot and the Witty Pi settings it relies on to
+    # come back after a flat battery: installers aren't asked (docs/FIELD_INSTALL_STEP_BY_STEP.md)
     rec = (ctx.run(["systemctl", "is-enabled", "wittypi-recovery.service"], timeout=10).stdout or "").strip()
-    ui.say(f"  Recovery boot is {rec or 'not installed'}. With it on, the unit restarts by itself after a")
-    ui.say("  power cut once the battery has recovered (it then stays off for at least 2 hours).")
-    if rec in ("enabled", "disabled"):
-        want = ui.yes_no("  Keep recovery boot on?", default=rec == "enabled")
-        if want != (rec == "enabled"):
-            ctx.change(("enable" if want else "disable") + " recovery boot",
-                       ["sudo", "systemctl", "enable" if want else "disable", "wittypi-recovery.service"], before=rec)
+    ui.say("  Recovery boot: after a power cut the unit restarts by itself once the battery has")
+    ui.say("  recovered (it then stays off for at least 2 hours).")
+    if rec == "disabled":
+        ctx.change("enable recovery boot", ["sudo", "systemctl", "enable", "wittypi-recovery.service"], before=rec)
+    elif rec != "enabled":
+        ui.say(f"  Recovery boot is {rec or 'not installed'}: the team must install it (guide 1.9).")
+    from tools import wittypi_settings as wps
+    wp_run = lambda argv: ctx.run(argv, timeout=15)  # noqa: E731
+    wp = wps.read(wp_run)
+    for st in wps.differences(wp):
+        ctx.change(f"set the Witty Pi's {st.name} to {st.value} (was {wp[st.reg]})", wps.set_command(st),
+                   before=wp[st.reg], timeout=15)
+    if not ctx.dry_run:
+        wp = wps.read(wp_run)
+    if len(wps.unread(wp)) == len(wps.SETTINGS):
+        ui.say("  Witty Pi settings: could not be read (is the Witty Pi connected?)")
+    else:
+        ui.say("  Witty Pi settings" + (" (dry run: as they are now)" if ctx.dry_run else "") + ": "
+               + wps.describe(wp))
 
     setup = values.get("setup_connection")
     if setup:
@@ -1169,7 +1199,7 @@ def step_finish(ctx: Context) -> StepResult:
                        ["nmcli", "connection", "modify", setup, "connection.autoconnect", "no"], before="yes")
 
     checks = {}
-    for unit in ("ticktalk", "wittypi-next-wake", "max-awake.timer", "remote-debug.timer"):
+    for unit in ("ticktalk", "wittypi-next-wake", "wittypi-recovery.service", "max-awake.timer", "remote-debug.timer"):
         checks[unit] = (ctx.run(["systemctl", "is-enabled", unit], timeout=10).stdout or "").strip() or "missing"
     # utilities.sh calls i2cget from /usr/sbin, which isn't on pi's PATH: without it
     # every read fails (the Witty Pi log fills with "I2C read ... failed") and the
@@ -1193,11 +1223,18 @@ def step_finish(ctx: Context) -> StepResult:
                     shutil.copy2(f, logs)
                 except OSError:
                     pass
-    vals = {"final_services": checks}
-    problems = [u for u in ("ticktalk", "wittypi-next-wake") if checks.get(u) != "enabled"]
+    vals = {"final_services": checks, "wittypi_settings": {str(k): v for k, v in wp.items()}}
+    problems = [u for u in ("ticktalk", "wittypi-next-wake", "wittypi-recovery.service") if checks.get(u) != "enabled"]
+    # Only the settings a unit can't come back without block the install; a delay that
+    # didn't take is reported (readiness_check warns about it too)
+    problems += [f"Witty Pi {st.name}" for st in wps.differences(wp) if st.severity == "fail"]
+    problems += [f"Witty Pi {st.name} (unreadable)" for st in wps.unread(wp) if st.severity == "fail"]
+    for st in wps.differences(wp):
+        if st.severity != "fail":
+            ui.say(f"  Note: the Witty Pi's {st.name} is {wp[st.reg]}, not {st.value}: tell the team.")
     if (held or problems) and not ctx.dry_run:
         return StepResult("fail", "Not ready: " + ("still held awake; " if held else "")
-                                  + (f"not enabled: {', '.join(problems)}" if problems else ""), vals)
+                                  + (f"not right: {', '.join(problems)}" if problems else ""), vals)
     return StepResult("pass", "The unit is back on its schedule.", vals)
 
 
@@ -1221,7 +1258,7 @@ STEP_IDS = [s.id for s in STEPS]
 PHASES = {
     "A": "Phase A: before mounting. Keep the unit in hand, near the site.",
     "B": "Phase B: mount the unit.",
-    "C": "Phase C: at the final position. Don't seal the case until step 'Power at the mount' passes.",
+    "C": "Phase C: at the final position. Keep the case open until the install guide says to seal it.",
 }
 
 
