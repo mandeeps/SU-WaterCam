@@ -17,8 +17,11 @@ Blocks have no length byte; each code has a fixed value width. A frame is valid
 only if everything after `seq` parses as known blocks, otherwise nothing in it is
 applied.
 
-**seq.** 1 to 255 identifies the command; the server derives it from the command's
-id. `00` means unsequenced (a frame typed by hand): it is applied every time, never
+**seq.** 1 to 255 identifies the command; the server counts it per device and
+doesn't give a device a seq it has pending or got in the last 7 days. The node
+applies a frame once: the same seq and bytes again within 48 hours is a resend
+(the server stops resending when the command expires, after 24 hours), acked
+with the stored result (`tools/command_log.py`). `00` means unsequenced (a frame typed by hand): it is applied every time, never
 deduplicated, and acked as `ak: 0`.
 
 | Code | Width (bytes) | Meaning | Accepted values |

@@ -37,6 +37,19 @@ class TestCommandLog:
         assert command_log.seen(bytes.fromhex("08109032"), path=p) is None    # same blocks, other seq
         assert command_log.seen(bytes.fromhex("07109033"), path=p) is None    # same seq, other blocks
 
+    def test_window_covers_resends_but_not_a_later_identical_command(self, tmp_path):
+        """The server resends a command for at most 24 h; the same frame days later is new.
+
+        Emergency on (21 91 00) twice, days apart, can carry the same seq: the
+        second one must be applied, not acked as a resend of the first.
+        """
+        p = str(tmp_path / "applied.json")
+        frame = bytes.fromhex("01219100")
+        command_log.record(frame, 0, now=0.0, path=p)
+        assert command_log.seen(frame, now=24 * 3600.0, path=p) == 0            # a resend
+        assert command_log.seen(frame, now=3 * 86400.0, path=p) is None          # a new command
+        assert 24 * 3600 < command_log.KEEP_S <= 2 * 86400
+
     def test_forgotten_after_keep_s(self, tmp_path):
         p = str(tmp_path / "applied.json")
         command_log.record(self.FRAME, 0, now=1000.0, path=p)

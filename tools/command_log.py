@@ -11,6 +11,13 @@ every copy. Applied frames are remembered by (seq, hash of the frame) for
 KEEP_S, the last MAX_ENTRIES of them; seq 0 is a frame typed by hand, applied
 every time and never remembered.
 
+KEEP_S only has to cover the server's resends: it stops offering and resending
+a command when it expires, 24 h after it was made (API app/commands.py,
+DEFAULT_TTL). A longer window can take a new command for a resend: seq has
+only 255 values, so an identical frame (emergency on, `21 91 00`, a second
+time) can come back with the same seq. Servers that counted seq fleet-wide
+reused one after 255 commands to all units, which can be well under a week.
+
 Acks for commands that came over IP go to POST /ip/ack at once; the ones that
 couldn't be posted are kept here and sent with the next IP uplink
 (tools/transmit_ip.py).
@@ -30,7 +37,8 @@ APPLIED_FILE = os.path.join(_REPO_ROOT, "data", "applied_commands.json")
 PENDING_ACKS_FILE = os.path.join(_REPO_ROOT, "data", "pending_acks.json")
 
 MAX_ENTRIES = 64
-KEEP_S = 7 * 86400
+#: Twice the server's command lifetime (24 h), for clock steps and late LoRa copies
+KEEP_S = 2 * 86400
 MAX_PENDING_ACKS = 64
 
 #: Ack results, as the server reads them
