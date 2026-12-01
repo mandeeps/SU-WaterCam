@@ -60,7 +60,7 @@ You don't do these steps, but before you leave, ask the team to confirm each one
       bench (radio board power and firmware, compass, camera), or the team has
       decided to skip them for now. There is no time for them at the site.
 - [ ] The unit uses the **water detection model** the team chose for it (ask
-      which one; until a new model is trained, the 3-band color model).
+      which one).
 - [ ] Someone with a **dashboard account that can change settings** will be
       reachable by phone during the install, or that's you (you'll set the wake
       schedule in Part 3).
@@ -84,9 +84,9 @@ The team fills in a **unit sheet** for you (the template is at the
 - [ ] The unit sheet, printed.
 - [ ] The **serial adapter** (a small USB cable with loose wire ends). You will
       probably not need it, but if the laptop can't reach the unit, the team can
-      talk you through using it. **Never leave it connected while the unit runs**
-      and connect it only with the unit switched off: on a running unit it can
-      stop the timer board and the sensors from answering.
+      talk you through using it. Connect it only with the unit switched off, and
+      **unplug it as soon as the laptop can reach the unit**: left connected, it
+      can stop the timer board and the sensors from answering.
 - [ ] Optional: an RTK GPS receiver, if the team asked you to survey the site.
 
 ### B. Set up your phone's hotspot
@@ -280,8 +280,9 @@ Enter. It checks the LoRa radio and any site Wi-Fi.
    **Don't seal the case yet.** Press Enter when it is fixed in place.
 2. Answer the questions:
    - **Mount height**: the height of the camera above the **water**, in meters
-     (for example `2.5`). If you can only measure to the ground, say so in
-     your notes, and estimate how far below the ground the water is.
+     (for example `2.5`). If you can only measure to the ground, type that
+     height, and write on the unit sheet that it is to the ground and roughly
+     how far below the ground the water is.
    - **Compass heading**: hold your phone's compass app pointing the same way
      as the camera and type the number of degrees (or press Enter to skip).
    - **What is it mounted on**: for example `wood post` or `metal pole`.
@@ -328,9 +329,10 @@ this photo, so it must show the view clearly.
 
 It warns you if the photo is nearly black (lens covered, too dark), nearly white
 (pointing at the sky or sun) or blurred (fogged window). Fix the cause, then
-choose `r` to take it again. If it still says "nearly white" while the camera
-clearly looks at the water, carry on (`c`) and tell the team: the team can use a
-photo from the first capture instead. The photo is sent to the dashboard automatically;
+type `r` to take it again (pressing Enter carries on). If it still says "nearly
+white" even though the view is fine, carry on and tell the team: in that case
+**no photo reaches the dashboard**, and the team can use a photo from the first
+capture instead. A good photo is sent to the dashboard automatically;
 you can look at it there on the unit's page under "Water Projection on Reference
 Photo".
 
@@ -351,7 +353,7 @@ rain)?"**
 On the dashboard, the unit's page should now show a new reading with a water
 mask. (Refresh the page.) **Look at it before you close the case:**
 - The water area should cover the water. A mask along the edges of the picture,
-  or scattered specks, means the unit is using the wrong model: call the team.
+  or scattered specks, means a poor water model or a bad view: call the team.
 - Nothing close to the camera should cross the view: a branch, leaves or grass
   near the lens sway in the wind and spoil the readings. Trim it or aim the
   camera slightly away, then repeat steps 10 and 11.
@@ -445,7 +447,7 @@ tell from the server whether the unit tried to send.
 2. Check that the solar panel and its cable are secure.
 3. Note the time, and tell the team the unit is installed. The team watches the
    first two or three scheduled wakes on the dashboard the same day, while you
-   could still go back, and again the next morning.
+   can still return to fix a problem, and again the next morning.
 
 ---
 
