@@ -271,13 +271,14 @@ Enter. It checks the LoRa radio and any site Wi-Fi.
 
 1. Mount the unit firmly and aim the camera at the area to watch.
    **How to aim it:**
-   - Point it **down at the area, as steeply as still covers it.** Water seen
+   - Point it **down at the area, as steeply as you can while still covering
+     the whole area.** Water seen
      at a shallow angle reflects the sky like a mirror, and the unit then has a
      harder time telling water from ground.
    - Keep the sky out of the picture. A thin strip at the top is fine if you
      need it to cover the area.
    - If you can choose, don't face the camera toward the midday sun (south):
-     sunlight reflected off water blinds the camera.
+     sunlight reflected off water washes out the photo.
 
    **Don't seal the case yet.** Press Enter when it is fixed in place.
 2. Answer the questions:

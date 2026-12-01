@@ -1324,7 +1324,7 @@ anything. The sections below are the same procedure by hand
 ### 2.1 Site selection
 
 - Camera has a clear, unobstructed view of the area to monitor.
-- Camera looks **down at the area as steeply as still covers it**, with little or no sky in view, and not toward
+- Camera looks **down at the area as steeply as possible while still covering it**, with little or no sky in view, and not toward
   the midday sun (south) where there is a choice. At a shallow angle, water reflects the sky in both the photo
   and the thermal image, so it looks less like water; sun glare off water saturates the photo.
 - Solar panel has clear southern exposure (or whatever maximizes light at the install location) with minimal shading across the day.
