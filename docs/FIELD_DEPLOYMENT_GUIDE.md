@@ -1340,6 +1340,21 @@ Once mounted, **record these values on-site**
 
 This is needed for the georeferencing process
 
+### 2.2.1 Checks learned at installations
+
+- **No serial adapter on a running unit.** A USB-serial adapter on the 40-pin header stopped every I2C device
+  (Witty Pi, IMU, AHT20) from answering until it was unplugged. Work over Tailscale through the setup hotspot;
+  use serial only with the unit powered off when connecting it.
+- **Judge the view from a capture, not an auto-exposure still.** `rpicam-still` with default auto exposure can
+  wash out completely on these cameras (SU-WaterCam #357); a fixed exposure (`--shutter 3000 --gain 1`) or a
+  capture's NIR-OFF frame shows the real view. Re-aim away from branches close to the lens.
+- **Check the first capture's mask,** not just that it ran: the 5-band iter_100 checkpoint gives masks along the
+  frame edges and scattered specks. Until a new checkpoint, units run the RGB `segformer_type_pool` model.
+- **Prove cellular with Wi-Fi off** (step-by-step guide section I), and watch the first scheduled wakes on the
+  dashboard the same day.
+- **Do bench work before the trip:** the mDot 5 V feed and firmware, IMU and camera calibration don't fit into a
+  site visit.
+
 ### 2.3 Power on and verify
 
 ```bash
