@@ -24,7 +24,7 @@ unit sheet to print.
 
 ### 1.1 Connect to the unit
 
-Use a USB UART serial adapter (https://www.adafruit.com/product/954) to connect to the Raspberry Pi after you've inserted the flashed SD card into the Raspberry Pi. The white wire connects to pin 8, green to pin 10, and you can connect the black wire to any free ground pin on the Raspberry Pi, like pin 14.
+(Unplug the serial adapter once you can log in over SSH or Tailscale: see 2.2.1.) Use a USB UART serial adapter (https://www.adafruit.com/product/954) to connect to the Raspberry Pi after you've inserted the flashed SD card into the Raspberry Pi. The white wire connects to pin 8, green to pin 10, and you can connect the black wire to any free ground pin on the Raspberry Pi, like pin 14.
 
 ****Make sure the red wire is NOT connected to the Pi****
 
@@ -1335,13 +1335,33 @@ anything. The sections below are the same procedure by hand
 
 Once mounted, **record these values on-site** 
 
-- **Mount height** above the surface.
+- **Mount height** above the water surface (or the ground, noting how far below it the water is).
 - **Approximate compass heading** the camera faces (a phone compass reading is fine as a sanity check — the IMU calibration below gets the precise value).
 - Pole material and any known magnetic interference sources nearby.
 - GPS coordinates of the installation taken with RTK hardware
 - RTK ground control points in the camera's field of view
 
 This is needed for the georeferencing process
+
+### 2.2.1 Checks learned at installations
+
+- **Unplug the serial adapter once SSH works.** At an installation, a USB-serial adapter left on the 40-pin header
+  of the running unit stopped every I2C device (Witty Pi, IMU, AHT20) from answering until it was unplugged.
+  Work over Tailscale through the setup hotspot; if I2C devices go missing with an adapter attached, unplug it
+  first.
+- **Judge the view from a capture, not an auto-exposure still.** On some units `rpicam-still` with default auto
+  exposure washes out completely (SU-WaterCam #357; remove this note once it is fixed); a fixed exposure
+  (`--shutter 3000 --gain 1`) or a capture's NIR-OFF frame shows the real view. Re-aim away from branches close
+  to the lens.
+- **Check the first capture's mask,** not just that it ran. The 5-band iter_100 checkpoint can give masks along
+  the frame edges and scattered specks; the team chooses the model per unit (the RGB `segformer_type_pool`
+  model is set with a `segformer_daemon` drop-in, as on 006), and the dashboard shows which one a unit runs
+  (`model_bands`).
+- **Prove cellular with no Wi-Fi available** (step-by-step guide section I: hotspot off, and no other saved
+  Wi-Fi in range), and watch the first two or three scheduled wakes on the dashboard the same day and again the
+  next morning.
+- **Do bench work before the trip:** the mDot 5 V feed and firmware, IMU and camera calibration don't fit into a
+  site visit.
 
 ### 2.3 Power on and verify
 
