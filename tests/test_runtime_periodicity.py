@@ -55,7 +55,7 @@ def test_set_period_phase_ignores_other_rule_types():
     assert not hasattr(rule, "period")
 
 
-# ── SQ synchronisation: the next trigger uses the new period ────────────────
+# ── SQ synchronization: the next trigger uses the new period ────────────────
 
 def test_next_trigger_time_follows_the_updated_period():
     sync = object.__new__(TTSQSync)

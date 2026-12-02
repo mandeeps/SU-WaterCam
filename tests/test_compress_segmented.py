@@ -64,7 +64,7 @@ def test_rgba_mask_is_refused():
     assert "mode RGBA" in mask_format_error(img)
 
 
-def test_greyscale_photo_is_refused():
+def test_grayscale_photo_is_refused():
     arr = np.tile(np.arange(256, dtype=np.uint8), (16, 1))
     assert "not binary" in mask_format_error(Image.fromarray(arr, mode="L"))
 

@@ -47,7 +47,7 @@ def test_no_mask_no_fields(tmp_path):
     assert _fields(None, tmp_path / "s.json") == {}
 
 
-def test_colour_mask_gives_no_water_pct(tmp_path):
+def test_color_mask_gives_no_water_pct(tmp_path):
     d = tmp_path / "20261015-100000"
     d.mkdir()
     Image.fromarray(np.zeros((8, 8, 3), np.uint8), mode="RGB").save(str(d / fb.MASK_NAMES[0]))
@@ -102,20 +102,20 @@ def test_lora_and_ip_see_the_same_previous_value_and_streak(tmp_path):
     assert _fields(d2, s, **on)["camera_flood_growing"] == 1
 
 
-def _frame(capture_dir, grey):
-    Image.fromarray(np.full((16, 16, 3), grey, np.uint8), mode="RGB").save(
+def _frame(capture_dir, gray):
+    Image.fromarray(np.full((16, 16, 3), gray, np.uint8), mode="RGB").save(
         str(capture_dir + "/20261015-NIR-OFF.jpg"))
 
 
-@pytest.mark.parametrize("grey", [5, 250])
-def test_dark_or_blown_out_frames_raise_no_flags_and_leave_no_trace(tmp_path, grey):
+@pytest.mark.parametrize("gray", [5, 250])
+def test_dark_or_blown_out_frames_raise_no_flags_and_leave_no_trace(tmp_path, gray):
     s = tmp_path / "s.json"
     on = dict(camera_flood_detection_enabled=True, flood_baseline_water_pct=0)
     good = _capture(tmp_path, "20261015-100000", 0.10)
     _frame(good, 128)
     _fields(good, s, **on)
     bad = _capture(tmp_path, "20261015-110000", 0.90)
-    _frame(bad, grey)
+    _frame(bad, gray)
     assert _fields(bad, s, **on) == {"camera_water_pct": 90}      # reported, no flags
     state = json.loads(s.read_text())
     assert state["capture"] == "20261015-100000" and state["water_pct"] == 10

@@ -65,7 +65,7 @@ if environ.get("BUTTON_HOLD_SEQUENTIAL_FLIR", "").strip().lower() in ("1", "true
 STARTUP_DELAY_SEC = 0.0
 
 # Seconds to sleep between Button() construction and when_released assignment so
-# gpiozero's pin-factory polling stabilises before the handler is registered.
+# gpiozero's pin-factory polling stabilizes before the handler is registered.
 # Distinct from STARTUP_DELAY_SEC (camera/subsystem readiness); both sleeps apply.
 BUTTON_SETTLE_SEC = 0.5
 

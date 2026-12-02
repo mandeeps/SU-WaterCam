@@ -55,7 +55,7 @@ PHOTO_W, PHOTO_H = 2592, 1944
 #: The IR-cut filter's control pin (low: filter in) and its settle time, as in tt_take_photos.py
 NIR_FILTER_GPIO = 21
 NIR_FILTER_SETTLE_S = 0.5
-#: Variance of the Laplacian of the grey photo at a quarter size: under this the
+#: Variance of the Laplacian of the gray photo at a quarter size: under this the
 #: photo is probably out of focus or fogged. Measured on 006's reference photo:
 #: about 4000 sharp, 190 with a 4 px blur, 45 through a fogged window, 19 badly
 #: out of focus. It only warns: a very dim scene can score low too.
@@ -457,7 +457,7 @@ def bearing_deg(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
 
 
 def sharpness(path: str) -> Optional[float]:
-    """Variance of the Laplacian of the photo, grey at a quarter size."""
+    """Variance of the Laplacian of the photo, gray at a quarter size."""
     try:
         import numpy as np
         from PIL import Image
@@ -753,7 +753,7 @@ def step_mount(ctx: Context) -> StepResult:
     ui.say("  to monitor. Don't seal the case yet.")
     ui.pause("  Press Enter when it is fixed in place.")
     site: Dict[str, Any] = {}
-    site["mount_height_m"] = ui.number("  Mount height above the water or ground, in metres:", 0.1, 50)
+    site["mount_height_m"] = ui.number("  Mount height above the water or ground, in meters:", 0.1, 50)
     site["compass_heading_deg"] = ui.number("  Phone compass heading the camera faces, in degrees:", 0, 360,
                                             allow_blank=True)
     site["pole"] = ui.ask("  What is it mounted on (wood post, metal pole, wall...)?")
@@ -978,7 +978,7 @@ def step_heading(ctx: Context) -> StepResult:
     if site.get("camera_lat") is None:
         return StepResult("skip", "No RTK camera position: the mount heading isn't calibrated, so the pose "
                                   "stays provisional until a visit with RTK.", {"pose": "provisional"})
-    ui.say("  Pick a surveyed point near the centre of the camera's view.")
+    ui.say("  Pick a surveyed point near the center of the camera's view.")
     lat = ui.number("  Its latitude (Enter to skip this step):", -90, 90, allow_blank=True)
     if lat is None:
         return StepResult("skip", "Skipped: the pose stays provisional.", {"pose": "provisional"})

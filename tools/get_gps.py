@@ -27,7 +27,7 @@ _MOVED_DEG = 1e-4               # about 10 m: rewrite the cache when the fix mov
 _REFRESH_S = 3600               # or when the cached fix is this old
 
 # What the last get_location_with_retry() returned: 'live', 'cached' or 'none',
-# the fix's age in seconds (0 when live) and its horizontal error in metres
+# the fix's age in seconds (0 when live) and its horizontal error in meters
 # when gpsd reports one. The IP uplink sends the age (field code 04 02).
 last_fix = {"source": "none", "age_s": None, "error_m": None}
 _cached_note_shown = False   # "using the last fix" printed once per process
@@ -258,7 +258,7 @@ def get_location_with_retry(max_retries: int = 3, delay: float = 1.0,
 
 
 def _horizontal_error_m(packet) -> Optional[float]:
-    """gpsd's estimated horizontal error (95%), in metres, if it gives one."""
+    """gpsd's estimated horizontal error (95%), in meters, if it gives one."""
     try:
         err = packet.error or {}
         xs = [float(err[k]) for k in ("x", "y") if err.get(k) not in (None, "", 0)]

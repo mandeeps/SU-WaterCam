@@ -149,7 +149,7 @@ class LoRaRuntimeManager:
             self.lora_handler.set_runtime_callback(sync_lora_command)
             self.lora_handler.start_listening()
             self.listening = True
-            print("LoRa runtime integration initialised (daemon-owned handler)")
+            print("LoRa runtime integration initialized (daemon-owned handler)")
         except Exception as e:
             print(f"LoRa unavailable: {e}")
             self.listening = False
@@ -168,7 +168,7 @@ class LoRaRuntimeManager:
             self.lora_handler = get_lora_handler()
             if self.lora_handler is None:
                 return
-            print("LoRa runtime integration initialised (client mode)")
+            print("LoRa runtime integration initialized (client mode)")
         except Exception as e:
             print(f"LoRa unavailable: {e}")
             self.lora_handler = None

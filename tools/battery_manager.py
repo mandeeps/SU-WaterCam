@@ -194,7 +194,7 @@ def _read_ads1115_dplus() -> Optional[float]:
     """Read D+ voltage (V) from ADS1115 AIN0 at ±2.048V gain.
 
     Caches the AnalogIn instance at module scope after the first successful
-    initialisation. Resets the cache on any hardware error so the next call
+    initialization. Resets the cache on any hardware error so the next call
     retries. Returns None if the ADS1115 is not detected.
     """
     global _ads1115_chan
@@ -228,7 +228,7 @@ def _read_ina260() -> Optional[tuple[float, float, float]]:
     """Read voltage (V), current (mA), power (mW) from INA260 over I2C.
 
     Caches the INA260 instance at module scope after the first successful
-    initialisation. Resets the cache on any hardware error so the next call
+    initialization. Resets the cache on any hardware error so the next call
     retries. Returns None if the INA260 is not detected.
     """
     global _ina260

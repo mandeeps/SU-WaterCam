@@ -1091,7 +1091,7 @@ def apply_downlink_command(
     cmd: Dict[str, Any],
     set_param_fn: Callable[[str, Any], None] | None = None,
 ) -> Dict[str, Any]:
-    """Decode a downlink command dict and apply each recognised parameter change.
+    """Decode a downlink command dict and apply each recognized parameter change.
 
     This is the standalone-tools counterpart to the TickTalkPython
     ``ip_downlink_poll_and_apply`` action in ``ticktalk_main.py``.  It contains
@@ -1307,7 +1307,7 @@ def apply_downlink_command(
             _end_emergency_backstop()
 
         else:
-            logger.warning("apply_downlink_command: unrecognised code '%s' — ignoring", code)
+            logger.warning("apply_downlink_command: unrecognized code '%s' — ignoring", code)
             skipped.append(code)
 
     return {

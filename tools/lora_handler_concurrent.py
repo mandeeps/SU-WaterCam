@@ -255,7 +255,7 @@ def _schedule_field(d):
 
 
 def _stage_field(d):
-    # centimetres, a u16: clamped rather than skipped
+    # centimeters, a u16: clamped rather than skipped
     return bytes([0x09, 0x29]) + struct.pack(">H", max(0, min(65535, int(_f32_val(d['stage_threshold'])))))
 
 
@@ -1374,7 +1374,7 @@ class LoRaHandler:
                 self._apply_server_frame(frame)
                 return
 
-            print(f"ℹ️ Unrecognised downlink ignored: '{payload}'")
+            print(f"ℹ️ Unrecognized downlink ignored: '{payload}'")
 
         except Exception as e:
             print(f"Error decoding payload '{payload}': {e}")

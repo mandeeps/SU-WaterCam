@@ -6,7 +6,7 @@
 **Reference:** https://blog.voltaicsystems.com/reading-charge-level-of-voltaic-usb-battery-packs/
 
 > **Update 2026-10-17 (new-design packs):** every current unit uses the
-> new-design Voltaic V75 (aluminium case). On it the charge signal is on the
+> new-design Voltaic V75 (aluminum case). On it the charge signal is on the
 > **SBU pins (A8/B8)** of the USB-C PD port, not on D+, which now carries Power
 > Delivery. The D+ figures below are for old-design packs only, and units take
 > power from the USB-A ports (Always On), not through a USB-C cable. The current

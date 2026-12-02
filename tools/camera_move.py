@@ -25,7 +25,7 @@ squares). On 006's 18 daily photos this was within 0.03 deg of an offline fit
 with five times the features, and took 1.0 s on a Pi 4 (1.4 s on one core).
 
 When. The first capture of the day from CHECK_FROM_HOUR (local time) whose photo is
-lit (mean grey >= LIT_MIN_MEAN), at most TRIES_PER_DAY tries a day; a capture
+lit (mean gray >= LIT_MIN_MEAN), at most TRIES_PER_DAY tries a day; a capture
 that isn't checked sends nothing.
 
 Sent to the server as field code 01 12, 4 bytes: rotation since the reference
@@ -63,7 +63,7 @@ CALIBRATION_PATH = os.path.join(_REPO, "config", "camera_calibration.json")
 
 CHECK_FROM_HOUR = 11          # local time; midday light, the hours the benchmark used
 TRIES_PER_DAY = 3
-LIT_MIN_MEAN = 60.0           # mean grey (of 255) of the photo at 1/8 size (brightness())
+LIT_MIN_MEAN = 60.0           # mean gray (of 255) of the photo at 1/8 size (brightness())
 SCALE = 0.25                  # of the full photo
 N_FEATURES = 4000
 RATIO = 0.8                   # Lowe's ratio test
@@ -97,27 +97,27 @@ def _intrinsics(w: int, h: int, path: str = CALIBRATION_PATH) -> Tuple[np.ndarra
 
 
 def photo_of(dirname: str) -> Optional[str]:
-    """The capture's NIR-OFF photo (the filter in: an ordinary colour photo)."""
+    """The capture's NIR-OFF photo (the filter in: an ordinary color photo)."""
     found = sorted(glob.glob(os.path.join(dirname, "*-NIR-OFF.jpg")))
     return found[0] if found else None
 
 
 def brightness(photo: str) -> Optional[float]:
-    """Mean grey of the photo decoded at 1/8 size, for the lit test; None if unreadable.
+    """Mean gray of the photo decoded at 1/8 size, for the lit test; None if unreadable.
 
     About 0.03 s on a Pi 4 against about 0.4 s for features(). On 011's photos it was
-    within 1 grey level of the mean of the undistorted, reduced photo.
+    within 1 gray level of the mean of the undistorted, reduced photo.
     """
     import cv2
-    grey = cv2.imread(photo, cv2.IMREAD_REDUCED_GRAYSCALE_8)
-    return None if grey is None else float(grey.mean())
+    gray = cv2.imread(photo, cv2.IMREAD_REDUCED_GRAYSCALE_8)
+    return None if gray is None else float(gray.mean())
 
 
 def features(photo: str, calibration: str = CALIBRATION_PATH) -> Optional[Dict[str, np.ndarray]]:
     """SIFT features of the undistorted, reduced photo, or None when it can't be read.
 
     The JPEG is decoded at half size (cheap) and reduced to SCALE after undistorting.
-    "mean" is the reduced photo's mean grey (kept in the saved features; the lit test uses brightness()).
+    "mean" is the reduced photo's mean gray (kept in the saved features; the lit test uses brightness()).
     """
     import cv2
     im = cv2.imread(photo, cv2.IMREAD_REDUCED_COLOR_2)
@@ -128,10 +128,10 @@ def features(photo: str, calibration: str = CALIBRATION_PATH) -> Optional[Dict[s
     Kn, _ = cv2.getOptimalNewCameraMatrix(K, D, (w, h), alpha=0)
     und = cv2.undistort(im, K, D, None, Kn)
     s = SCALE / 0.5
-    grey = cv2.cvtColor(cv2.resize(und, None, fx=s, fy=s, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
-    mean = float(grey.mean())
-    grey = cv2.createCLAHE(2.0, (8, 8)).apply(grey)
-    kps, desc = cv2.SIFT_create(nfeatures=N_FEATURES, contrastThreshold=0.01).detectAndCompute(grey, None)
+    gray = cv2.cvtColor(cv2.resize(und, None, fx=s, fy=s, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+    mean = float(gray.mean())
+    gray = cv2.createCLAHE(2.0, (8, 8)).apply(gray)
+    kps, desc = cv2.SIFT_create(nfeatures=N_FEATURES, contrastThreshold=0.01).detectAndCompute(gray, None)
     Ks = Kn.copy()
     Ks[:2] *= s
     pts = np.float32([k.pt for k in kps]).reshape(-1, 2)

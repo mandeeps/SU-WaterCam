@@ -25,8 +25,8 @@ MASK_MODES = ('L', '1')
 def mask_format_error(img: Image.Image):
     """Why img is not a binary water mask (a string), or None if it is one.
 
-    Refuses colour images (the older RGB/RGBA colour masks, whose water is not
-    the bright class) and greyscale images with many values between 0 and 255
+    Refuses color images (the older RGB/RGBA color masks, whose water is not
+    the bright class) and grayscale images with many values between 0 and 255
     (a photo, or class indices 0/1 that the threshold would read as dry)."""
     if img.mode not in MASK_MODES:
         return f"mask must be single-channel 0/255 (mode L), got mode {img.mode}"
@@ -78,7 +78,7 @@ FULL_RES_BROTLI_QUALITY = 9
 
 def rle(arr):
     """(value, count) byte pairs, count 1-255, row-major (method 1, before Brotli).
-    Vectorised: the per-pixel loop took seconds on a full-resolution mask."""
+    Vectorized: the per-pixel loop took seconds on a full-resolution mask."""
     flat = np.asarray(arr, np.uint8).ravel()
     starts = np.concatenate(([0], np.flatnonzero(flat[1:] != flat[:-1]) + 1))
     lengths = np.diff(np.append(starts, flat.size))

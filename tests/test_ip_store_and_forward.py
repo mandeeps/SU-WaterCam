@@ -170,7 +170,7 @@ class TestDrainAgeEviction:
 
 # ── drain: ordering and stop-on-failure ───────────────────────────────────────
 
-class TestDrainBehaviour:
+class TestDrainBehavior:
     def _write_entry(self, queue_dir, ts, age_days=0):
         os.makedirs(queue_dir, exist_ok=True)
         enqueued_at = time.time() - age_days * 86400

@@ -16,7 +16,7 @@ Why per node
 The intrinsics that transfer between units of the same part are the radial
 terms. The principal point does not: it encodes how that particular module's
 sensor and lens are seated. On the calibration currently shipped, cx and cy sit
-24.7 and 39.1 px off centre, and another unit's offset will differ. Borrowing a
+24.7 and 39.1 px off center, and another unit's offset will differ. Borrowing a
 sibling's calibration is better than none, but it imports that unit's seating
 error into this node's georeferencing.
 
@@ -121,7 +121,7 @@ def guided_capture(out_dir: Path, target: int, board: tuple[int, int],
                    width: int, height: int) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     kept: list[Path] = []
-    centres: list[np.ndarray] = []
+    centers: list[np.ndarray] = []
     print(f"\nCapturing up to {target} usable shots into {out_dir}.")
     print("Move the board between every shot: tilt it, change distance, work the corners.")
     print("Enter to capture, 's' to stop early, 'q' to abort.\n")
@@ -143,15 +143,15 @@ def guided_capture(out_dir: Path, target: int, board: tuple[int, int],
             p.unlink(missing_ok=True)
             continue
         kept.append(p)
-        centres.append(corners)
+        centers.append(corners)
         span = (corners.max(0) - corners.min(0)) / np.array([width, height])
         print(f"    kept ({span[0]*100:.0f}% x {span[1]*100:.0f}% of frame)")
         if len(kept) % 5 == 0:
-            rep, _ = coverage_report(centres, width, height)
+            rep, _ = coverage_report(centers, width, height)
             print(rep)
 
-    if centres:
-        rep, ok = coverage_report(centres, width, height)
+    if centers:
+        rep, ok = coverage_report(centers, width, height)
         print("\n" + rep)
         if not ok:
             print("    WARNING: the board stayed in part of the frame. Distortion is estimated")
@@ -222,7 +222,7 @@ def main() -> int:
     print(f"\n  RMS reprojection error : {intr.rms:.4f} px")
     print(f"  image size             : {w} x {h}")
     print(f"  focal                  : fx {K[0,0]:.1f}  fy {K[1,1]:.1f}")
-    print(f"  principal point        : cx {K[0,2]:.1f} ({K[0,2]-w/2:+.1f} from centre), "
+    print(f"  principal point        : cx {K[0,2]:.1f} ({K[0,2]-w/2:+.1f} from center), "
           f"cy {K[1,2]:.1f} ({K[1,2]-h/2:+.1f})")
 
     if intr.rms > a.max_rms:

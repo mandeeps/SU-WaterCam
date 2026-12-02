@@ -49,7 +49,7 @@ CONFIRM_GAP_S = 30      # ... at least this far apart, so a glitch lasting secon
 
 
 def distance_m(lat1, lon1, lat2, lon2) -> float:
-    """Great-circle distance in metres."""
+    """Great-circle distance in meters."""
     r = 6_371_000.0
     p1, p2 = math.radians(lat1), math.radians(lat2)
     dp, dl = p2 - p1, math.radians(lon2 - lon1)

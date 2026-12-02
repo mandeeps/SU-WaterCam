@@ -1,6 +1,6 @@
 #!/bin/bash
 # Load the node in phases while sampling the WittyPi and the Pi's throttle flags,
-# then summarise with tools/power_test_report.py.
+# then summarize with tools/power_test_report.py.
 #
 #   idle    10 s with nothing extra running
 #   infer   5 segmentations through the SegFormer daemon (skipped if it isn't running)

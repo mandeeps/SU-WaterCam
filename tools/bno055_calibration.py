@@ -169,7 +169,7 @@ class BNO055:
 
         # Enter full 9-DOF fusion mode
         self._set_mode(MODE_NDOF)
-        print("[BNO055] Initialised in NDOF mode")
+        print("[BNO055] Initialized in NDOF mode")
 
     # ── Calibration status ────────────────────────────────────────────────────
 
@@ -334,7 +334,7 @@ def merge_offsets(primary: bytes, secondary: Optional[bytes], from_primary: set,
 
 def calibrated_parts(data: dict) -> set:
     """Parts a saved file holds real offsets for. Files written before
-    "components" existed count as fully calibrated (unchanged behaviour)."""
+    "components" existed count as fully calibrated (unchanged behavior)."""
     comps = data.get("components")
     if not isinstance(comps, dict):
         return set(STAGES)
@@ -927,7 +927,7 @@ Calibration workflow (see docs/IMU_CALIBRATION.md for full procedure):
           f"declination={declination:+.1f}°  correction={correction:+.1f}°")
     print(f"[BNO055] calib_file={calib_file}  log_file={log_file}")
 
-    # ── Initialise sensor with per-unit mount offset ──────────────────────────
+    # ── Initialize sensor with per-unit mount offset ──────────────────────────
     imu = BNO055(mount_heading_offset_deg=mount_offset)
 
     if args.mode == "calibrate":

@@ -1,6 +1,6 @@
 #!/home/pi/SU-WaterCam/venv/bin/python
 """
-Summarise a power CSV from tools/power_load_test.sh or tools/powerlog.py.
+Summarize a power CSV from tools/power_load_test.sh or tools/powerlog.py.
 
 For each phase (or the whole file, for a powerlog CSV) it prints current,
 the lowest WittyPi input and output voltage, the median CPU clock, and how
@@ -71,7 +71,7 @@ def _mhz(row: dict) -> Optional[float]:
     return None
 
 
-def summarise(rows: List[dict]) -> Dict[str, dict]:
+def summarize(rows: List[dict]) -> Dict[str, dict]:
     groups: "OrderedDict[str, List[dict]]" = OrderedDict()
     for r in rows:
         groups.setdefault(r.get("phase") or "all", []).append(r)
@@ -94,7 +94,7 @@ def summarise(rows: List[dict]) -> Dict[str, dict]:
 def report(rows: List[dict]) -> str:
     lines = [f"{'phase':8} {'n':>4} {'I med':>6} {'I max':>6} {'Vin min':>8} {'Vout min':>9} "
              f"{'MHz med':>8} {'UV now':>8}"]
-    for phase, s in summarise(rows).items():
+    for phase, s in summarize(rows).items():
         mhz = f"{s['mhz_med']:.0f}" if s["mhz_med"] is not None else "-"
         lines.append(f"{phase:8} {s['n']:>4} {s['i_med']:>6.2f} {s['i_max']:>6.2f} "
                      f"{s['vin_min']:>8.2f} {s['vout_min']:>9.2f} {mhz:>8} "
@@ -115,7 +115,7 @@ def report(rows: List[dict]) -> str:
 
 
 def main(argv=None) -> int:
-    p = argparse.ArgumentParser(description="Summarise a power CSV.")
+    p = argparse.ArgumentParser(description="Summarize a power CSV.")
     p.add_argument("csv", help="CSV from power_load_test.sh or powerlog.py")
     args = p.parse_args(argv)
     rows = read_rows(args.csv)

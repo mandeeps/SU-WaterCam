@@ -380,7 +380,7 @@ def send_status(state, handler=None):
 # --- session control ------------------------------------------------------------------------
 
 class _Lock:
-    """Serialise start/stop/tick across lora_daemon, the timer and the CLI."""
+    """Serialize start/stop/tick across lora_daemon, the timer and the CLI."""
 
     def __init__(self, blocking=True):
         self.blocking = blocking

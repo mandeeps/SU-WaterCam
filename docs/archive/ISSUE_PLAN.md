@@ -2,7 +2,7 @@
 
 # Issue Implementation Plan
 
-Detailed implementation plan for all open GitHub issues, organised by tier.
+Detailed implementation plan for all open GitHub issues, organized by tier.
 
 ---
 
@@ -54,7 +54,7 @@ Issues #42, #39, #37 — see branch list above.
 
 **File:** `tt_take_photos.py` lines 153–176
 
-**Problem:** `take_two_photos()` reads `sq_state["picam"]` and initialises `Picamera2()` without a lock. Two concurrent calls can both observe `picam is None` and double-initialise.
+**Problem:** `take_two_photos()` reads `sq_state["picam"]` and initializes `Picamera2()` without a lock. Two concurrent calls can both observe `picam is None` and double-initialize.
 
 **Fix:**
 1. Add `import threading` near top of file.
@@ -79,7 +79,7 @@ picam2 = sq_state["picam"]
 
 **File:** `tools/bno055_imu.py` lines 31–40 (in `_get_sensor()`) and lines 78–86 (in `get_orientation()`)
 
-**Problem:** Both warmup loops exit silently after 20 iterations (~2 s) with no log message if fusion never initialised.
+**Problem:** Both warmup loops exit silently after 20 iterations (~2 s) with no log message if fusion never initialized.
 
 **Fix:**
 1. Add `import logging` and `logger = logging.getLogger(__name__)` at module top.
@@ -89,7 +89,7 @@ picam2 = sq_state["picam"]
 # in _get_sensor() after the warm-up for loop:
 e = getattr(_sensor, 'euler', None)
 if not (isinstance(e, tuple) and any(v not in (None, 0.0) for v in e)):
-    logger.warning("BNO055 warmup timed out — fusion not yet initialised")
+    logger.warning("BNO055 warmup timed out — fusion not yet initialized")
 
 # in get_orientation() after the retry for loop:
 if not (isinstance(e, tuple) and any(v not in (None, 0.0) for v in e)):
@@ -255,7 +255,7 @@ Also add `--calibration-file` CLI argument to allow specifying a non-default cal
 **Fix:**
 1. Remove the first `process_lora_payload` definition entirely.
 2. Remove `print(f"DEBUG: ...")` lines from `process_lora_payload` and `_apply_command_tlv`.
-3. Replace emoji `print()` calls in `_init_lora_handler` with a single `print("LoRa runtime integration initialised")` on success and `print("LoRa unavailable: ...")` on failure.
+3. Replace emoji `print()` calls in `_init_lora_handler` with a single `print("LoRa runtime integration initialized")` on success and `print("LoRa unavailable: ...")` on failure.
 4. In the import fallback block, remove the verbose directory listing prints; keep only the `raise` on final failure.
 
 **Branch:** `fix/issue-19-lora-dispatch`

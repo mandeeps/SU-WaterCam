@@ -16,7 +16,7 @@ from a stale system clock until the WittyPi daemon sets it, so use the
 rtc_time column for timing.
 
 Run by config/powerlog.service. Standard library only, so it runs under the
-system python3. Summarise a log with tools/power_test_report.py.
+system python3. Summarize a log with tools/power_test_report.py.
 """
 
 import argparse

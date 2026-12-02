@@ -44,7 +44,7 @@ def test_fit_needs_current_to_vary():
 
 
 def test_load_test_summary_per_phase(tmp_path):
-    s = ptr.summarise(ptr.read_rows(_csv(tmp_path, LOAD_TEST)))
+    s = ptr.summarize(ptr.read_rows(_csv(tmp_path, LOAD_TEST)))
     assert list(s) == ["idle", "stress"]
     assert s["stress"]["uv"] == 1                  # only 0x50005 has the 'now' bit
     assert s["stress"]["vout_min"] == pytest.approx(4.60)
@@ -54,7 +54,7 @@ def test_load_test_summary_per_phase(tmp_path):
 def test_powerlog_skips_markers_and_blank_readings(tmp_path):
     rows = ptr.read_rows(_csv(tmp_path, POWERLOG))
     assert len(rows) == 2
-    s = ptr.summarise(rows)
+    s = ptr.summarize(rows)
     assert list(s) == ["all"] and s["all"]["uv"] == 1
     assert s["all"]["mhz_med"] == pytest.approx(1300)   # arm_mhz column
 

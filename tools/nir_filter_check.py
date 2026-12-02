@@ -16,7 +16,7 @@ The comparison runs on small copies of the two frames (JPEG draft decoding, abou
   frames are black whatever the filter does, so no verdict;
 - the frames' mean red, green and blue are then compared: the largest of the
   three differences against SAME_MAX_DIFF. The filter changes the whole frame's
-  brightness and colour, while things that move between the two frames (water,
+  brightness and color, while things that move between the two frames (water,
   leaves) only move pixels about and leave the means alone, so a per-pixel
   difference would not do. On 006's captures working pairs differed by 13-145
   (April-June 2026); its stuck filter gave 0.1-1.2, a few up to 10 when the light

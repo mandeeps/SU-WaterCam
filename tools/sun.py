@@ -8,7 +8,7 @@ import math
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional, Tuple
 
-#: Sun's centre 0.833 deg below the horizon: refraction and the sun's radius
+#: Sun's center 0.833 deg below the horizon: refraction and the sun's radius
 ZENITH_DEG = 90.833
 
 

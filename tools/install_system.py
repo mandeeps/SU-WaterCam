@@ -416,7 +416,7 @@ class Installer:
                     raise RuntimeError("tools/wittypi_patch.py --apply failed")
             self.add("patch", wp.DEFAULT_PATH, "apply the RTC double-set patch (tools/wittypi_patch.py)", run=apply)
         else:
-            self.add("warn", wp.DEFAULT_PATH, f"unrecognised daemon script ({st}); patch not applied")
+            self.add("warn", wp.DEFAULT_PATH, f"unrecognized daemon script ({st}); patch not applied")
 
     def max_awake_would_power_off(self) -> bool:
         """True if enabling max-awake.timer now could power off a bench unit held up by hand."""

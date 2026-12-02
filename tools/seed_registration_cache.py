@@ -20,10 +20,10 @@ Why the medoid rather than a component-wise median
 --------------------------------------------------
 SimpleITK returns a `CompositeTransform`, and a composite's `GetParameters()`
 exposes only its active component, so a parameter-wise median cannot be
-serialised back into an equivalent transform. Instead this compares transforms
+serialized back into an equivalent transform. Instead this compares transforms
 by what they *do* — where they send a grid of image points — and keeps the
 actual solve that sits closest to all the others. That is the medoid, the
-multivariate analogue of a median, and it is a real transform that round-trips.
+multivariate analog of a median, and it is a real transform that round-trips.
 
 Usage
 -----

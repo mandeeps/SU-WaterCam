@@ -27,7 +27,7 @@ def test_tailscale_and_replies_get_in():
                  "ct state established,related accept", "udp dport 41641 accept",
                  "udp sport 67 udp dport 68 accept"):
         assert rule in rules, rule
-    # IPv6 keeps its address: router adverts and neighbour discovery
+    # IPv6 keeps its address: router adverts and neighbor discovery
     assert any("nd-router-advert" in r and "nd-neighbor-solicit" in r for r in rules)
 
 

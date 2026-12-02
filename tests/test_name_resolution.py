@@ -85,7 +85,7 @@ def _lora_runtime_patches(mgr=None, get_param_return=False):
 
 class TestCallShutdown:
     """call_shutdown() imports get_runtime_manager locally; verify correct
-    behaviour and that no module-global NameError regresses."""
+    behavior and that no module-global NameError regresses."""
 
     def _run(self, mgr):
         import ticktalk_main

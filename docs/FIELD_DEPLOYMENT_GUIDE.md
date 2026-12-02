@@ -951,7 +951,7 @@ Optionally, install the power logger. It writes one line a minute to
 `~/powerlog/powerlog.csv`, synced to disk so the last reading before a
 brownout survives, with a marker line for every boot. When a unit fails in
 the field, this log shows when the power dropped and how each boot started.
-`tools/power_test_report.py ~/powerlog/powerlog.csv` summarises it.
+`tools/power_test_report.py ~/powerlog/powerlog.csv` summarizes it.
 
 ```bash
 sudo cp config/powerlog.service /etc/systemd/system/
@@ -1440,7 +1440,7 @@ frame from this camera, so take it exactly as below.
    ```
 
 2. Take a full-resolution frame, the size the capture workflow uses, with the
-   IR-cut filter in (GPIO 21 low) so it is a normal colour photo. Left alone the
+   IR-cut filter in (GPIO 21 low) so it is a normal color photo. Left alone the
    pin is pulled high and the filter is out, which tints the photo with
    near-infrared. `tools/field_setup.py` does all of this for you.
 

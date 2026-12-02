@@ -35,7 +35,7 @@ def scene():
 def _view(scene, rx=0.0, ry=0.0, rz=0.0, brightness=1.0):
     """The scene as seen by the camera turned by (rx, ry, rz) degrees."""
     R = cv2.Rodrigues(np.radians([rx, ry, rz]))[0]
-    Ks = K.copy(); Ks[0, 2] += 200; Ks[1, 2] += 200     # the scene's centre
+    Ks = K.copy(); Ks[0, 2] += 200; Ks[1, 2] += 200     # the scene's center
     Hm = K @ R @ np.linalg.inv(Ks)
     out = cv2.warpPerspective(scene, Hm, (W, H))
     return np.clip(out.astype(np.float32) * brightness, 0, 255).astype(np.uint8)

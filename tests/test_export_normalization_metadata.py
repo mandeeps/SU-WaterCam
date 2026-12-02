@@ -1,4 +1,4 @@
-"""--normalization must stamp everything normalization_spec() needs to honour it.
+"""--normalization must stamp everything normalization_spec() needs to honor it.
 
 A graph that declares external:meanstd without norm_mean/norm_std is unusable
 by normalization_spec(), which then serves it min-max: a wrong mask, not an
