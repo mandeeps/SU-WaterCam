@@ -187,17 +187,24 @@ def check_system_files(ctx: Context) -> List[Check]:
         inst.plan()
     except Exception as e:  # noqa: BLE001
         return [Check("system files", "warn", f"could not compare: {e}", "run with sudo")]
-    pending = [a.target for a in inst.actions if a.pending]
-    unreadable = [a.target for a in inst.actions if "unreadable" in a.detail]
+    unreadable = [a.target for a in inst.actions if a.pending and "unreadable" in a.detail]
+    pending = [a.target for a in inst.actions if a.pending and a.target not in unreadable]
     warns = [Check("system files: " + os.path.basename(a.target.rstrip("/")) if "/" in a.target else
                    "system files: " + a.target, "warn", a.detail, "see tools/install_system.py")
              for a in inst.actions if a.kind == "warn"]
-    if not pending:
-        return [Check("system files", "pass", "all match the release")] + warns
-    status = "warn" if unreadable and len(unreadable) == len(pending) else "fail"
-    return [Check("system files", status, f"{len(pending)} differ: " + ", ".join(os.path.basename(p) for p in pending[:6])
-                  + (" ..." if len(pending) > 6 else ""),
-                  "tools/install_system.py (dry run), then sudo tools/install_system.py --apply")] + warns
+    out = []
+    if pending:
+        out.append(Check("system files", "fail", f"{len(pending)} differ: " + ", ".join(os.path.basename(p) for p in pending[:6])
+                         + (" ..." if len(pending) > 6 else ""),
+                         "tools/install_system.py (dry run), then sudo tools/install_system.py --apply"))
+    if unreadable:
+        out.append(Check("system files (not read)", "warn",
+                         f"could not check {len(unreadable)} (no permission to read): "
+                         + ", ".join(os.path.basename(p.rstrip("/")) for p in unreadable[:6]),
+                         "run with sudo to compare them"))
+    if not out:
+        out.append(Check("system files", "pass", "all match the release"))
+    return out + warns
 
 
 def check_services(ctx: Context) -> List[Check]:
