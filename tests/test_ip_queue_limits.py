@@ -163,3 +163,18 @@ def test_removing_a_queue_entry_removes_its_bak(tmp_path):
     tx.max_queue_depth = 1
     tx._trim_to_depth(room_for_new=False)
     assert len(tx._queued_files()) == 1 and _baks(tx) == []
+
+
+def test_an_old_orphaned_bak_is_cleaned_up_and_a_live_one_kept(tmp_path):
+    # .bak files left by releases before #355: removed once old, kept while the entry exists
+    tx = _tx(tmp_path)
+    _entry_with_bak(tx)
+    orphan = os.path.join(tx._queue_dir, "0000000001-gone.json.bak")
+    with open(orphan, "w") as fh:
+        fh.write("{}")
+    past = time.time() - tip.ORPHAN_TMP_AGE_S - 10
+    os.utime(orphan, (past, past))
+    live_baks = _baks(tx)
+    entries = tx._queued_files()
+    assert not os.path.exists(orphan)
+    assert entries and all(os.path.exists(os.path.join(tx._queue_dir, b)) for b in live_baks if b != os.path.basename(orphan))

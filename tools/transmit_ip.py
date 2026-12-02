@@ -588,14 +588,23 @@ class IPTransmitter:
         os.unlink(path)
 
     def _queued_files(self) -> List[str]:
-        """The queue's entries, oldest first; orphaned .tmp files are cleaned up on the way."""
+        """The queue's entries, oldest first; orphaned .tmp files, and .bak files whose
+        entry is gone (left by releases before #355), are cleaned up on the way."""
         try:
             names = os.listdir(self._queue_dir)
         except FileNotFoundError:
             return []
         now = time.time()
+        present = set(names)
         for f in names:
-            if f.endswith(".tmp") or ".tmp." in f:
+            if f.endswith(".bak") and f[:-len(".bak")] not in present:
+                path = os.path.join(self._queue_dir, f)
+                try:
+                    if now - os.path.getmtime(path) > ORPHAN_TMP_AGE_S:
+                        os.unlink(path)
+                except OSError:
+                    pass
+            elif f.endswith(".tmp") or ".tmp." in f:
                 path = os.path.join(self._queue_dir, f)
                 try:
                     if now - os.path.getmtime(path) > ORPHAN_TMP_AGE_S:
