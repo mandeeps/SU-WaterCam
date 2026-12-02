@@ -1261,7 +1261,9 @@ for the site:
       With no `schedule.wpi` and no alarms, nothing wakes the unit in storage and
       nothing cuts it off during setup (the Witty Pi software arms a shutdown at
       the end of the current ON slot when it boots with a schedule). The schedule
-      comes back from the dashboard at field_setup's `finish`.
+      comes back from the dashboard at field_setup's `finish`. If none was saved there,
+      `finish` offers to restore the parked `schedule.wpi.deploy` (answers-file key: a piece of the
+      prompt, `Restore the parked schedule`), and says plainly if the unit ends with no schedule.
       Leave `recovery_boot.enabled` true in `runtime_config.json`. Field_setup's
       `start` step keeps the hold, and `finish` removes it, enables both services
       and applies the Witty Pi settings. `readiness_check.py` (bench stage) reports
@@ -1355,7 +1357,9 @@ This is needed for the georeferencing process
 - **Check the first capture's mask,** not just that it ran. The 5-band iter_100 checkpoint can give masks along
   the frame edges and scattered specks; the team chooses the model per unit (the RGB `segformer_type_pool`
   model is set with a `segformer_daemon` drop-in, as on 006), and the dashboard shows which one a unit runs
-  (`model_bands`).
+  (`model_bands`). `tools/field_setup.py` warns, in the first capture and again in finish, when the loaded
+  model is the old 5-band one (it reads the daemon's `/run/segformer/model.json`, else the `--model` of the
+  running service; a model that declares its own name is never flagged).
 - **Prove cellular with no Wi-Fi available** (step-by-step guide section I: hotspot off, and no other saved
   Wi-Fi in range), and watch the first two or three scheduled wakes on the dashboard the same day and again the
   next morning.

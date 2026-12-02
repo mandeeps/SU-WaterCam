@@ -246,6 +246,12 @@ def boot_id() -> str:
 
 # ── running things ──────────────────────────────────────────────────────────
 
+#: What a command prints when it lacks the privileges (nmcli without a polkit session,
+#: sudo without a password)
+NEEDS_PRIVILEGES = re.compile(r"insufficient privileges|not authorized|permission denied|"
+                              r"a password is required|not allowed", re.I)
+
+
 class Context:
     def __init__(self, ui: TerminalUI, session: Session, dry_run: bool = False,
                  upload: bool = True, runner: Optional[Callable] = None):
@@ -275,9 +281,12 @@ class Context:
         return self.run([VENV_PY, "-c", code], timeout=timeout)
 
     def change(self, what: str, argv: Optional[List[str]] = None, fn: Optional[Callable[[], Any]] = None,
-               before: Any = None, timeout: Optional[float] = 120, interactive: bool = False) -> bool:
+               before: Any = None, timeout: Optional[float] = 120, interactive: bool = False,
+               privilege_hint: bool = False) -> bool:
         """Make one change to the unit, recorded in the session; True if it worked.
-        In a dry run, only say what would be done."""
+        In a dry run, only say what would be done. privilege_hint: if the command
+        fails for lack of privileges, say "not done (needs privileges)" with the
+        command to run, instead of FAILED (it still counts as not done)."""
         entry = {"at": _now(), "what": what, "before": before, "dry_run": self.dry_run}
         if self.dry_run:
             self.ui.say(f"  (dry run) would {what}")
@@ -297,7 +306,12 @@ class Context:
             entry["ok"] = ok
             if detail:
                 entry["detail"] = detail
-            self.ui.say(f"  {'done' if ok else 'FAILED'}: {what}" + (f" ({detail})" if not ok and detail else ""))
+            if not ok and privilege_hint and argv is not None and NEEDS_PRIVILEGES.search(detail):
+                entry["not_done"] = "needs privileges"
+                self.ui.say(f"  not done (needs privileges): {what}")
+                self.ui.say("  To do it yourself, run: " + " ".join(shlex.quote(a) for a in argv))
+            else:
+                self.ui.say(f"  {'done' if ok else 'FAILED'}: {what}" + (f" ({detail})" if not ok and detail else ""))
         self.session.data["changes"].append(entry)
         self.session.save()
         return bool(entry["ok"]) or self.dry_run
@@ -1138,6 +1152,10 @@ def step_first_capture(ctx: Context) -> StepResult:
         ui.say("  " + line)
     if not res["ok"]:
         return StepResult("fail", "The capture cycle didn't complete: " + res["problem"], vals)
+    model_warning = old_model_warning(ctx)
+    if model_warning:
+        ui.say("  WARNING: " + model_warning)
+        vals["model_warning"] = model_warning
 
     ui.say("")
     ui.say("  The flood baseline is the normal amount of water in view; a flood is judged")
@@ -1203,6 +1221,77 @@ def check_capture(out: str) -> Dict[str, Any]:
     return res
 
 
+def schedule_file() -> str:
+    return os.path.join(WITTYPI_DIR, "schedule.wpi")
+
+
+def parked_schedule() -> str:
+    """Where a unit shipped in pre-deployment mode keeps its schedule (guide 1.14)."""
+    return os.path.join(WITTYPI_DIR, "schedule.wpi.deploy")
+
+
+def ensure_schedule(ctx: Context) -> str:
+    """Make sure the unit ends with a wake schedule; the state: "installed" (one is
+    there), "restored" (the parked schedule was put back), or "none" (it has no
+    schedule). Run after the dashboard's schedule, if any, was collected. With no
+    schedule.wpi and a parked schedule.wpi.deploy (a unit shipped in pre-deployment
+    mode), offers to restore it (#358)."""
+    ui = ctx.ui
+    from tools import witty_pi_4 as wp4
+    if os.path.exists(schedule_file()):
+        return "installed"
+    parked = parked_schedule()
+    usable = wp4._usable_schedule(parked)
+    if usable:
+        ui.say("  The unit has no wake schedule installed, but one is parked on it (set aside for")
+        ui.say("  shipping). Restoring it puts the unit on that schedule; the dashboard can change it later.")
+        if ui.yes_no("  Restore the parked schedule (schedule.wpi.deploy)?", default=True):
+            def put_back():
+                with open(parked, encoding="utf-8") as f:
+                    wp4.write_schedule_file(f.read(), schedule_file())
+            if ctx.change("restore the parked schedule (schedule.wpi.deploy as schedule.wpi)", fn=put_back):
+                return "restored"
+    elif os.path.exists(parked):
+        ui.say("  A parked schedule (schedule.wpi.deploy) is there, but it can't be used (empty or damaged).")
+    return "none"
+
+
+def segmentation_model(ctx: Context) -> Dict[str, Any]:
+    """What the segmentation daemon runs: {"name", "path", "bands", "model_name", "source"}
+    from /run/segformer/model.json (written by segformer_daemon when it loads a model),
+    else from the --model argument of the daemon's running command. {} if neither can
+    be read (the daemon is not running, say)."""
+    from tools import node_version
+    info = node_version.model_info()
+    if info:
+        return {**info, "source": "model.json"}
+    r = ctx.run(["systemctl", "show", "segformer_daemon", "-p", "ExecStart", "--value"], timeout=10)
+    m = re.search(r"--model[= ]+(\S+?)[ ;]", (r.stdout or "") + " ")
+    if m:
+        return {"path": m.group(1), "name": os.path.basename(m.group(1)), "source": "service"}
+    return {}
+
+
+def old_model_warning(ctx: Context) -> Optional[str]:
+    """A warning if the loaded model is the old 5-band iter_100 checkpoint, else None.
+
+    That checkpoint ships as segformer_5band_{int8,fp32,dyn}.onnx, declares no model
+    name or version, and reads 5 bands. Its masks run along the frame edges and in
+    specks and are not usable (docs/FIELD_DEPLOYMENT_GUIDE.md section 2.2.1). A model
+    that declares a name (model_name in its metadata, e.g. the RGB type_pool model) is
+    never flagged, whatever its file is called. Not a failure: the team picks the model
+    per unit."""
+    m = segmentation_model(ctx)
+    if not m or m.get("model_name"):
+        return None
+    name = (m.get("name") or "").lower()
+    old_file = bool(re.search(r"iter_?100|segformer_5band", name))
+    if old_file or (m.get("bands") == 5 and not m.get("model_version")):
+        return (f"The segmentation model is the old 5-band one ({m.get('name') or 'unknown file'}): its masks "
+                "are not usable. Tell the team: it needs the RGB model before this unit is left in the field.")
+    return None
+
+
 def step_finish(ctx: Context) -> StepResult:
     ui, values = ctx.ui, ctx.session.values
     ui.say("  On the dashboard, set this unit's wake schedule now (the unit's page, Wake")
@@ -1219,6 +1308,12 @@ def step_finish(ctx: Context) -> StepResult:
                                                 "ok": r.returncode == 0, "detail": got[-300:], "dry_run": False})
             ctx.session.save()
             ui.say("  Collected from the server: " + got[:300])
+    sched = ensure_schedule(ctx)
+    if sched == "none":
+        ui.say("  WARNING: this unit will have NO wake schedule: it will not wake by itself after")
+        ui.say("  it powers off. Set one on the dashboard (Wake Schedule) before you leave, or tell the team.")
+    elif sched == "restored" and not ctx.dry_run:
+        ui.say("  The unit is on its parked schedule from now on (the next shutdown arms the next wake).")
 
     ui.say("  Putting the unit back on its schedule:")
     cfg = read_config()
@@ -1262,8 +1357,11 @@ def step_finish(ctx: Context) -> StepResult:
     if setup:
         ui.say(f"  The unit should stop preferring your hotspot '{setup}' once you leave.")
         if ui.yes_no(f"  Stop it connecting to '{setup}' automatically?", default=True):
+            # sudo, like the other privileged changes here: nmcli alone needs a polkit
+            # session, which a systemd-run job has none of (#358)
             ctx.change(f"turn off autoconnect for '{setup}'",
-                       ["nmcli", "connection", "modify", setup, "connection.autoconnect", "no"], before="yes")
+                       ["sudo", "nmcli", "connection", "modify", setup, "connection.autoconnect", "no"],
+                       before="yes", privilege_hint=True)
 
     checks = {}
     for unit in ("ticktalk", "wittypi-next-wake", "wittypi-recovery.service", "max-awake.timer", "remote-debug.timer"):
@@ -1305,8 +1403,14 @@ def step_finish(ctx: Context) -> StepResult:
     if (held or problems) and not ctx.dry_run:
         return StepResult("fail", "Not ready: " + ("still held awake; " if held else "")
                                   + (f"not right: {', '.join(problems)}" if problems else ""), vals)
+    model_warning = old_model_warning(ctx)
+    if model_warning:
+        ui.say("  WARNING: " + model_warning)
+        vals["model_warning"] = model_warning
+    vals["schedule"] = sched
     finish_grace(ctx)
-    return StepResult("pass", "The unit is back on its schedule.", vals)
+    note = (" WARNING: no wake schedule." if sched == "none" else "") + (" WARNING: old 5-band model." if model_warning else "")
+    return StepResult("pass", "The unit is back on its schedule." + note, vals)
 
 
 STEPS: List[Step] = [

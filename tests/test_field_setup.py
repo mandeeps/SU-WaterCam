@@ -835,3 +835,156 @@ def test_no_grace_in_emergency_mode(env, monkeypatch):
     ctx, ui = ctx_for(["n", "n"], runner)
     fs.step_finish(ctx)
     assert not os.path.exists(max_awake.GRACE_STATE) and not runner.ran("set_shutdown_at")
+
+
+# ── finish: hotspot autoconnect needs privileges; parked schedule; old model (#358) ──
+
+WPI = "BEGIN 2026-01-01 08:00:00\nEND 2026-01-01 18:00:00\nON M30\nOFF M30\n"
+
+
+def _setup_name(ctx, name="Setup hotspot"):
+    ctx.session.values["setup_connection"] = name
+
+
+def test_finish_turns_off_hotspot_autoconnect_with_sudo(env, monkeypatch):
+    runner = _finish_env(env, monkeypatch)
+    ctx, _ = ctx_for(["n", "y"], runner)
+    _setup_name(ctx)
+    fs.step_finish(ctx)
+    assert runner.ran("sudo nmcli connection modify Setup hotspot connection.autoconnect no")
+
+
+def test_finish_reports_missing_privileges_as_not_done_with_the_command(env, monkeypatch):
+    class Denied(FakeRunner):
+        def __call__(self, argv, **kw):
+            if "nmcli" in argv:
+                self.calls.append(" ".join(argv))
+                return subprocess.CompletedProcess(argv, 4, "", "Error: Insufficient privileges.")
+            return super().__call__(argv, **kw)
+    base = _finish_env(env, monkeypatch)
+    runner = Denied(base.rules)
+    ctx, ui = ctx_for(["n", "y"], runner)
+    _setup_name(ctx, "Site hotspot")
+    fs.step_finish(ctx)
+    out = "\n".join(ui.output)
+    assert "not done (needs privileges)" in out and "FAILED: turn off autoconnect" not in out
+    assert "sudo nmcli connection modify 'Site hotspot' connection.autoconnect no" in out
+    assert [c for c in ctx.session.data["changes"] if c.get("not_done") == "needs privileges"]
+
+
+def test_other_failures_are_still_reported_as_failed(env):
+    runner = FakeRunner([("nmcli", "", 1)])
+    ctx, ui = ctx_for([], runner)
+    assert not ctx.change("do a thing", ["sudo", "nmcli", "x"], privilege_hint=True)
+    assert any("FAILED: do a thing" in line for line in ui.output)
+
+
+def test_finish_offers_to_restore_the_parked_schedule(env, monkeypatch):
+    runner = _finish_env(env, monkeypatch)
+    (env / "wittypi" / "schedule.wpi.deploy").write_text(WPI)
+    ctx, ui = ctx_for(["n", "y", "n"], runner)       # no dashboard schedule; restore; no hotspot
+    res = fs.step_finish(ctx)
+    assert (env / "wittypi" / "schedule.wpi").read_text() == WPI
+    assert (env / "wittypi" / "schedule.wpi.deploy").exists()      # the parked copy stays
+    assert res.values["schedule"] == "restored" and "NO wake schedule" not in "\n".join(ui.output)
+
+
+def test_finish_leaves_the_schedule_alone_when_one_is_installed(env, monkeypatch):
+    runner = _finish_env(env, monkeypatch)
+    (env / "wittypi" / "schedule.wpi").write_text("MINE\n")
+    (env / "wittypi" / "schedule.wpi.deploy").write_text(WPI)
+    ctx, ui = ctx_for(["n", "n"], runner)
+    res = fs.step_finish(ctx)
+    assert (env / "wittypi" / "schedule.wpi").read_text() == "MINE\n"
+    assert res.values["schedule"] == "installed" and not any("Restore the parked" in o for o in ui.output)
+
+
+def test_finish_says_clearly_when_the_unit_ends_with_no_schedule(env, monkeypatch):
+    runner = _finish_env(env, monkeypatch)
+    ctx, ui = ctx_for(["n", "n"], runner)
+    res = fs.step_finish(ctx)
+    out = "\n".join(ui.output)
+    assert res.values["schedule"] == "none" and "NO wake schedule" in out and "NO wake schedule" not in res.message
+    assert "no wake schedule" in res.message.lower()
+
+    # declining the restore ends the same way, and a damaged parked file isn't offered
+    (env / "wittypi" / "schedule.wpi.deploy").write_text(WPI)
+    ctx, ui = ctx_for(["n", "n", "n"], runner)
+    assert fs.step_finish(ctx).values["schedule"] == "none"
+    assert not (env / "wittypi" / "schedule.wpi").exists()
+    (env / "wittypi" / "schedule.wpi.deploy").write_text("")
+    ctx, ui = ctx_for(["n", "n"], runner)
+    assert fs.step_finish(ctx).values["schedule"] == "none"
+    assert any("can't be used" in o for o in ui.output)
+
+
+def test_a_dry_run_finish_restores_nothing(env, monkeypatch):
+    runner = _finish_env(env, monkeypatch)
+    (env / "wittypi" / "schedule.wpi.deploy").write_text(WPI)
+    ctx, ui = ctx_for(["n", "y", "n"], runner, dry_run=True)
+    fs.step_finish(ctx)
+    assert not (env / "wittypi" / "schedule.wpi").exists()
+    assert any("(dry run) would restore the parked schedule" in o for o in ui.output)
+
+
+def _model(monkeypatch, tmp_path, info):
+    from tools import node_version
+    path = tmp_path / "model.json"
+    if info is not None:
+        path.write_text(json.dumps(info))
+    monkeypatch.setattr(node_version, "MODEL_INFO_PATH", str(path))
+
+
+def test_old_5band_model_is_detected_from_the_daemons_record(env, monkeypatch):
+    ctx, _ = ctx_for([], FakeRunner(NODE))
+    _model(monkeypatch, env, {"name": "segformer_5band_int8.onnx", "sha256": "ab", "bands": 5})
+    assert "old 5-band" in fs.old_model_warning(ctx)
+    # a renamed file that still declares nothing and reads 5 bands
+    _model(monkeypatch, env, {"name": "model.onnx", "sha256": "ab", "bands": 5})
+    assert fs.old_model_warning(ctx)
+    # a model that declares its name, or reads RGB, is not flagged
+    _model(monkeypatch, env, {"name": "type_pool.onnx", "sha256": "ab", "bands": 3, "model_name": "type_pool"})
+    assert fs.old_model_warning(ctx) is None
+    _model(monkeypatch, env, {"name": "segformer_5band_new.onnx", "sha256": "ab", "bands": 5,
+                              "model_name": "five_band_v2", "model_version": "2"})
+    assert fs.old_model_warning(ctx) is None
+    _model(monkeypatch, env, {"name": "rgb.onnx", "sha256": "ab", "bands": 3})
+    assert fs.old_model_warning(ctx) is None
+
+
+def test_old_model_falls_back_to_the_service_command(env, monkeypatch):
+    _model(monkeypatch, env, None)                    # no model.json
+    show = "{ path=/usr/bin/python ; argv[]=/usr/bin/python segformer_daemon.py --model %s --socket /run/x ; }\n"
+    old = FakeRunner([("show segformer_daemon", show % "/home/pi/segformer_5band/segformer_5band_int8.onnx", 0)])
+    ctx, _ = ctx_for([], old)
+    assert fs.old_model_warning(ctx)
+    new = FakeRunner([("show segformer_daemon", show % "/home/pi/models/type_pool.onnx", 0)])
+    ctx, _ = ctx_for([], new)
+    assert fs.old_model_warning(ctx) is None
+    ctx, _ = ctx_for([], FakeRunner([]))              # nothing to read: no warning
+    assert fs.old_model_warning(ctx) is None
+
+
+def test_finish_and_first_capture_warn_about_the_old_model(env, monkeypatch):
+    _model(monkeypatch, env, {"name": "segformer_5band_int8.onnx", "sha256": "ab", "bands": 5})
+    runner = _finish_env(env, monkeypatch)
+    ctx, ui = ctx_for(["n", "n"], runner)
+    res = fs.step_finish(ctx)
+    assert res.status == "pass" and "old 5-band model" in res.message
+    assert any("WARNING: The segmentation model is the old 5-band" in o for o in ui.output)
+
+
+def test_first_capture_warns_about_the_old_model(env, monkeypatch):
+    _model(monkeypatch, env, {"name": "segformer_5band_int8.onnx", "sha256": "ab", "bands": 5})
+
+    def held(argv):
+        os.makedirs(argv[-1], exist_ok=True)
+        open(os.path.join(argv[-1], "result.json"), "w").write("{}")
+        return ""
+    monkeypatch.setattr(fs, "check_capture", lambda out: {"ok": True, "problem": "", "lines": []})
+    runner = FakeRunner([("held_capture.sh", held, 0), ("is-active", "active\n", 0),
+                         ("flood_baseline.py --show", "baseline 10%\n", 0)] + NODE)
+    ctx, ui = ctx_for(["y"], runner)
+    res = fs.step_first_capture(ctx)
+    assert res.status == "pass" and "old 5-band" in res.values["model_warning"]
+    assert any("WARNING: The segmentation model is the old 5-band" in o for o in ui.output)
