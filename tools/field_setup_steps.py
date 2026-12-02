@@ -248,8 +248,8 @@ def boot_id() -> str:
 
 #: What a command prints when it lacks the privileges (nmcli without a polkit session,
 #: sudo without a password)
-NEEDS_PRIVILEGES = re.compile(r"insufficient privileges|not authorized|permission denied|"
-                              r"a password is required|not allowed", re.I)
+NEEDS_PRIVILEGES = re.compile(r"insufficient privileges|not authorized|a password is required|"
+                              r"is not allowed to (?:run|execute)", re.I)
 
 
 class Context:
@@ -309,7 +309,11 @@ class Context:
             if not ok and privilege_hint and argv is not None and NEEDS_PRIVILEGES.search(detail or ""):
                 entry["not_done"] = "needs privileges"
                 self.ui.say(f"  not done (needs privileges): {what}")
-                self.ui.say("  To do it yourself, run: " + " ".join(shlex.quote(a) for a in argv))
+                plain = list(argv)
+                while plain and plain[0] in ("sudo", "-n"):
+                    plain.pop(0)                    # sudo is what just failed: give the plain command
+                self.ui.say("  To do it yourself from an SSH session on the unit, run: "
+                            + " ".join(shlex.quote(a) for a in plain) + " (or ask the team)")
             else:
                 self.ui.say(f"  {'done' if ok else 'FAILED'}: {what}" + (f" ({detail})" if not ok and detail else ""))
         self.session.data["changes"].append(entry)
@@ -1362,7 +1366,7 @@ def step_finish(ctx: Context) -> StepResult:
             # sudo, like the other privileged changes here: nmcli alone needs a polkit
             # session, which a systemd-run job has none of (#358)
             ctx.change(f"turn off autoconnect for '{setup}'",
-                       ["sudo", "nmcli", "connection", "modify", setup, "connection.autoconnect", "no"],
+                       ["sudo", "-n", "nmcli", "connection", "modify", setup, "connection.autoconnect", "no"],
                        before="yes", privilege_hint=True)
 
     checks = {}

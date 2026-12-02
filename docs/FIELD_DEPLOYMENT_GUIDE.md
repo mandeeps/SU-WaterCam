@@ -1450,7 +1450,7 @@ frame from this camera, so take it exactly as below.
    default auto exposure: on some units it washes out completely (#357).
 
    ```bash
-   venv/bin/python tools/take_reference_photo.py ~/reference.jpg
+   ~/SU-WaterCam/venv/bin/python ~/SU-WaterCam/tools/take_reference_photo.py ~/reference.jpg
    ```
 
    Keep the 4:3 shape (the helper uses the capture's 2592x1944). A smaller 4:3

@@ -851,7 +851,7 @@ def test_finish_turns_off_hotspot_autoconnect_with_sudo(env, monkeypatch):
     ctx, _ = ctx_for(["n", "y"], runner)
     _setup_name(ctx)
     fs.step_finish(ctx)
-    assert runner.ran("sudo nmcli connection modify Setup hotspot connection.autoconnect no")
+    assert runner.ran("sudo -n nmcli connection modify Setup hotspot connection.autoconnect no")
 
 
 def test_finish_reports_missing_privileges_as_not_done_with_the_command(env, monkeypatch):
@@ -868,7 +868,7 @@ def test_finish_reports_missing_privileges_as_not_done_with_the_command(env, mon
     fs.step_finish(ctx)
     out = "\n".join(ui.output)
     assert "not done (needs privileges)" in out and "FAILED: turn off autoconnect" not in out
-    assert "sudo nmcli connection modify 'Site hotspot' connection.autoconnect no" in out
+    assert "run: nmcli connection modify 'Site hotspot' connection.autoconnect no" in out
     assert [c for c in ctx.session.data["changes"] if c.get("not_done") == "needs privileges"]
 
 
