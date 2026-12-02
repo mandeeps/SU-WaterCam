@@ -334,8 +334,9 @@ position of a surveyed point near the middle of the camera's view.
 
 ### Step 10: Reference photo
 
-The unit takes one full-size photo. The dashboard draws its water maps on top of
-this photo, so it must show the view clearly.
+The unit takes one full-size photo, the same way it takes its normal photos
+(about 3 seconds for the camera to settle first). The dashboard draws its water
+maps on top of this photo, so it must show the view clearly.
 
 It warns you if the photo is nearly black (lens covered, too dark), nearly white
 (pointing at the sky or sun) or blurred (fogged window). Fix the cause, then
@@ -364,6 +365,8 @@ On the dashboard, the unit's page should now show a new reading with a water
 mask. (Refresh the page.) **Look at it before you close the case:**
 - The water area should cover the water. A mask along the edges of the picture,
   or scattered specks, means a poor water model or a bad view: call the team.
+- If the screen says **"WARNING: The segmentation model is the old 5-band one"**,
+  its water masks are not usable. Don't leave the unit: call the team.
 - Nothing close to the camera should cross the view: a branch, leaves or grass
   near the lens sway in the wind and spoil the readings. Trim it or aim the
   camera slightly away, then repeat steps 10 and 11.
@@ -376,11 +379,19 @@ mask. (Refresh the page.) **Look at it before you close the case:**
    team and ask them to do it now.
 2. Back in the program: **"Have you saved a schedule on the dashboard just
    now?"**: `y`. The unit picks up the schedule.
+   If you could not save one, answer `n`. A unit that was shipped switched off
+   for storage keeps its own schedule set aside. The program then asks
+   **"Restore the parked schedule (schedule.wpi.deploy)?"**: `y`. Tell the team
+   afterward so they can check it on the dashboard.
+   If the screen says **"WARNING: this unit will have NO wake schedule"**, the
+   unit will not wake by itself. Call the team before you leave.
 3. It then turns on **recovery boot** (the unit restarts by itself after its
    battery has run flat and recharged) and checks the **Witty Pi's settings**
    (that it switches the unit back on when power returns), correcting any that
    are wrong. You don't need to do anything; it shows `done:` for each change.
 4. **"Stop it connecting to '...' automatically?"** (your hotspot): `y`.
+   If it says `not done (needs privileges)`, it shows the command to run. Run
+   it as shown, or tell the team.
 
 Good: `[ OK ] The unit is back on its schedule.` The program then shows a
 summary of all the steps. A `[FAIL]` that says "Not ready" lists what is still

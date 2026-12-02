@@ -1261,7 +1261,9 @@ for the site:
       With no `schedule.wpi` and no alarms, nothing wakes the unit in storage and
       nothing cuts it off during setup (the Witty Pi software arms a shutdown at
       the end of the current ON slot when it boots with a schedule). The schedule
-      comes back from the dashboard at field_setup's `finish`.
+      comes back from the dashboard at field_setup's `finish`. If none was saved there,
+      `finish` offers to restore the parked `schedule.wpi.deploy` (answers-file key: a piece of the
+      prompt, `Restore the parked schedule`), and says plainly if the unit ends with no schedule.
       Leave `recovery_boot.enabled` true in `runtime_config.json`. Field_setup's
       `start` step keeps the hold, and `finish` removes it, enables both services
       and applies the Witty Pi settings. `readiness_check.py` (bench stage) reports
@@ -1349,14 +1351,15 @@ This is needed for the georeferencing process
   of the running unit stopped every I2C device (Witty Pi, IMU, AHT20) from answering until it was unplugged.
   Work over Tailscale through the setup hotspot; if I2C devices go missing with an adapter attached, unplug it
   first.
-- **Judge the view from a capture, not an auto-exposure still.** On some units `rpicam-still` with default auto
-  exposure washes out completely (SU-WaterCam #357; remove this note once it is fixed); a fixed exposure
-  (`--shutter 3000 --gain 1`) or a capture's NIR-OFF frame shows the real view. Re-aim away from branches close
-  to the lens.
+- **Judge the view from the reference photo or a capture, not an `rpicam-still` auto-exposure still.** On some
+  units `rpicam-still` with default auto exposure washes out completely (SU-WaterCam #357). The setup program's
+  reference photo now uses the capture's own exposure handling. Re-aim away from branches close to the lens.
 - **Check the first capture's mask,** not just that it ran. The 5-band iter_100 checkpoint can give masks along
   the frame edges and scattered specks; the team chooses the model per unit (the RGB `segformer_type_pool`
   model is set with a `segformer_daemon` drop-in, as on 006), and the dashboard shows which one a unit runs
-  (`model_bands`).
+  (`model_bands`). `tools/field_setup.py` warns, in the first capture and again in finish, when the loaded
+  model is the old 5-band one (it reads the daemon's `/run/segformer/model.json`, else the `--model` of the
+  running service; a model that declares its own name is never flagged).
 - **Prove cellular with no Wi-Fi available** (step-by-step guide section I: hotspot off, and no other saved
   Wi-Fi in range), and watch the first two or three scheduled wakes on the dashboard the same day and again the
   next morning.
@@ -1439,22 +1442,22 @@ frame from this camera, so take it exactly as below.
    sudo systemctl stop ticktalk.service
    ```
 
-2. Take a full-resolution frame, the size the capture workflow uses, with the
-   IR-cut filter in (GPIO 21 low) so it is a normal color photo. Left alone the
-   pin is pulled high and the filter is out, which tints the photo with
-   near-infrared. `tools/field_setup.py` does all of this for you.
+2. Take a full-resolution frame, the size the capture workflow uses, the way the
+   capture takes its NIR-OFF frame: IR-cut filter in (GPIO 21 low) so it is a
+   normal color photo, a short wait for auto exposure and white balance to
+   settle, then both locked for the shot. `tools/take_reference_photo.py` does
+   this (`tools/field_setup.py` runs it for you). Don't use `rpicam-still` with
+   default auto exposure: on some units it washes out completely (#357).
 
    ```bash
-   pinctrl set 21 op dl && sleep 0.5
-   rpicam-still --nopreview --width 2592 --height 1944 -o ~/reference.jpg
-   pinctrl set 21 ip
+   ~/SU-WaterCam/venv/bin/python ~/SU-WaterCam/tools/take_reference_photo.py ~/reference.jpg
    ```
 
-   Keep the 4:3 shape. A smaller 4:3 size also works (the dashboard scales the
-   calibration), but a 16:9 size is a cropped view: the dashboard then
-   stretches the water map over it, and the water toward the edges is drawn
-   off by a few percent. `rpicam-still` applies no lens correction, which is
-   what the dashboard expects.
+   Keep the 4:3 shape (the helper uses the capture's 2592x1944). A smaller 4:3
+   size also works (the dashboard scales the calibration), but a 16:9 size is a
+   cropped view: the dashboard then stretches the water map over it, and the
+   water toward the edges is drawn off by a few percent. The photo has no lens
+   correction, which is what the dashboard expects.
 
 3. Copy it to your computer (`scp <hostname>:reference.jpg .` over Tailscale)
    and look at it: the view the camera will monitor, in focus.
