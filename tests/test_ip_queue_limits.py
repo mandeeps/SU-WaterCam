@@ -122,3 +122,67 @@ def test_enqueue_uses_fsynced_write_json_and_orphans_are_cleaned(tmp_path):
         assert tx._enqueue(_ch(), int(time.time()))
     assert w.called
     assert not os.path.exists(old) and os.path.exists(fresh)    # a recent one may be a live write
+
+
+def _baks(tx):
+    return [f for f in os.listdir(tx._queue_dir) if f.endswith(".bak")]
+
+
+def _entry_with_bak(tx):
+    """Queue a bitmap reading, then a newer one: the first is rewritten, leaving a .bak (#355)."""
+    t = int(time.time())
+    tx._enqueue(_ch(bitmap=True), t)
+    tx._enqueue(_ch(bitmap=True), t + 1)
+    assert len(_baks(tx)) == 1
+
+
+def test_removing_a_queue_entry_removes_its_bak(tmp_path):
+    # sent from the queue
+    tx = _tx(tmp_path)
+    _entry_with_bak(tx)
+    with patch.object(IPTransmitter, "send_uplink", return_value=_ok()):
+        tx._drain_queue()
+    assert os.listdir(tx._queue_dir) == []
+    # sent live, then unqueued
+    tx = _tx(tmp_path / "b")
+    t = int(time.time())
+    path = tx._enqueue_live(_ch(bitmap=True), t)
+    tx._enqueue(_ch(bitmap=True), t + 1)
+    assert _baks(tx)
+    tx.unqueue(path)
+    assert not os.path.exists(path) and not any(f.startswith(os.path.basename(path)) for f in os.listdir(tx._queue_dir))
+    # dropped
+    tx = _tx(tmp_path / "c")
+    _entry_with_bak(tx)
+    first = os.path.join(tx._queue_dir, tx._queued_files()[0])
+    tx._drop_entry(first, "test")
+    assert _baks(tx) == []
+    # trimmed to depth
+    tx = _tx(tmp_path / "d")
+    _entry_with_bak(tx)
+    tx.max_queue_depth = 1
+    tx._trim_to_depth(room_for_new=False)
+    assert len(tx._queued_files()) == 1 and _baks(tx) == []
+
+
+def test_an_old_orphaned_bak_is_cleaned_up_and_a_live_one_kept(tmp_path):
+    # .bak files left by releases before #355: removed once old and without their entry;
+    # a recent orphan and an old .bak whose entry still exists are both kept
+    tx = _tx(tmp_path)
+    _entry_with_bak(tx)
+    past = time.time() - tip.ORPHAN_TMP_AGE_S - 10
+    live = _baks(tx)
+    assert live
+    for b in live:                                  # old mtime, but its entry is present
+        os.utime(os.path.join(tx._queue_dir, b), (past, past))
+    old_orphan = os.path.join(tx._queue_dir, "0000000001-gone.json.bak")
+    new_orphan = os.path.join(tx._queue_dir, "0000000002-gone.json.bak")
+    for f in (old_orphan, new_orphan):
+        with open(f, "w") as fh:
+            fh.write("{}")
+    os.utime(old_orphan, (past, past))
+    entries = tx._queued_files()
+    assert entries
+    assert not os.path.exists(old_orphan)
+    assert os.path.exists(new_orphan)
+    assert all(os.path.exists(os.path.join(tx._queue_dir, b)) for b in live)

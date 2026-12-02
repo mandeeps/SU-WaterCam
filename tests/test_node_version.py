@@ -149,3 +149,13 @@ def test_daemon_records_the_loaded_model(tmp_path):
     assert got["name"] == "real.onnx"
     assert got["sha256"] == hashlib.sha256(b"not really a model").hexdigest()
     segformer_daemon.record_model(str(tmp_path / "missing.onnx"), str(info))   # never raises
+
+
+def test_git_runs_with_the_checkout_as_a_safe_directory(repo, monkeypatch):
+    # root reading the pi-owned checkout: git refuses it without safe.directory (#356)
+    path, _ = repo
+    seen = []
+    real_run = subprocess.run
+    monkeypatch.setattr(nv.subprocess, "run", lambda argv, **kw: (seen.append(argv), real_run(argv, **kw))[1])
+    assert nv.software_version(use_cache=False) is not None
+    assert seen and all(["-c", f"safe.directory={path}"] == a[1:3] for a in seen)

@@ -389,3 +389,42 @@ def test_a_failed_i2c_read_is_retried(unit):
     from tools import wittypi_settings as wps
     answers = iter([subprocess.CompletedProcess([], 1, "", "busy"), subprocess.CompletedProcess([], 0, "0x01\n", "")])
     assert wps.read_register(17, lambda argv: next(answers)) == 1
+
+
+def _fake_installer(monkeypatch, actions):
+    import types
+    mod = types.ModuleType("tools.install_system")
+
+    class Fake:
+        def __init__(self, **kw):
+            self.actions = actions
+
+        def plan(self):
+            pass
+    mod.Installer = Fake
+    monkeypatch.setitem(sys.modules, "tools.install_system", mod)
+    import tools
+    monkeypatch.setattr(tools, "install_system", mod, raising=False)
+
+
+def _action(target, detail, pending=True):
+    from types import SimpleNamespace
+    return SimpleNamespace(kind="copy", target=target, detail=detail, pending=pending)
+
+
+def test_unreadable_system_file_warns_and_is_not_a_difference(unit, monkeypatch):
+    # pi can't read /etc/polkit-1/rules.d (#356): "could not check", not "differs"
+    unreadable = "unreadable here (run with sudo to compare)"
+    _fake_installer(monkeypatch, [_action("/etc/polkit-1/rules.d/50-x.rules", unreadable),
+                                  _action("/etc/other.conf", "content differs", pending=False)])
+    checks = real_check_system_files(make(unit))
+    assert [(c.name, c.status) for c in checks] == [("system files (not read)", "warn")]
+    assert "could not check 1" in checks[0].detail and "differ" not in checks[0].detail
+
+
+def test_real_difference_still_fails_beside_an_unreadable_file(unit, monkeypatch):
+    _fake_installer(monkeypatch, [_action("/etc/polkit-1/rules.d/50-x.rules", "unreadable here (run with sudo to compare)"),
+                                  _action("/etc/other.conf", "content differs")])
+    checks = {c.name: c for c in real_check_system_files(make(unit))}
+    assert checks["system files"].status == "fail" and "1 differ: other.conf" in checks["system files"].detail
+    assert checks["system files (not read)"].status == "warn"

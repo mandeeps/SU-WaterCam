@@ -72,7 +72,8 @@ def parse_describe(text: str, commit: Optional[str] = None) -> Optional[Dict[str
 
 
 def _git(*args: str) -> str:
-    return subprocess.run(["git", "-C", REPO, *args], capture_output=True, text=True,
+    # safe.directory: root (a system service) must read the pi-owned checkout too (#356)
+    return subprocess.run(["git", "-c", f"safe.directory={os.path.realpath(REPO)}", "-C", REPO, *args], capture_output=True, text=True,
                           timeout=10, check=True).stdout.strip()
 
 
