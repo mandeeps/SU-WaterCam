@@ -166,15 +166,23 @@ def test_removing_a_queue_entry_removes_its_bak(tmp_path):
 
 
 def test_an_old_orphaned_bak_is_cleaned_up_and_a_live_one_kept(tmp_path):
-    # .bak files left by releases before #355: removed once old, kept while the entry exists
+    # .bak files left by releases before #355: removed once old and without their entry;
+    # a recent orphan and an old .bak whose entry still exists are both kept
     tx = _tx(tmp_path)
     _entry_with_bak(tx)
-    orphan = os.path.join(tx._queue_dir, "0000000001-gone.json.bak")
-    with open(orphan, "w") as fh:
-        fh.write("{}")
     past = time.time() - tip.ORPHAN_TMP_AGE_S - 10
-    os.utime(orphan, (past, past))
-    live_baks = _baks(tx)
+    live = _baks(tx)
+    assert live
+    for b in live:                                  # old mtime, but its entry is present
+        os.utime(os.path.join(tx._queue_dir, b), (past, past))
+    old_orphan = os.path.join(tx._queue_dir, "0000000001-gone.json.bak")
+    new_orphan = os.path.join(tx._queue_dir, "0000000002-gone.json.bak")
+    for f in (old_orphan, new_orphan):
+        with open(f, "w") as fh:
+            fh.write("{}")
+    os.utime(old_orphan, (past, past))
     entries = tx._queued_files()
-    assert not os.path.exists(orphan)
-    assert entries and all(os.path.exists(os.path.join(tx._queue_dir, b)) for b in live_baks if b != os.path.basename(orphan))
+    assert entries
+    assert not os.path.exists(old_orphan)
+    assert os.path.exists(new_orphan)
+    assert all(os.path.exists(os.path.join(tx._queue_dir, b)) for b in live)
