@@ -122,3 +122,44 @@ def test_enqueue_uses_fsynced_write_json_and_orphans_are_cleaned(tmp_path):
         assert tx._enqueue(_ch(), int(time.time()))
     assert w.called
     assert not os.path.exists(old) and os.path.exists(fresh)    # a recent one may be a live write
+
+
+def _baks(tx):
+    return [f for f in os.listdir(tx._queue_dir) if f.endswith(".bak")]
+
+
+def _entry_with_bak(tx):
+    """Queue a bitmap reading, then a newer one: the first is rewritten, leaving a .bak (#355)."""
+    t = int(time.time())
+    tx._enqueue(_ch(bitmap=True), t)
+    tx._enqueue(_ch(bitmap=True), t + 1)
+    assert len(_baks(tx)) == 1
+
+
+def test_removing_a_queue_entry_removes_its_bak(tmp_path):
+    # sent from the queue
+    tx = _tx(tmp_path)
+    _entry_with_bak(tx)
+    with patch.object(IPTransmitter, "send_uplink", return_value=_ok()):
+        tx._drain_queue()
+    assert os.listdir(tx._queue_dir) == []
+    # sent live, then unqueued
+    tx = _tx(tmp_path / "b")
+    t = int(time.time())
+    path = tx._enqueue_live(_ch(bitmap=True), t)
+    tx._enqueue(_ch(bitmap=True), t + 1)
+    assert _baks(tx)
+    tx.unqueue(path)
+    assert not os.path.exists(path) and not any(f.startswith(os.path.basename(path)) for f in os.listdir(tx._queue_dir))
+    # dropped
+    tx = _tx(tmp_path / "c")
+    _entry_with_bak(tx)
+    first = os.path.join(tx._queue_dir, tx._queued_files()[0])
+    tx._drop_entry(first, "test")
+    assert _baks(tx) == []
+    # trimmed to depth
+    tx = _tx(tmp_path / "d")
+    _entry_with_bak(tx)
+    tx.max_queue_depth = 1
+    tx._trim_to_depth(room_for_new=False)
+    assert len(tx._queued_files()) == 1 and _baks(tx) == []

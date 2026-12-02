@@ -577,6 +577,16 @@ class IPTransmitter:
     # Store-and-forward queue                                              #
     # ------------------------------------------------------------------ #
 
+    @staticmethod
+    def _remove_entry(path: str) -> None:
+        """Delete a queue entry and the .bak that config_io.write_json leaves beside
+        it (#355). Raises OSError only when the entry itself can't be removed."""
+        try:
+            os.unlink(path + ".bak")
+        except OSError:
+            pass
+        os.unlink(path)
+
     def _queued_files(self) -> List[str]:
         """The queue's entries, oldest first; orphaned .tmp files are cleaned up on the way."""
         try:
@@ -678,7 +688,7 @@ class IPTransmitter:
         """The live send succeeded: remove its pre-send entry."""
         if path:
             try:
-                os.unlink(path)
+                self._remove_entry(path)
             except OSError:
                 pass
 
@@ -693,7 +703,7 @@ class IPTransmitter:
                 break
             existing.remove(victim)
             try:
-                os.unlink(os.path.join(self._queue_dir, victim))
+                self._remove_entry(os.path.join(self._queue_dir, victim))
                 drop_counter.record("ip", path=drop_counter.path_for(self._queue_dir))
             except OSError:
                 pass
@@ -727,7 +737,7 @@ class IPTransmitter:
     def _drop_entry(self, path: str, why: str) -> None:
         logger.warning("Dropping queue entry %s: %s", os.path.basename(path), why)
         try:
-            os.unlink(path)
+            self._remove_entry(path)
             drop_counter.record("ip", path=drop_counter.path_for(self._queue_dir))
         except OSError:
             pass
@@ -785,7 +795,7 @@ class IPTransmitter:
             send_result = self.send_uplink(channels, device_ts=record.get("device_ts"))
             if send_result["success"]:
                 try:
-                    os.unlink(path)
+                    self._remove_entry(path)
                 except OSError:
                     pass
                 result["drained"] += 1
