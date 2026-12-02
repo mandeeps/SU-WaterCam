@@ -6,14 +6,14 @@ working out which image pixel each patch of ground appears at — is done
 once, in build_ground_lookup(), and every later mask is drawn on the map
 with an array lookup (GroundLookup.render()).
 
-The lookup runs forward: each ground cell's centre is projected into the
+The lookup runs forward: each ground cell's center is projected into the
 camera (no ray marching), then kept only if it lands inside the frame,
 is within max_range_m, is seen at least min_grazing_deg below the horizon,
 and (with a DEM) isn't hidden behind higher terrain. Water areas of any
 shape, holes included, come out right, and pixels that don't reach the
 ground simply have no cell.
 
-The grid is in metres east/north of the camera. geometry.enu_to_latlon is
+The grid is in meters east/north of the camera. geometry.enu_to_latlon is
 linear, so the grid is an exact lat/lon rectangle (GroundLookup.bounds()),
 which a web map can show as an image overlay.
 
@@ -37,7 +37,7 @@ from .geometry import MIN_GRAZING_ANGLE_DEG, enu_to_latlon, project_to_pixels
 UNSEEN, DRY, WATER = 0, 1, 2
 
 #: Default largest distance from the camera drawn on the map, m. At a few
-#: metres' mount height the grazing limit cuts in well before this.
+#: meters' mount height the grazing limit cuts in well before this.
 DEFAULT_MAX_RANGE_M = 200.0
 
 
@@ -45,10 +45,10 @@ DEFAULT_MAX_RANGE_M = 200.0
 class GroundLookup:
     """Which frame pixel (u, v) each ground cell shows; NaN where none."""
 
-    origin_lat: float          # camera position the grid is centred on
+    origin_lat: float          # camera position the grid is centered on
     origin_lon: float
     res_m: float               # cell size, m
-    east0: float               # ENU of the centre of cell [0, 0] (row 0 is the north edge)
+    east0: float               # ENU of the center of cell [0, 0] (row 0 is the north edge)
     north0: float
     u: np.ndarray              # (rows, cols) float32 frame pixel x; NaN = not seen
     v: np.ndarray              # (rows, cols) float32 frame pixel y
@@ -223,7 +223,7 @@ def build_ground_lookup_auto(
     """
     build_ground_lookup with the cell size fitted to how far the camera sees.
 
-    A low camera pitched down sees only a few metres, where 0.5 m cells are
+    A low camera pitched down sees only a few meters, where 0.5 m cells are
     far too coarse; a high one sees a hundred. A first pass at coarse_res_m
     finds the farthest ground seen, then the grid is rebuilt over just that
     distance with about cells_across cells from the camera to it (never

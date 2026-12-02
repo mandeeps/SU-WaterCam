@@ -115,7 +115,7 @@ def resolve_position(cfg: Mapping,
     Source: 'cli' > 'unit_config' > 'exif' > (None, None, 'none')
 
     A surveyed position in the unit config (RTK, ~cm) beats the unit's own
-    GPS fix in EXIF (several metres of noise).
+    GPS fix in EXIF (several meters of noise).
     """
     if override_lat is not None and override_lon is not None:
         return float(override_lat), float(override_lon), "cli"

@@ -2205,7 +2205,7 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
             # 04 02 — age of that fix in seconds: 0 live, more when it's the saved
             # fix (tools/get_gps.py), so the server can tell a stale position
             _add("04 02", lambda: {"payload_hex": struct.pack(">I", _u32(data.get('gps_fix_age_s', 0))).hex()})
-        # 01 06 — moved from the mount position (tools/gps_home.py), and 04 03 how far, in metres
+        # 01 06 — moved from the mount position (tools/gps_home.py), and 04 03 how far, in meters
         if data.get('movement_threshold') is not None:
             _add("01 06", lambda: {"payload_hex": struct.pack(">I", 1 if data['movement_threshold'] else 0).hex()})
         if move_info.get("distance_m") is not None:
@@ -2452,7 +2452,7 @@ def ip_downlink_poll_and_apply(_lora_init):
 
     The server queues parameter-update commands when a human operator (or weather
     automation) sends a downlink via the dashboard.  This function retrieves the
-    oldest pending command, decodes the parts list, and applies each recognised
+    oldest pending command, decodes the parts list, and applies each recognized
     parameter change to the runtime config via set_parameter().
 
     Runs once at the start of each wake cycle (after LoRa init) so the device
