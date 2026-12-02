@@ -262,7 +262,7 @@ def sample_dem_grid(dem_path: str, lat: np.ndarray, lon: np.ndarray,
     outside the DEM or on nodata. Reads only the window that covers the
     points, so a large DEM is fine.
 
-    method "bilinear" (default) interpolates between the four cell centres
+    method "bilinear" (default) interpolates between the four cell centers
     around each point, falling back to the nearest cell next to nodata or
     the DEM's edge; "nearest" takes the cell the point is in. Nearest turns a
     1 m DEM's slopes into steps, which block a low camera's line of sight.
@@ -296,7 +296,7 @@ def sample_dem_grid(dem_path: str, lat: np.ndarray, lon: np.ndarray,
                         masked=True).astype(np.float64).filled(np.nan)
     out[inside] = data[rows[inside] - r0, cols[inside] - c0]
     if method == "bilinear":
-        # Cell centres sit at integer + 0.5 in (row_f, col_f).
+        # Cell centers sit at integer + 0.5 in (row_f, col_f).
         rb = np.floor(row_f[inside] - 0.5).astype(np.int64) - r0
         cb = np.floor(col_f[inside] - 0.5).astype(np.int64) - c0
         fr = (row_f[inside] - 0.5) - np.floor(row_f[inside] - 0.5)

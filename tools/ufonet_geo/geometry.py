@@ -31,7 +31,7 @@ import numpy as np
 log = logging.getLogger(__name__)
 
 # Guards for ground intersection. A ray this close to the horizon turns
-# centimetres of pitch error into hundreds of metres on the ground, so such
+# centimeters of pitch error into hundreds of meters on the ground, so such
 # pixels are rejected rather than returned as if they were reliable.
 MIN_GRAZING_ANGLE_DEG = 2.0    # min angle between ray and ground plane
 MAX_GROUND_RANGE_M = 2000.0    # max horizontal distance from camera
