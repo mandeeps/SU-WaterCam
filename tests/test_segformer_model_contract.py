@@ -65,7 +65,7 @@ def test_rgb_subset_is_fine():
     (dict(input_layout="NHWC"), "NCHW"),
     (dict(resize_interpolation="cubic"), "resize_interpolation"),
 ])
-def test_unhonourable_metadata_is_refused(bad, expect):
+def test_unhonorable_metadata_is_refused(bad, expect):
     problems = check_model_contract(meta(**bad), 5)
     assert any(expect in p for p in problems), problems
 

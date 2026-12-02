@@ -40,7 +40,7 @@ class CoregistrationConfig:
     INVERT_THERMAL = False
     SAVE_TRANSFORM_PARAMETERS = True
     TRANSFORM_CACHE_FILENAME = "registration_transform.json"
-    #: sitk serialisation of the same transform. JSON carries only
+    #: sitk serialization of the same transform. JSON carries only
     #: GetParameters(), which for a CompositeTransform is just its active
     #: component, so the JSON alone cannot round-trip what registration
     #: actually returns.
@@ -95,7 +95,7 @@ class CoregistrationConfig:
     #: segformer_5band/batch_segformer.sh already expects this name.
     SEGMENTATION_PNG = "color_preserved_5_band_segmentation.png"
     #: Superseded names. Still written (the TIFF) and still read (the mask), so
-    #: captures made before the standardisation stay usable.
+    #: captures made before the standardization stay usable.
     LEGACY_TIFF = "final_5_band.tiff"
     LEGACY_SEGMENTATION_PNG = "final_5_band_segmentation.png"
 
@@ -114,7 +114,7 @@ def segmentation_path(directory: str) -> str:
     """The segmentation mask in `directory`, preferring the standard name.
 
     Falls back to the superseded name so a directory segmented before the
-    standardisation is still readable. Returns the standard path when neither
+    standardization is still readable. Returns the standard path when neither
     exists, so callers report the name they should have been given.
     """
     std = os.path.join(directory, config.SEGMENTATION_PNG)
@@ -142,8 +142,8 @@ def _load_intrinsics(calib_path: str, w: int, h: int):
 
         # K is only valid at the resolution it was calibrated at: fx, fy, cx and
         # cy are all in pixels. Applied to a differently sized frame it silently
-        # mis-centres and mis-scales the correction rather than failing. The
-        # distortion coefficients are in normalised coordinates and do not scale.
+        # mis-centers and mis-scales the correction rather than failing. The
+        # distortion coefficients are in normalized coordinates and do not scale.
         cal_w, cal_h = (cal.get("img_size") or [w, h])[:2]
         if (cal_w, cal_h) != (w, h):
             sx, sy = w / float(cal_w), h / float(cal_h)
@@ -309,7 +309,7 @@ def save_transform_parameters(transform: sitk.Transform, directory: str, metadat
             sitk.WriteTransform(transform, tfm_path)
             transform_data["transform_file"] = os.path.basename(tfm_path)
         except Exception as e:                      # noqa: BLE001
-            print(f"Could not serialise transform to {tfm_path}: {e}")
+            print(f"Could not serialize transform to {tfm_path}: {e}")
         with open(transform_path, "w") as f:
             json.dump(transform_data, f, indent=2)
         return True

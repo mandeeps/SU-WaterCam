@@ -112,7 +112,7 @@ class TestStageThreshold(unittest.TestCase):
 class TestMonitoringFrequencyRemoved(unittest.TestCase):
     """12 92 is gone: the wake schedule (15 95, tests/test_schedule_control.py) replaced it."""
 
-    def test_12_92_is_unrecognised(self):
+    def test_12_92_is_unrecognized(self):
         store, fn = _accumulator()
         result = apply_downlink_command(_cmd(("12 92", struct.pack(">H", 360))), fn)
         self.assertEqual(store, {})

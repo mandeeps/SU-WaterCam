@@ -1,6 +1,6 @@
 """Preprocessing must match what the model was trained with.
 
-The failure this guards against is silent: feed a model normalised differently
+The failure this guards against is silent: feed a model normalized differently
 from how it was trained and it still returns a mask, just a wrong one. On a
 mean/std-trained SegFormer fed min-max input, the observed result was 99.7%
 of the frame called water.
@@ -56,7 +56,7 @@ def _img(bands=5, h=8, w=8):
 
 # --- what the model declares -------------------------------------------------
 
-def test_embedded_means_do_not_normalise_here():
+def test_embedded_means_do_not_normalize_here():
     s = _FakeSession({"normalization": "embedded:meanstd"})
     assert normalization_spec(s)["mode"] == "embedded"
 
@@ -92,7 +92,7 @@ def test_embedded_keeps_raw_units_and_only_resizes():
     img = _img(h=16, w=16)
     out = preprocess_bands(img, 8, 8, spec={"mode": "embedded"})
     assert out.shape == (1, 5, 8, 8)
-    assert out.max() > 1.0, "raw 0-255 units must survive for a self-normalising graph"
+    assert out.max() > 1.0, "raw 0-255 units must survive for a self-normalizing graph"
 
 
 def test_minmax_is_the_default_and_lands_in_0_1():

@@ -150,7 +150,7 @@ def export_to_onnx(model, output_path: str, framework: str,
 #:   * segformer_5band HEAD: applies MEAN/STD over `range(img.shape[2])`,
 #:     which indexes a 3-element mean with 5 bands
 #:   * segformer_5band working tree: applies MEAN/STD over `range(len(self.mean))`,
-#:     normalising the first 3 bands and leaving thermal and NIR raw
+#:     normalizing the first 3 bands and leaving thermal and NIR raw
 #:
 #: Guessing between those is exactly the failure this metadata exists to
 #: prevent, so the caller must say which one a given checkpoint was trained
@@ -286,12 +286,12 @@ def collect_calibration_paths(calibration_dir: str, n_images: int = 50) -> list[
     """Walk calibration_dir for up to n_images color_preserved_5_band.tiff paths.
 
     Uses iglob to stop traversal early once n_images are collected, avoiding
-    a full directory walk and in-memory materialisation of all matches.
+    a full directory walk and in-memory materialization of all matches.
     """
     paths = []
     # color_preserved, not final_5_band: calibration must see exactly what
     # inference sees, and ticktalk_main serves color_preserved. final_5_band
-    # is BGR at 512x512 and would calibrate the quantisation ranges against a
+    # is BGR at 512x512 and would calibrate the quantization ranges against a
     # different distribution than the one that arrives.
     pattern = os.path.join(calibration_dir, "**", "color_preserved_5_band.tiff")
     for p in glob.iglob(pattern, recursive=True):
@@ -378,7 +378,7 @@ def quantize_to_int8(fp32_onnx_path: str, int8_onnx_path: str,
     spec = normalization_spec(orig)
     print(f"Calibration preprocessing: {spec['desc']}")
     if spec["mode"] == "embedded" and random_fallback is not None:
-        # the graph normalises internally, so it expects raw 0-255 units
+        # the graph normalizes internally, so it expects raw 0-255 units
         random_fallback = [a * 255.0 for a in random_fallback]
 
     reader = _CalibrationReader(tiff_paths, input_name, height, width, n_bands,

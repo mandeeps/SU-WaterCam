@@ -100,7 +100,7 @@ def load_session(model_path: str):
         providers=["CPUExecutionProvider"],
     )
     input_meta = session.get_inputs()[0]
-    # Refuse a model whose declared channels or normalization we cannot honour,
+    # Refuse a model whose declared channels or normalization we cannot honor,
     # before it ever sees a frame. A model with no metadata passes (min-max).
     problems = check_model_contract(model_metadata(session), graph_input_channels(session))
     if problems:
@@ -108,7 +108,7 @@ def load_session(model_path: str):
             f"{os.path.basename(model_path)} refused: " + "; ".join(problems))
     _, how = normalization_mode(session)
     log.info(
-        "Model loaded: %s | input '%s' %s | normalisation: %s",
+        "Model loaded: %s | input '%s' %s | normalization: %s",
         os.path.basename(model_path),
         input_meta.name,
         input_meta.shape,
@@ -236,7 +236,7 @@ def run_inference(session, tiff_path: str, output_path: str, rgb_only: bool = Fa
     # distorts the georeferencing, silently and without error.
     expected_h, expected_w, pad_h, pad_w = input_geometry(input_shape, ori_h, ori_w)
 
-    # The model states how it was normalised; anything else hands it a
+    # The model states how it was normalized; anything else hands it a
     # distribution it never saw in training, silently and without error.
     # An RGB model reads its three bands out of the five-band TIFF by name.
     arr = load_and_preprocess(tiff_path, expected_h, expected_w,

@@ -513,8 +513,8 @@ The off draw (Witty Pi + mDot) was below what two cheap USB meters (different mo
 |---|---|
 | Normal (USB on, modem on and searching) | 2.97-3.17 W |
 | Modem in low power (`mmcli --set-power-state-low`) | 2.93 W |
-| Modem de-authorised (still powered) | 2.60 W |
-| Microphone de-authorised | 3.07 W |
+| Modem de-authorized (still powered) | 2.60 W |
+| Microphone de-authorized | 3.07 W |
 | USB power off (`uhubctl`, all four ports) | 1.90 W |
 
 So the modem draws about 0.6-0.9 W while powered, even in low power, and the microphone about 0.1 W. The four USB ports share one power switch, and `usb-power-on.timer` turned them on 8 s after every boot, so a unit with the modem paid about 1 W for its whole awake time. USB is now on only when needed (2026-10-22: the daily GPS fix, a cellular upload, a recording; `tools/usb_power.py`); the modem's GPS needs 40-50 s for a fix, which sets the cost.

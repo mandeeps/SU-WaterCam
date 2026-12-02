@@ -25,7 +25,7 @@ Constraints:
 
 ## 2. What exists today
 
-| Piece | Where | Relevant behaviour |
+| Piece | Where | Relevant behavior |
 |---|---|---|
 | IMU calibration | `tools/bno055_calibration.py` | Step-gated, but driven by terminal `input()` prompts over SSH |
 | Camera capture | `tools/take_photo.py`, `tools/picam_fast.py` (Picamera2) | No live preview |
@@ -90,7 +90,7 @@ A new runtime state, separate from emergency mode.
 - Wi-Fi comes up in one of two modes:
   - **hotspot:** the node runs an access point; the collaborator's phone joins
     it. Used for installation and the wizard. Each node has its own WPA2
-    passphrase (printed on the unit label and visible to authorised dashboard
+    passphrase (printed on the unit label and visible to authorized dashboard
     users). It is not stored in this repository.
   - **client:** the node joins a known network, for example a team phone
     hotspot, and comes up on Tailscale so someone remote can use
@@ -206,7 +206,7 @@ the existing Python tools rather than reimplementing them.
 | 5. Power at the mount | A live trace of Witty Pi output and throttle flags while the collaborator tugs the power cable, nudges the mDot wiring and tilts the box; any restart or dip is flagged | Witty Pi registers, `vcgencmd`, the Witty Pi log |
 | 6. Connectivity | Each path on its own, with a pass/fail and what it means: **LoRa** sub-band and a link check (margin, gateways; healthy needs ≥ 5 dB, `lora_health`), **site WiFi** (signal, the server reachable through Tailscale, no captive portal), **cellular** (one bring-up and reachability check, data noted). Summary: which transport the node will mostly use there | `tools/mdot_subband.py --check`, `lora_health.assess(force=True)`, NetworkManager, `transmit_ip.is_reachable` |
 | 7. Aim the camera | Low-resolution live preview with a horizon line and range rings from the current IMU pitch/roll and mount height; warns when the view does not reach the area it should cover | Picamera2 MJPEG stream, `camera_geometry.py` / `geo_core.py` |
-| 8. IMU on the pole | The existing step-gated procedure, one instruction per screen, live 0-3 calibration bars, automatic advance; the known bearing computed from the RTK camera position to a marker near the centre of the view (recomputed whenever the aim changes) | `tools/bno055_calibration.py --mode mount --known-bearing --save-correction`, then `--mode validate` |
+| 8. IMU on the pole | The existing step-gated procedure, one instruction per screen, live 0-3 calibration bars, automatic advance; the known bearing computed from the RTK camera position to a marker near the center of the view (recomputed whenever the aim changes) | `tools/bno055_calibration.py --mode mount --known-bearing --save-correction`, then `--mode validate` |
 | 9. Markers | Capture a still; tap each marker on the screen and name it; at least 4 required | port of Georeferencing `label_gcp.py` to touch |
 | 10. Pose | **With RTK:** import the marker survey, refine the pose on the node, show per-marker residuals and pass/fail. **Without RTK:** save the photo, labels and IMU readings; the pose is marked *provisional* | Georeferencing `refine_pose_from_gcps`, vendored as `camera_calibration.py` already is |
 | 11. First capture | One capture cycle with the shutdown held off (as `~/test_wake.sh` does on the bench): the mask and water %, the registration reference adopted at the new pose, an uplink seen by the server. The collaborator confirms normal conditions and sets the flood baseline from it | the capture graph, `tools/flood_baseline.py --set-from-latest` |

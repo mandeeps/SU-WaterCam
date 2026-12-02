@@ -60,7 +60,7 @@ def test_simultaneous_finish_still_takes_it_down(tmp_path):
         import os; os.close(b._fd); b._fd = None
 
 
-def test_without_join_a_requested_teardown_is_still_honoured(tmp_path):
+def test_without_join_a_requested_teardown_is_still_honored(tmp_path):
     a = CellularUsers(lock_path=str(tmp_path / "missing" / "x.lock"), owed_path=str(tmp_path / "o"))
     a.join()                              # can't open the lock: no coordination
     a.request_teardown()

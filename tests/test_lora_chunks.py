@@ -135,7 +135,7 @@ def test_a_bitmap_superseded_during_a_drain_stays_gone(tmp_path):
     assert r["drained"] == 1 and lsf.queue_depth(q) == 0
 
 
-def test_queue_operations_serialise_on_the_lock(tmp_path):
+def test_queue_operations_serialize_on_the_lock(tmp_path):
     q = str(tmp_path)
     lsf.enqueue(["0a"], "bb", 1000, queue_dir=q)
     done = []

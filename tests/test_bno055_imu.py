@@ -245,7 +245,7 @@ def test_get_sensor_no_calibration_file_uses_short_timeout_and_old_warning(tmp_p
 
     # No calibration was loaded, and fusion never settles here either --
     # warm-up should time out at 2s, not 5s, on the original
-    # "fusion not yet initialised" warning.
+    # "fusion not yet initialized" warning.
     sensor = _FakeFusionSensor(euler_settle_calls=10_000, mag_settle_calls=10_000, final_mag=0)
     _patch_hardware(monkeypatch, imu, sensor)
 
@@ -253,7 +253,7 @@ def test_get_sensor_no_calibration_file_uses_short_timeout_and_old_warning(tmp_p
         imu._get_sensor()
 
     assert clock.now < 3.0  # short (2s) timeout, not the 5s calibrated-path one
-    assert any("fusion not yet initialised" in r.message for r in caplog.records)
+    assert any("fusion not yet initialized" in r.message for r in caplog.records)
 
 
 def test_roll_circular_mean_wraps_at_180(monkeypatch):

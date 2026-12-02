@@ -34,7 +34,7 @@ def test_filter_stuck(tmp_path):
 
 
 def test_movement_alone_is_not_a_switch(tmp_path):
-    # Water and leaves move between the frames: pixels change, the colour means don't
+    # Water and leaves move between the frames: pixels change, the color means don't
     off = _scene(1)
     on = _scene(2)
     assert nfc.status_code_for_capture(_pair(tmp_path, off, on)) == nfc.STATUS_NOT_SWITCHING

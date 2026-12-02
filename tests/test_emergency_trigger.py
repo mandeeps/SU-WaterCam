@@ -83,7 +83,7 @@ def test_other_payloads_do_not(handler, payload):
 @pytest.mark.parametrize("line", ["EMERGENCY: PA_6 pin state: 0",
                                   "EMERGENCY: PA_6 pin state: 1",
                                   "EMERGENCY: PA_6 pin state: 1\r\n"])
-def test_the_firmware_emergency_line_is_recognised(handler, line):
+def test_the_firmware_emergency_line_is_recognized(handler, line):
     assert handler._is_emergency_message(line)
 
 

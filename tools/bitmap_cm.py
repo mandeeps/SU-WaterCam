@@ -1,20 +1,20 @@
 """Bitmap method 2: lossless context-model coding of a 1-bit water mask.
 
 JBIG-style: each pixel, in raster order, is coded with an adaptive binary range
-coder under a probability that depends on 10 already-coded neighbours (the
+coder under a probability that depends on 10 already-coded neighbors (the
 JBIG1 three-line template). Smooth masks cost a fraction of a bit a pixel;
 about 0.6x the size of bit-packed or RLE rows + Brotli (methods 0 and 1) on
 real masks, and never much larger. docs/BITMAP_DECODING_SPEC.md is the spec;
 the API (app/bitmap.py) and the dashboard decode it.
 
 Stream (after the usual 5 B header: method 2, width u16, height u16):
-  - pixels in raster order, 1 = water; neighbours outside the image read as 0;
+  - pixels in raster order, 1 = water; neighbors outside the image read as 0;
   - context, MSB first: row y-2 x-1..x+1, row y-1 x-2..x+2, row y x-2, x-1;
   - per context counts n0, n1 (start 0), p0 = ((4*n0 + 1) << 16) // (4*(n0+n1) + 2),
     after coding a pixel its count goes up and, once n0+n1 > 1024, both are halved
     rounding up ((n + 1) >> 1);
   - LZMA-style binary range coder, 32-bit range, bound = (range >> 16) * p0,
-    0 takes [low, low+bound), renormalise while range < 2**24;
+    0 takes [low, low+bound), renormalize while range < 2**24;
   - the coder's always-zero first byte is not stored, and trailing zero bytes are
     dropped: the decoder reads zeros past the end. An all-dry mask has no payload.
 

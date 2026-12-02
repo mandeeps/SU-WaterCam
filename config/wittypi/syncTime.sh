@@ -1,4 +1,4 @@
-# https://www.uugear.com/forums/technial-support-discussion/witty-pi-4-how-to-synchronise-time-with-internet-on-boot/
+# https://www.uugear.com/forums/technial-support-discussion/witty-pi-4-how-to-synchronize-time-with-internet-on-boot/
 #
 [ -z $BASH ] && { exec bash "$0" "$@" || exit; }
 #!/bin/bash

@@ -221,10 +221,10 @@ def test_heading_is_skipped_without_rtk(env):
 
 # ── the reference photo ─────────────────────────────────────────────────────
 
-def _camera(size, colour=None, pattern=True):
+def _camera(size, color=None, pattern=True):
     def take(argv):
         out = argv[argv.index("-o") + 1]
-        img = Image.new("RGB", size, colour or (120, 140, 110))
+        img = Image.new("RGB", size, color or (120, 140, 110))
         if pattern:
             px = img.load()
             for x in range(0, size[0], 16):

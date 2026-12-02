@@ -124,7 +124,7 @@ class CellularUsers:
         held, so no upload can join and start using cellular in between."""
         fd, self._fd = self._fd, None
         if fd is None:
-            # no coordination: still honour a teardown requested by this or any upload
+            # no coordination: still honor a teardown requested by this or any upload
             return self._finish(started, teardown)
         try:
             if started:

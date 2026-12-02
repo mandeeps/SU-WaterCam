@@ -143,7 +143,7 @@ class WittyPi4:
     def sync_time_with_network(self) -> None:
         '''Sync Witty Pi 4 clock with network time'''
 
-        # See: https://www.uugear.com/forums/technial-support-discussion/witty-pi-4-how-to-synchronise-time-with-internet-on-boot/
+        # See: https://www.uugear.com/forums/technial-support-discussion/witty-pi-4-how-to-synchronize-time-with-internet-on-boot/
 
         if self.has_internet():
             try:

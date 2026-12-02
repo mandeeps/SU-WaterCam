@@ -46,7 +46,7 @@ def test_bom():
     assert by_name["Witty Pi 4 firmware"]["version"] == "0x07"
     assert by_name["MultiTech mDot firmware"]["version"] == "unknown"
     assert len(bom["components"]) == 4 + 2 + 2
-    json.dumps(bom)                                 # serialisable as is
+    json.dumps(bom)                                 # serializable as is
 
 
 def test_bom_without_software_or_model():

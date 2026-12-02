@@ -97,7 +97,7 @@ class TestGetLoraHandlerSingleton:
         """_lora_handler must stay None while refresh_size_limit and start_listening run.
 
         This guards against the race where a fast-path caller on another thread
-        receives a partially-initialised handler because the global was written
+        receives a partially-initialized handler because the global was written
         before start_listening() returned.
         """
         lora_during_refresh = [object()]  # sentinel — must be replaced

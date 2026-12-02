@@ -44,7 +44,7 @@ Documents work already in the codebase against each open GitHub issue.
 `tools/transmit_ip.py:398` — `apply_downlink_command()`:
 
 - Standalone (no TickTalkPython dependency); accepts a `set_param_fn` callable
-- Dispatches all recognised codes: `10 90` area_threshold, `11 91` stage_threshold, `13 93` emergency_freq, `14 94` flood_code_freq (plus the other codes in `DOWNLINK_CODE_LENGTHS`; there is no `12 92`)
+- Dispatches all recognized codes: `10 90` area_threshold, `11 91` stage_threshold, `13 93` emergency_freq, `14 94` flood_code_freq (plus the other codes in `DOWNLINK_CODE_LENGTHS`; there is no `12 92`)
 - Validates payload length per code; skips malformed parts without crashing
 
 `tests/test_ip_command_handling.py`:
@@ -145,7 +145,7 @@ Test files:
 
 | Function | Role |
 |----------|------|
-| `save_transform_parameters()` | Serialises transform type, parameters, fixed parameters, and image size metadata to `registration_transform.json` |
+| `save_transform_parameters()` | Serializes transform type, parameters, fixed parameters, and image size metadata to `registration_transform.json` |
 | `load_transform_parameters()` | Loads cached transform + saved image size; returns `None` if not found or if `FORCE_RECALCULATE_TRANSFORM=True` |
 | `apply_cached_transform()` | Resamples the moving image using the loaded transform |
 | `mutual_information_registration()` | Checks type, parameter count, and image size before using the cached transform |

@@ -155,7 +155,7 @@ def _get_sensor():
                     break
                 _t.sleep(0.1)
             if not fusion_ready:
-                logger.warning("BNO055 warmup timed out — fusion not yet initialised")
+                logger.warning("BNO055 warmup timed out — fusion not yet initialized")
             elif not mag_confirmed:
                 logger.info(
                     "BNO055 warmup: magnetometer calibration status has not reconfirmed yet despite "

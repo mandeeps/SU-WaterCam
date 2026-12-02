@@ -13,7 +13,7 @@ when one of these holds (decide()):
   the last bitmap sent;
 - emergency mode is on;
 - the last bitmap sent is bitmap_refresh_hours old or more (runtime parameter,
-  default 24; 0 sends every bitmap, the old behaviour);
+  default 24; 0 sends every bitmap, the old behavior);
 - the water % is unknown (no usable mask), so nothing is dropped silently.
 
 IP uploads send the bitmap every capture regardless.

@@ -80,7 +80,7 @@ SETTINGS: List[Setting] = [
       readers=("ticktalk_main", "emergency_sleep", "photo_interval_watcher", "max_awake"), in_template=True),
     S("photo_interval", 60, "Seconds between captures within a wake",
       range=(30, 1440), integer=True, in_defaults=True, readers=("ticktalk_main", "photo_interval_watcher"), in_template=True),
-    S("neighborhood_emergency_frequency", 30, "Reporting frequency once a neighbouring unit signals emergency (minutes)",
+    S("neighborhood_emergency_frequency", 30, "Reporting frequency once a neighboring unit signals emergency (minutes)",
       range=(1, 1440), integer=True, in_defaults=True, remote="14 94", readers=("ticktalk_main",), in_template=True),
     S("emergency_mode", False, "Emergency mode",
       in_defaults=True, remote="21 91 / 99 99", readers=("ticktalk_main", "emergency_sleep", "max_awake", "bitmap_policy", "lora_handler_concurrent"), in_template=True),
@@ -134,7 +134,7 @@ SETTINGS: List[Setting] = [
     S("lora_time_bias_s", 0.21, "How far LoRa network time runs ahead of true time, in s; lora_time subtracts it "
       "(005, 2026-11-10: +0.214 s, likely ChirpStack's 200 ms deduplication delay; docs/TIME_SYNC.md)",
       range=(-2.0, 2.0), readers=("lora_time",)),
-    S("hold_awake", False, "Keep the unit up for bench work (max_awake); replaces /etc/watercam/hold-awake, still honoured for now",
+    S("hold_awake", False, "Keep the unit up for bench work (max_awake); replaces /etc/watercam/hold-awake, still honored for now",
       in_defaults=True, readers=("max_awake",)),
     S("wifi_when_lora_healthy", False, "Join WiFi even when LoRa is healthy", settable=False, readers=("wifi_policy",)),
     S("lora_min_margin_db", 5, "Link margin that counts as healthy", settable=False, readers=("lora_health",)),

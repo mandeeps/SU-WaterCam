@@ -139,7 +139,7 @@ output fell to about 4.3 V at the 1.2 A of a capture cycle.
   is designed to do this, and unit 007 recovered this way through a winter. A
   V50 that stayed off is therefore unlikely to explain 006's six days.
 
-### Witty Pi behaviour
+### Witty Pi behavior
 
 - **The next wake was set about 55 s into each boot.** *Confirmed.*
   - **Why:** the daemon only sets alarms after `beforeScript.sh` finishes, and

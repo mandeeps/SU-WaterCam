@@ -252,7 +252,7 @@ def setup_warnings(mdot: bool, gpio5: Dict[str, str], wittypi_fw, timer_enabled:
 
 
 def send_lora_alert() -> bool:
-    """Transmit a minimal LoRa alert signalling health-check failure.
+    """Transmit a minimal LoRa alert signaling health-check failure.
 
     Sends timestamp, emergency_status=1, and health_status=0.
     Failure details (failures list, readings) are NOT transmitted —

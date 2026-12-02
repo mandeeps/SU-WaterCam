@@ -20,7 +20,7 @@ Never shuts down while
   sessions end on their own, at most 240 min; a file left "active" past its
   "until", as when remote-debug.service stopped mid-session, doesn't count),
 - `hold_awake` is true in runtime_config.json (bench work; the old flag file
-  /etc/watercam/hold-awake is still honoured), or
+  /etc/watercam/hold-awake is still honored), or
 - emergency mode is on and the unit is meant to stay up between captures
   (emergency_sleep false in runtime_config, or an emergency_frequency under
   tools/emergency_sleep.MIN_SLEEP_INTERVAL_MIN), until its deadline:
@@ -67,7 +67,7 @@ RUNTIME_CONFIG = os.path.join(REPO, "runtime_config.json")
 SESSION_STATE = os.path.join(REPO, "data", "remote_debug.json")
 GRACE_STATE = os.path.join(REPO, "data", "max_awake_grace.json")
 GRACE_MAX_MIN = 30
-HOLD_FLAG = "/etc/watercam/hold-awake"   # old switch, still honoured; hold_awake replaces it
+HOLD_FLAG = "/etc/watercam/hold-awake"   # old switch, still honored; hold_awake replaces it
 DEFAULT_MAX_MINUTES = 60
 # Same default as RuntimeParameterManager.EMERGENCY_MAX_HOURS and call_shutdown()
 EMERGENCY_DEFAULT_HOURS = 24

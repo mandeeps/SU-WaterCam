@@ -77,7 +77,7 @@ def full_send_due(hours: float, state_path: Optional[str] = None,
 
 
 def _position_change(cur: Any, prev: Any) -> Optional[float]:
-    """Metres between two [lat, lon, ...] positions, or None if they aren't comparable."""
+    """Meters between two [lat, lon, ...] positions, or None if they aren't comparable."""
     try:
         from tools.gps_home import distance_m
         return distance_m(float(prev[0]), float(prev[1]), float(cur[0]), float(cur[1]))

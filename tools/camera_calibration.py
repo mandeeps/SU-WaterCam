@@ -212,7 +212,7 @@ def calibrate_camera(image_dir: str, save_path: str = "calibration.json",
 
     board_w, board_h, square_size_m:
         If provided, override module-level BOARD_W, BOARD_H, SQUARE_SIZE_M
-        (interior corners and square size in metres).
+        (interior corners and square size in meters).
     """
     bw = int(board_w) if board_w is not None else BOARD_W
     bh = int(board_h) if board_h is not None else BOARD_H

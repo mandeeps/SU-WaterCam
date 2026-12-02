@@ -53,7 +53,7 @@ ENABLED_KEY = "camera_flood_detection_enabled"
 DEFAULT_AREA_THRESHOLD = 10
 #: Consecutive captures that must meet a flag's condition before it is raised
 CONFIRM_CAPTURES = 2
-#: Mean grey level (0-255) of the RGB frame outside which its mask is not used
+#: Mean gray level (0-255) of the RGB frame outside which its mask is not used
 #: for flood decisions. A first guess to tune from field captures.
 MIN_BRIGHTNESS = 40
 MAX_BRIGHTNESS = 225
@@ -91,7 +91,7 @@ def mask_water_percent(dirname: str) -> Optional[int]:
 
 
 def frame_brightness(dirname: str) -> Optional[float]:
-    """Mean grey level (0-255) of the capture's RGB frame, or None if it has none."""
+    """Mean gray level (0-255) of the capture's RGB frame, or None if it has none."""
     try:
         names = sorted(n for n in os.listdir(dirname) if n.endswith("-NIR-OFF.jpg"))
     except OSError:

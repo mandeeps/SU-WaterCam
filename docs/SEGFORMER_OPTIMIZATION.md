@@ -485,7 +485,7 @@ segformer()
 
 This requires extracting the thermal registration step as a separate
 finalizer that runs after both branches complete. In TickTalkPython,
-this can be modelled with a branching graph topology rather than a linear
+this can be modeled with a branching graph topology rather than a linear
 chain.
 
 ---
