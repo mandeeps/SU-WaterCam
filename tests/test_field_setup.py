@@ -223,7 +223,7 @@ def test_heading_is_skipped_without_rtk(env):
 
 def _camera(size, color=None, pattern=True):
     def take(argv):
-        out = argv[argv.index("-o") + 1]
+        out = argv[-1]
         img = Image.new("RGB", size, color or (120, 140, 110))
         if pattern:
             px = img.load()
@@ -236,32 +236,103 @@ def _camera(size, color=None, pattern=True):
 
 
 def test_reference_photo_passes_and_flags_problems(env):
-    good = FakeRunner([("rpicam-still", _camera((2592, 1944)), 0)] + NODE)
+    good = FakeRunner([("take_reference_photo.py", _camera((2592, 1944)), 0)] + NODE)
     ctx, _ = ctx_for([], good)
     r = fs.step_reference_photo(ctx)
     assert r.status == "pass", r.message
     assert r.values["reference_photo_size"] == [2592, 1944]
-    assert "--width 2592 --height 1944" in good.ran("rpicam-still")[0]
-    # the photo is taken with the IR-cut filter in, and the pin released afterwards
-    order = [c for c in good.calls if "pinctrl" in c or "rpicam-still" in c]
-    assert order == ["pinctrl set 21 op dl", order[1], "pinctrl set 21 ip"] and "rpicam-still" in order[1]
+    # taken by the pipeline-style helper (filter in, exposure locked), not rpicam-still
+    assert len(good.ran("take_reference_photo.py")) == 1
+    assert not good.ran("rpicam-still") and not good.ran("pinctrl")
 
-    small = FakeRunner([("rpicam-still", _camera((1640, 1232)), 0)] + NODE)
+    small = FakeRunner([("take_reference_photo.py", _camera((1640, 1232)), 0)] + NODE)
     ctx, _ = ctx_for([], small)
     r = fs.step_reference_photo(ctx)
     assert r.status == "warn" and "1640x1232" in r.message
 
-    dark = FakeRunner([("rpicam-still", _camera((2592, 1944), (3, 3, 3), pattern=False), 0)] + NODE)
+    dark = FakeRunner([("take_reference_photo.py", _camera((2592, 1944), (3, 3, 3), pattern=False), 0)] + NODE)
     ctx, _ = ctx_for([], dark)
     r = fs.step_reference_photo(ctx)
     assert r.status == "warn" and "black" in r.message
+
+
+def test_reference_photo_records_the_exposure_and_reports_a_camera_error(env):
+    shot = json.dumps({"path": "x", "size": [2592, 1944], "exposure_us": 3000, "analogue_gain": 1.0})
+
+    def take(argv):
+        _camera((2592, 1944))(argv)
+        return shot + "\n"
+    ctx, _ = ctx_for([], FakeRunner([("take_reference_photo.py", take, 0)] + NODE))
+    r = fs.step_reference_photo(ctx)
+    assert r.values["reference_photo_exposure_us"] == 3000 and r.values["reference_photo_gain"] == 1.0
+
+    broken = FakeRunner([("take_reference_photo.py", "", 1)] + NODE)
+    ctx, _ = ctx_for([], broken)
+    assert fs.step_reference_photo(ctx).status == "fail"
+
+
+def test_reference_photo_helper_uses_the_pipeline_camera_setup(tmp_path, monkeypatch):
+    """tools/take_reference_photo.py: filter in, warmup, exposure locked, pin released."""
+    import types
+    log = []
+
+    class Cam:
+        def create_still_configuration(self, main):
+            log.append(("config", main))
+            return "cfg"
+
+        def configure(self, c):
+            log.append("configure")
+
+        def start(self):
+            log.append("start")
+
+        def capture_metadata(self):
+            return {"ColourGains": (1.5, 1.8), "ExposureTime": 3000, "AnalogueGain": 1.0}
+
+        def set_controls(self, c):
+            log.append(("controls", c))
+
+        def capture_file(self, path):
+            log.append(("capture", path))
+
+        def stop(self):
+            log.append("stop")
+
+        def close(self):
+            log.append("close")
+
+    class Pin:
+        def __init__(self, n):
+            log.append(("pin", n))
+
+        def off(self):
+            log.append("pin low")
+
+        def close(self):
+            log.append("pin released")
+    monkeypatch.setitem(sys.modules, "picamera2", types.SimpleNamespace(Picamera2=Cam))
+    monkeypatch.setitem(sys.modules, "gpiozero", types.SimpleNamespace(LED=Pin))
+    from tools import take_reference_photo as trp
+    monkeypatch.setattr(trp.time, "sleep", lambda s: None)
+    out = str(tmp_path / "r.jpg")
+    info = trp.take(out)
+    assert ("config", {"format": "RGB888", "size": (2592, 1944)}) in log
+    assert ("pin", 21) in log and log.index("pin low") < log.index(("capture", out))
+    ctrl = [c for c in log if isinstance(c, tuple) and c[0] == "controls"][0][1]
+    assert ctrl["AeEnable"] is False and ctrl["ExposureTime"] == 3000 and ctrl["AwbEnable"] is False
+    assert log.index(("controls", ctrl)) < log.index(("capture", out))
+    assert log[-1] == "pin released" and info["exposure_us"] == 3000
+
+    monkeypatch.setattr(trp, "take", lambda p: (_ for _ in ()).throw(RuntimeError("no camera")))
+    assert trp.main([out]) == 1 and trp.main([]) == 2
 
 
 def test_reference_photo_refuses_while_the_capture_service_runs(env):
     busy = FakeRunner([("is-active ticktalk", "active\n", 0)] + NODE)
     ctx, _ = ctx_for([], busy)
     assert fs.step_reference_photo(ctx).status == "fail"
-    assert not busy.ran("rpicam-still")
+    assert not busy.ran("take_reference_photo.py")
 
 
 class FakeTx:
@@ -422,7 +493,7 @@ def test_wifi_job_reports_a_reachable_site_network(tmp_path, monkeypatch):
 def test_a_full_dry_run_rehearsal_changes_nothing(env, monkeypatch):
     # Default ON off: finish would set it, so the dry run must say so and not run i2cset
     regs = {7: 0, 17: 0, 21: 70, 41: 0, 47: 10}
-    runner = FakeRunner([("rpicam-still", _camera((2592, 1944)), 0), ("--mode log", "cal=3/3/3/3\n", 124),
+    runner = FakeRunner([("take_reference_photo.py", _camera((2592, 1944)), 0), ("--mode log", "cal=3/3/3/3\n", 124),
                          ("connection show", "Pixel hotspot:802-11-wireless\n", 0)] + _wittypi_rules(regs) + NODE)
     monkeypatch.setattr(fs, "WIGGLE_S", 0.05)
     real_init = fs.Context.__init__

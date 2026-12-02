@@ -1349,10 +1349,9 @@ This is needed for the georeferencing process
   of the running unit stopped every I2C device (Witty Pi, IMU, AHT20) from answering until it was unplugged.
   Work over Tailscale through the setup hotspot; if I2C devices go missing with an adapter attached, unplug it
   first.
-- **Judge the view from a capture, not an auto-exposure still.** On some units `rpicam-still` with default auto
-  exposure washes out completely (SU-WaterCam #357; remove this note once it is fixed); a fixed exposure
-  (`--shutter 3000 --gain 1`) or a capture's NIR-OFF frame shows the real view. Re-aim away from branches close
-  to the lens.
+- **Judge the view from the reference photo or a capture, not an `rpicam-still` auto-exposure still.** On some
+  units `rpicam-still` with default auto exposure washes out completely (SU-WaterCam #357). The setup program's
+  reference photo now uses the capture's own exposure handling. Re-aim away from branches close to the lens.
 - **Check the first capture's mask,** not just that it ran. The 5-band iter_100 checkpoint can give masks along
   the frame edges and scattered specks; the team chooses the model per unit (the RGB `segformer_type_pool`
   model is set with a `segformer_daemon` drop-in, as on 006), and the dashboard shows which one a unit runs
@@ -1439,22 +1438,22 @@ frame from this camera, so take it exactly as below.
    sudo systemctl stop ticktalk.service
    ```
 
-2. Take a full-resolution frame, the size the capture workflow uses, with the
-   IR-cut filter in (GPIO 21 low) so it is a normal color photo. Left alone the
-   pin is pulled high and the filter is out, which tints the photo with
-   near-infrared. `tools/field_setup.py` does all of this for you.
+2. Take a full-resolution frame, the size the capture workflow uses, the way the
+   capture takes its NIR-OFF frame: IR-cut filter in (GPIO 21 low) so it is a
+   normal color photo, a short wait for auto exposure and white balance to
+   settle, then both locked for the shot. `tools/take_reference_photo.py` does
+   this (`tools/field_setup.py` runs it for you). Don't use `rpicam-still` with
+   default auto exposure: on some units it washes out completely (#357).
 
    ```bash
-   pinctrl set 21 op dl && sleep 0.5
-   rpicam-still --nopreview --width 2592 --height 1944 -o ~/reference.jpg
-   pinctrl set 21 ip
+   venv/bin/python tools/take_reference_photo.py ~/reference.jpg
    ```
 
-   Keep the 4:3 shape. A smaller 4:3 size also works (the dashboard scales the
-   calibration), but a 16:9 size is a cropped view: the dashboard then
-   stretches the water map over it, and the water toward the edges is drawn
-   off by a few percent. `rpicam-still` applies no lens correction, which is
-   what the dashboard expects.
+   Keep the 4:3 shape (the helper uses the capture's 2592x1944). A smaller 4:3
+   size also works (the dashboard scales the calibration), but a 16:9 size is a
+   cropped view: the dashboard then stretches the water map over it, and the
+   water toward the edges is drawn off by a few percent. The photo has no lens
+   correction, which is what the dashboard expects.
 
 3. Copy it to your computer (`scp <hostname>:reference.jpg .` over Tailscale)
    and look at it: the view the camera will monitor, in focus.

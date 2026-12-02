@@ -334,8 +334,9 @@ position of a surveyed point near the middle of the camera's view.
 
 ### Step 10: Reference photo
 
-The unit takes one full-size photo. The dashboard draws its water maps on top of
-this photo, so it must show the view clearly.
+The unit takes one full-size photo, the same way it takes its normal photos
+(about 3 seconds for the camera to settle first). The dashboard draws its water
+maps on top of this photo, so it must show the view clearly.
 
 It warns you if the photo is nearly black (lens covered, too dark), nearly white
 (pointing at the sky or sun) or blurred (fogged window). Fix the cause, then
