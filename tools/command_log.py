@@ -11,6 +11,18 @@ every copy. Applied frames are remembered by (seq, hash of the frame) for
 KEEP_S, the last MAX_ENTRIES of them; seq 0 is a frame typed by hand, applied
 every time and never remembered.
 
+The window is long on purpose: the server resends a command for up to 24 h
+(API app/commands.py, DEFAULT_TTL), and a copy that waited in the ChirpStack
+queue (a gateway outage) can arrive days later; within KEEP_S it is only acked
+again, not applied a second time. MAX_ENTRIES bounds the window too: an entry
+is forgotten after 64 newer applied commands, even within KEEP_S.
+
+This relies on the server not giving this device a seq again while the node
+may remember it: the server counts seq per device and doesn't reuse one for
+8 days (API PR #313). A server that counted seq fleet-wide (1-255 over all
+units) could reuse it within a week, and an identical frame (emergency on,
+`21 91 00`, a second time) was then acked as a resend and not applied.
+
 Acks for commands that came over IP go to POST /ip/ack at once; the ones that
 couldn't be posted are kept here and sent with the next IP uplink
 (tools/transmit_ip.py).
@@ -30,6 +42,7 @@ APPLIED_FILE = os.path.join(_REPO_ROOT, "data", "applied_commands.json")
 PENDING_ACKS_FILE = os.path.join(_REPO_ROOT, "data", "pending_acks.json")
 
 MAX_ENTRIES = 64
+#: Covers resends and late queued LoRa copies; the server doesn't reuse a seq within it
 KEEP_S = 7 * 86400
 MAX_PENDING_ACKS = 64
 

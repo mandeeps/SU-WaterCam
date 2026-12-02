@@ -37,6 +37,19 @@ class TestCommandLog:
         assert command_log.seen(bytes.fromhex("08109032"), path=p) is None    # same blocks, other seq
         assert command_log.seen(bytes.fromhex("07109033"), path=p) is None    # same seq, other blocks
 
+    def test_identical_frame_is_a_resend_for_7_days_then_new(self, tmp_path):
+        """The server resends for 24 h, and a queued LoRa copy can come days later:
+        the same seq and bytes within 7 days are only acked again. The server
+        doesn't reuse a device's seq for 8 days, so after 7 days it is a new command.
+        """
+        p = str(tmp_path / "applied.json")
+        frame = bytes.fromhex("01219100")                                       # emergency on
+        command_log.record(frame, 0, now=0.0, path=p)
+        assert command_log.seen(frame, now=24 * 3600.0, path=p) == 0            # a resend
+        assert command_log.seen(frame, now=6.9 * 86400, path=p) == 0            # a late queued copy
+        assert command_log.seen(frame, now=7 * 86400 + 1.0, path=p) is None     # a new command
+        assert command_log.KEEP_S == 7 * 86400
+
     def test_forgotten_after_keep_s(self, tmp_path):
         p = str(tmp_path / "applied.json")
         command_log.record(self.FRAME, 0, now=1000.0, path=p)
