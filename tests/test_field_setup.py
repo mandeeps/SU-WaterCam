@@ -891,12 +891,30 @@ def test_finish_offers_to_restore_the_parked_schedule(env, monkeypatch):
 
 def test_finish_leaves_the_schedule_alone_when_one_is_installed(env, monkeypatch):
     runner = _finish_env(env, monkeypatch)
-    (env / "wittypi" / "schedule.wpi").write_text("MINE\n")
+    mine = "# the dashboard's\n" + WPI
+    (env / "wittypi" / "schedule.wpi").write_text(mine)
     (env / "wittypi" / "schedule.wpi.deploy").write_text(WPI)
     ctx, ui = ctx_for(["n", "n"], runner)
     res = fs.step_finish(ctx)
-    assert (env / "wittypi" / "schedule.wpi").read_text() == "MINE\n"
+    assert (env / "wittypi" / "schedule.wpi").read_text() == mine
     assert res.values["schedule"] == "installed" and not any("Restore the parked" in o for o in ui.output)
+
+
+def test_finish_treats_a_damaged_installed_schedule_as_missing(env, monkeypatch):
+    runner = _finish_env(env, monkeypatch)
+    (env / "wittypi" / "schedule.wpi").write_text("")
+    (env / "wittypi" / "schedule.wpi.deploy").write_text(WPI)
+    ctx, ui = ctx_for(["n", "y", "n"], runner)       # no dashboard schedule; restore; no hotspot
+    res = fs.step_finish(ctx)
+    assert any("empty or damaged" in o for o in ui.output)
+    assert res.values["schedule"] == "restored" and (env / "wittypi" / "schedule.wpi").read_text() == WPI
+
+
+def test_a_failure_with_no_detail_is_reported_as_failed(env):
+    runner = FakeRunner([("nmcli", "", 1)])
+    ctx, ui = ctx_for([], runner)
+    assert not ctx.change("do a thing", ["sudo", "nmcli", "x"], privilege_hint=True)
+    assert any("FAILED: do a thing" in line for line in ui.output)
 
 
 def test_finish_says_clearly_when_the_unit_ends_with_no_schedule(env, monkeypatch):

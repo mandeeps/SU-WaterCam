@@ -306,7 +306,7 @@ class Context:
             entry["ok"] = ok
             if detail:
                 entry["detail"] = detail
-            if not ok and privilege_hint and argv is not None and NEEDS_PRIVILEGES.search(detail):
+            if not ok and privilege_hint and argv is not None and NEEDS_PRIVILEGES.search(detail or ""):
                 entry["not_done"] = "needs privileges"
                 self.ui.say(f"  not done (needs privileges): {what}")
                 self.ui.say("  To do it yourself, run: " + " ".join(shlex.quote(a) for a in argv))
@@ -1238,8 +1238,10 @@ def ensure_schedule(ctx: Context) -> str:
     mode), offers to restore it (#358)."""
     ui = ctx.ui
     from tools import witty_pi_4 as wp4
-    if os.path.exists(schedule_file()):
+    if wp4._usable_schedule(schedule_file()):
         return "installed"
+    if os.path.exists(schedule_file()):
+        ui.say("  The installed schedule (schedule.wpi) is empty or damaged.")
     parked = parked_schedule()
     usable = wp4._usable_schedule(parked)
     if usable:
