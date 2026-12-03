@@ -234,3 +234,13 @@ def test_shutdown_takes_owed_cellular_down_before_the_gps_wait():
         except SystemExit as e:
             assert e.code == 0
     assert order == ["down", "gps"]
+
+
+def test_a_failed_count_is_not_an_arrival():
+    from unittest.mock import patch
+    import ticktalk_main as tm
+    calls = []
+    with patch("tools.lora_runtime_integration.get_runtime_manager", side_effect=RuntimeError("busy")), \
+         patch.object(wake_gate, "arrived", lambda: calls.append(1)):
+        tm.call_shutdown.__wrapped__({"status": "ok"})
+    assert calls == []

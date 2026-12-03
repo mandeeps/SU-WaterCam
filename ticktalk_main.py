@@ -1135,9 +1135,11 @@ def call_shutdown(state):
         emergency_since = result.get('emergency_since')
         emergency_max_hours = result.get('emergency_max_hours', emergency_max_hours)
         print(f"\n Iteration: {new_count} \n")
+        # Counted only when the count went up: an uncounted pass leaves the gate a
+        # capture still out, so after STUCK_S another one starts and counts again
+        wake_gate.arrived()
     except Exception as e:
         print(f"⚠️ Failed to update iteration count: {e}")
-    wake_gate.arrived()
 
     # Emergency mode captures every emergency_frequency minutes, sleeping in
     # between (tools/emergency_sleep.py), and moves the Witty Pi shutdown alarm
