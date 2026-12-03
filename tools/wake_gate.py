@@ -16,6 +16,12 @@ new one only while the wake still needs it:
   the limit does not shut down (a remote access session keeping the unit up,
   emergency mode just turned off), so a later iteration asks again.
 
+A capture that hangs before call_shutdown() (a wedged upload or lock) would
+otherwise hold the wake open: the gate skips every later firing, the count never
+reaches the limit, and the skipped firings keep systemd's watchdog fed. So when a
+capture is still out and nothing has started or reached call_shutdown() for
+STUCK_S, one more starts, whose call_shutdown() counts as before the gate.
+
 A skipped iteration still flows through the graph, as SKIP in place of its
 directory: every step passes it on at once and call_shutdown() doesn't count it.
 Blocking in get_time instead would tie up the runtime's worker threads, which
@@ -36,6 +42,7 @@ the next wake). call_shutdown() takes it down before powering off.
 import json
 import os
 import sys
+import time
 from typing import Callable, Dict, Optional, Tuple
 
 _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -50,6 +57,8 @@ STATE_PATH = "/tmp/watercam-wake-gate.json"
 CONFIG_PATH = os.path.join(_REPO, "runtime_config.json")
 #: What get_time returns in place of a directory for an iteration the gate skips.
 SKIP = "skip:wake-captures-done"
+#: A capture still out with no start or arrival for this long counts as stuck.
+STUCK_S = 300
 
 
 def is_skip(value) -> bool:
@@ -58,20 +67,24 @@ def is_skip(value) -> bool:
 
 
 def _fresh(boot_id: Optional[str], base: int = 0) -> Dict:
-    return {"boot_id": boot_id, "base": base, "started": 0, "arrived": 0, "extra": 0}
+    return {"boot_id": boot_id, "base": base, "started": 0, "arrived": 0, "extra": 0, "last": 0}
 
 
-def _load(path: str, boot_id: Optional[str]) -> Dict:
+def _load(path: str, boot_id: Optional[str], base: int = 0) -> Dict:
+    """The state, or a fresh one counted from base (the iteration_count reached so
+    far) if it is missing, unreadable or from another boot."""
     try:
         with open(path) as f:
             st = json.load(f)
     except (OSError, ValueError):
-        return _fresh(boot_id)
+        return _fresh(boot_id, base)
     if not isinstance(st, dict) or st.get("boot_id") != boot_id:
-        return _fresh(boot_id)
+        return _fresh(boot_id, base)
     for k in ("base", "started", "arrived", "extra"):
         if not isinstance(st.get(k), int) or st[k] < 0:
             st[k] = 0
+    if not isinstance(st.get("last"), (int, float)):
+        st["last"] = 0
     return st
 
 
@@ -86,18 +99,24 @@ def _read_config() -> Dict:
     return config_io.read_json(CONFIG_PATH)
 
 
-def _settings(read_config: Optional[Callable[[], Dict]] = None) -> Tuple[bool, int]:
-    """(open, limit): open when every iteration should capture (emergency mode, or
-    automatic shutdown off); limit is shutdown_iteration_limit."""
+def _count(cfg: Dict) -> int:
+    n = cfg.get("iteration_count", 0)
+    return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
+
+
+def _settings(read_config: Optional[Callable[[], Dict]] = None) -> Tuple[bool, int, int]:
+    """(open, limit, count): open when every iteration should capture (emergency
+    mode, or automatic shutdown off); limit is shutdown_iteration_limit; count is
+    iteration_count, the base for a state that has to start over."""
     try:
         cfg = (read_config or _read_config)()
     except Exception:   # noqa: BLE001 - unreadable config: behave as before the gate
-        return True, DEFAULT_SHUTDOWN_LIMIT
+        return True, DEFAULT_SHUTDOWN_LIMIT, 0
     limit = cfg.get("shutdown_iteration_limit", DEFAULT_SHUTDOWN_LIMIT)
     if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
         limit = DEFAULT_SHUTDOWN_LIMIT
     open_ = bool(cfg.get("emergency_mode")) or cfg.get("auto_shutdown_enabled", True) is False
-    return open_, limit
+    return open_, limit, _count(cfg)
 
 
 def _allowed(st: Dict, limit: int) -> int:
@@ -112,9 +131,7 @@ def reset(path: Optional[str] = None, boot_id: Optional[str] = None,
     path = path or STATE_PATH
     boot_id = boot_id if boot_id is not None else config_io.current_boot_id()
     try:
-        cfg = (read_config or _read_config)()
-        base = cfg.get("iteration_count", 0)
-        base = base if isinstance(base, int) and not isinstance(base, bool) and base > 0 else 0
+        base = _count((read_config or _read_config)())
     except Exception:   # noqa: BLE001
         base = 0
     with config_io.locked(path):
@@ -122,27 +139,36 @@ def reset(path: Optional[str] = None, boot_id: Optional[str] = None,
 
 
 def start(path: Optional[str] = None, read_config: Optional[Callable[[], Dict]] = None,
-          boot_id: Optional[str] = None) -> Tuple[bool, str]:
+          boot_id: Optional[str] = None, clock: Callable[[], float] = time.time) -> Tuple[bool, str]:
     """Whether the iteration get_time is starting should capture; (capture, why).
     Counts it when it does. Any failure here lets the capture go ahead."""
     path = path or STATE_PATH
     try:
         boot_id = boot_id if boot_id is not None else config_io.current_boot_id()
-        open_, limit = _settings(read_config)
+        open_, limit, count = _settings(read_config)
+        now = clock()
         with config_io.locked(path):
-            st = _load(path, boot_id)
+            st = _load(path, boot_id, count)
             allowed = _allowed(st, limit)
+            why = f"capture {st['started'] + 1}" + ("" if open_ else f" of {allowed}")
             if not open_ and st["started"] >= allowed:
-                return False, (f"this wake's {allowed} capture(s) have started "
-                               f"({st['arrived']} finished); no new capture")
+                idle = now - st["last"]
+                if not (st["started"] > st["arrived"] and idle >= STUCK_S):
+                    return False, (f"this wake's {allowed} capture(s) have started "
+                                   f"({st['arrived']} finished); no new capture")
+                st["extra"] += 1
+                why = (f"a capture has not finished and nothing has moved for {idle / 60:.0f} min: "
+                       f"starting one more so the wake can still shut down")
             st["started"] += 1
+            st["last"] = now
             _save(path, st)
-            return True, f"capture {st['started']}" + ("" if open_ else f" of {allowed}")
+            return True, why
     except Exception as e:   # noqa: BLE001
         return True, f"wake gate unavailable ({e}); capturing"
 
 
-def arrived(path: Optional[str] = None, boot_id: Optional[str] = None) -> None:
+def arrived(path: Optional[str] = None, boot_id: Optional[str] = None,
+            clock: Callable[[], float] = time.time) -> None:
     """A capturing iteration reached call_shutdown()."""
     path = path or STATE_PATH
     try:
@@ -150,6 +176,7 @@ def arrived(path: Optional[str] = None, boot_id: Optional[str] = None) -> None:
         with config_io.locked(path):
             st = _load(path, boot_id)
             st["arrived"] += 1
+            st["last"] = clock()
             _save(path, st)
     except Exception:   # noqa: BLE001
         pass
@@ -162,9 +189,9 @@ def allow_one_more(path: Optional[str] = None, read_config: Optional[Callable[[]
     path = path or STATE_PATH
     try:
         boot_id = boot_id if boot_id is not None else config_io.current_boot_id()
-        _, limit = _settings(read_config)
+        _, limit, count = _settings(read_config)
         with config_io.locked(path):
-            st = _load(path, boot_id)
+            st = _load(path, boot_id, count)
             st["extra"] = max(st["extra"], st["started"] + 1 - _allowed(dict(st, extra=0), limit))
             _save(path, st)
     except Exception:   # noqa: BLE001
@@ -179,11 +206,11 @@ def more_uploads_expected(path: Optional[str] = None, read_config: Optional[Call
     path = path or STATE_PATH
     try:
         boot_id = boot_id if boot_id is not None else config_io.current_boot_id()
-        open_, limit = _settings(read_config)
+        open_, limit, count = _settings(read_config)
         if open_:
             return False
         with config_io.locked(path):
-            st = _load(path, boot_id)
+            st = _load(path, boot_id, count)
         return st["arrived"] + 1 < _allowed(st, limit)
     except Exception:   # noqa: BLE001
         return False

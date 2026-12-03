@@ -1087,6 +1087,24 @@ def call_shutdown(state):
         except Exception as e:
             print(f"⚠️ GPS window wait failed: {e}")
 
+    def _take_down_owed_cellular():
+        # Cellular left up for a later upload of this wake (#359) goes down before
+        # the GPS window wait, so Tailscale doesn't use data while the unit waits
+        try:
+            from tools.transmit_ip import IPTransmitter, take_down_owed_cellular
+            _tx = IPTransmitter()
+            try:
+                if take_down_owed_cellular(_tx.cellular_connection):
+                    print(f"📶 {_tx.cellular_connection} taken down before the wait")
+            finally:
+                _tx.close()
+        except Exception as e:
+            print(f"⚠️ Cellular teardown before the wait failed: {e}")
+
+    def _before_emergency_arm():
+        _take_down_owed_cellular()
+        _wait_for_gps_window()
+
     # One heartbeat per iteration for ticktalk.service's WatchdogSec (#208)
     try:
         from tools.systemd_watchdog import heartbeat, note_progress
@@ -1160,7 +1178,7 @@ def call_shutdown(state):
         # schedule's next slot, hours away at night
         try:
             from tools.emergency_sleep import prepare as prepare_emergency_sleep
-            sleep = prepare_emergency_sleep(before_arm=_wait_for_gps_window)
+            sleep = prepare_emergency_sleep(before_arm=_before_emergency_arm)
         except Exception as e:
             print(f"⚠️ Emergency sleep check failed: {e}")
             sleep = {"action": "stay", "why": str(e)}
@@ -1190,18 +1208,7 @@ def call_shutdown(state):
             return _one_more("kept_awake_by_downlink")
         print(f"\n🚨 SHUTDOWN TRIGGERED: {new_count} iterations >= {shutdown_limit} limit\n")
 
-    # Cellular left up for a later upload of this wake (#359) goes down now, before
-    # the GPS window wait, so Tailscale doesn't use data while the unit waits
-    try:
-        from tools.transmit_ip import IPTransmitter, take_down_owed_cellular
-        _tx = IPTransmitter()
-        try:
-            if take_down_owed_cellular(_tx.cellular_connection):
-                print(f"📶 {_tx.cellular_connection} taken down before shutting down")
-        finally:
-            _tx.close()
-    except Exception as e:
-        print(f"⚠️ Cellular teardown before shutdown failed: {e}")
+    _take_down_owed_cellular()
     # A GPS window that opened late in the wake runs to its end (a no-op if
     # the emergency path above already waited)
     _wait_for_gps_window()

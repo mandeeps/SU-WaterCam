@@ -55,6 +55,39 @@ def test_restart_within_a_boot_starts_only_the_owed_captures(tmp_path):
     assert _starts(2, kw) == [True, False]
 
 
+def test_a_stuck_capture_lets_one_more_start(tmp_path):
+    path, kw = _gate(tmp_path, shutdown_iteration_limit=3)
+    wake_gate.reset(path=path, boot_id="boot-a", read_config=kw["read_config"])
+    t = [1000.0]
+    clock = lambda: t[0]                                       # noqa: E731
+    assert [wake_gate.start(clock=clock, **kw)[0] for _ in range(3)] == [True] * 3
+    wake_gate.arrived(path=path, boot_id="boot-a", clock=clock)
+    wake_gate.arrived(path=path, boot_id="boot-a", clock=clock)  # capture 3 hangs
+    t[0] += wake_gate.STUCK_S - 1
+    assert wake_gate.start(clock=clock, **kw)[0] is False
+    t[0] += 1
+    capture, why = wake_gate.start(clock=clock, **kw)
+    assert capture and "shut down" in why
+    assert wake_gate.start(clock=clock, **kw)[0] is False      # one at a time
+
+
+def test_waiting_after_every_capture_finished_is_not_stuck(tmp_path):
+    path, kw = _gate(tmp_path)
+    wake_gate.reset(path=path, boot_id="boot-a", read_config=kw["read_config"])
+    t = [1000.0]
+    clock = lambda: t[0]                                       # noqa: E731
+    for _ in range(2):
+        wake_gate.start(clock=clock, **kw)
+        wake_gate.arrived(path=path, boot_id="boot-a", clock=clock)
+    t[0] += 3600                                               # the GPS window wait
+    assert wake_gate.start(clock=clock, **kw)[0] is False
+
+
+def test_lost_state_counts_from_iteration_count(tmp_path):
+    path, kw = _gate(tmp_path, iteration_count=1)              # no reset: the file vanished
+    assert _starts(2, kw) == [True, False]
+
+
 def test_state_from_another_boot_counts_as_empty(tmp_path):
     path, kw = _gate(tmp_path)
     with open(path, "w") as f:
