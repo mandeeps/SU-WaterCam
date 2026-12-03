@@ -58,6 +58,8 @@ CONFIG_PATH = os.path.join(_REPO, "runtime_config.json")
 #: What get_time returns in place of a directory for an iteration the gate skips.
 SKIP = "skip:wake-captures-done"
 #: A capture still out with no start or arrival for this long counts as stuck.
+#: Timed on the monotonic clock (system-wide, from boot): the wall clock can be
+#: stepped mid-wake (tools/transmit_ip.correct_clock, network or GPS time).
 STUCK_S = 300
 
 
@@ -84,7 +86,7 @@ def _load(path: str, boot_id: Optional[str], base: int = 0) -> Dict:
         if not isinstance(st.get(k), int) or st[k] < 0:
             st[k] = 0
     if not isinstance(st.get("last"), (int, float)):
-        st["last"] = 0
+        st["last"] = 0      # unknown (a state from an earlier version): start() times from now
     return st
 
 
@@ -139,7 +141,7 @@ def reset(path: Optional[str] = None, boot_id: Optional[str] = None,
 
 
 def start(path: Optional[str] = None, read_config: Optional[Callable[[], Dict]] = None,
-          boot_id: Optional[str] = None, clock: Callable[[], float] = time.time) -> Tuple[bool, str]:
+          boot_id: Optional[str] = None, clock: Callable[[], float] = time.monotonic) -> Tuple[bool, str]:
     """Whether the iteration get_time is starting should capture; (capture, why).
     Counts it when it does. Any failure here lets the capture go ahead."""
     path = path or STATE_PATH
@@ -152,6 +154,9 @@ def start(path: Optional[str] = None, read_config: Optional[Callable[[], Dict]] 
             allowed = _allowed(st, limit)
             why = f"capture {st['started'] + 1}" + ("" if open_ else f" of {allowed}")
             if not open_ and st["started"] >= allowed:
+                if not st["last"]:
+                    st["last"] = now
+                    _save(path, st)
                 idle = now - st["last"]
                 if not (st["started"] > st["arrived"] and idle >= STUCK_S):
                     return False, (f"this wake's {allowed} capture(s) have started "
@@ -168,13 +173,15 @@ def start(path: Optional[str] = None, read_config: Optional[Callable[[], Dict]] 
 
 
 def arrived(path: Optional[str] = None, boot_id: Optional[str] = None,
-            clock: Callable[[], float] = time.time) -> None:
+            clock: Callable[[], float] = time.monotonic,
+            read_config: Optional[Callable[[], Dict]] = None) -> None:
     """A capturing iteration reached call_shutdown()."""
     path = path or STATE_PATH
     try:
         boot_id = boot_id if boot_id is not None else config_io.current_boot_id()
+        _, _, count = _settings(read_config)
         with config_io.locked(path):
-            st = _load(path, boot_id)
+            st = _load(path, boot_id, count)
             st["arrived"] += 1
             st["last"] = clock()
             _save(path, st)

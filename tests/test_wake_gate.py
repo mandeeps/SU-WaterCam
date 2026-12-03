@@ -83,6 +83,24 @@ def test_waiting_after_every_capture_finished_is_not_stuck(tmp_path):
     assert wake_gate.start(clock=clock, **kw)[0] is False
 
 
+def test_an_earlier_versions_state_is_not_stuck_at_once(tmp_path):
+    path, kw = _gate(tmp_path)
+    with open(path, "w") as f:      # no "last": written before the stuck check existed
+        json.dump({"boot_id": "boot-a", "base": 0, "started": 2, "arrived": 1, "extra": 0}, f)
+    t = [5000.0]
+    clock = lambda: t[0]                                       # noqa: E731
+    assert wake_gate.start(clock=clock, **kw)[0] is False
+    t[0] += wake_gate.STUCK_S
+    assert wake_gate.start(clock=clock, **kw)[0] is True
+
+
+def test_arrival_after_a_lost_state_counts_from_iteration_count(tmp_path):
+    path, kw = _gate(tmp_path, iteration_count=2)              # the file vanished at the limit
+    wake_gate.arrived(path=path, boot_id="boot-a", read_config=kw["read_config"])
+    assert wake_gate.start(**kw)[0] is True                     # at least one, as after a restart
+    assert wake_gate.start(**kw)[0] is False
+
+
 def test_lost_state_counts_from_iteration_count(tmp_path):
     path, kw = _gate(tmp_path, iteration_count=1)              # no reset: the file vanished
     assert _starts(2, kw) == [True, False]
