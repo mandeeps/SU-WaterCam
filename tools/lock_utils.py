@@ -140,6 +140,19 @@ class CellularUsers:
         finally:
             os.close(fd)
 
+    def leave_keep_up(self, started):
+        """Release without taking cellular down: another upload of this wake comes
+        after this one (tools/wake_gate.py, #359). The teardown stays owed, so the
+        last upload (or call_shutdown, before powering off) takes it down."""
+        if started:
+            self._mark_owed()
+        fd, self._fd = self._fd, None
+        if fd is not None:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+
     def _finish(self, started, teardown):
         """Run the teardown if one is due, and clear the request only after it, so
         a teardown that raises leaves the request for the next upload."""

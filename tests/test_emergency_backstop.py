@@ -109,5 +109,5 @@ def test_alarm_parts_are_local_time():
 def test_each_emergency_iteration_rearms_the_backstop():
     src = (Path(__file__).resolve().parent.parent / "ticktalk_main.py").read_text()
     body = src[src.index("    if emergency_mode:\n        # Keep the hardware backstop"):]
-    body = body[:body.index('return "emergency_mode_active"')]
+    body = body[:body.index("\"emergency_mode_active\")")]
     assert "arm_emergency_backstop(emergency_since, emergency_max_hours)" in body

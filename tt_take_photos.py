@@ -28,6 +28,9 @@ def take_photo(directory: str, nir: str, picam2) -> str:
 def flir(directory):
     from os import makedirs, path, rename
     from glob import glob
+    from tools.wake_gate import is_skip
+    if is_skip(directory):
+        return None   # a skipped iteration (tools/wake_gate.py)
     import subprocess
     import time as _time
     from datetime import datetime
@@ -168,6 +171,9 @@ def flir(directory):
 
 @SQify
 def take_two_photos(trigger, directory):
+    from tools.wake_gate import is_skip
+    if is_skip(directory):
+        return None   # a skipped iteration (tools/wake_gate.py)
     try:
         from picamera2 import Picamera2
     except Exception:

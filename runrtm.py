@@ -151,6 +151,13 @@ def run_application_rtm(name,
                 _config_io.reset_iteration_count_once_per_boot(_cfg_path)
         except Exception as _e:
             print(f"Warning: could not reset iteration_count: {_e}")
+        # Count this runtime's captures afresh (tools/wake_gate.py, #354/#359), from
+        # the iteration_count just kept or reset
+        try:
+            from tools import wake_gate as _wake_gate
+            _wake_gate.reset()
+        except Exception as _e:
+            print(f"Warning: could not reset the wake gate: {_e}")
 
         graph = unpack_graph(pickled_graph_file_path)
         instantiate_graph_msg = Message(RuntimeMsg.InstantiateAndMapGraph,

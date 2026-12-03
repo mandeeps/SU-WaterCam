@@ -273,6 +273,15 @@ default 3 passes, expect about a minute more. The Witty Pi's ON window and
 
 `call_shutdown` runs once per pass.
 
+The graph's clock fires every 60 s, but a pass captures only while the wake still
+needs one (`tools/wake_gate.py`): in normal mode no more than
+`shutdown_iteration_limit` passes start, so a slow upload or a GPS window wait
+doesn't add captures. Later firings pass through without capturing, sending or
+counting. Emergency mode, or auto shutdown off, captures every time, and a pass at
+the limit that stays up (a command said to) lets one more start. A cellular
+session that worked stays up for the wake's next upload and goes down before the
+GPS window wait.
+
 1. It sends the systemd watchdog heartbeat and adds one to the pass count for
    this boot.
 2. Normal mode: when the count reaches `shutdown_iteration_limit` (default 3)
@@ -282,7 +291,8 @@ default 3 passes, expect about a minute more. The Witty Pi's ON window and
 3. Before powering off, `tools/last_downlink_check.py` picks up any command sent
    during the wake. A command can say to stay up (emergency mode on, a remote
    session).
-4. It waits for an open GPS window (`tools/gps_window.py`), finalizes any audio
+4. It takes down a cellular session left up for a later upload, waits for an
+   open GPS window (`tools/gps_window.py`), finalizes any audio
    segment, then runs `doas /usr/sbin/shutdown -h now`. The Witty Pi sees a
    normal halt and cuts power.
 5. **Emergency mode** changes this: the node captures every
