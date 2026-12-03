@@ -168,6 +168,9 @@ def lora_token_with_tracker(bitmap, sensor_tracker, dirname):
     fields that changed past the threshold since they were last sent, then the
     bitmap. If the mDot isn't joined, both are queued for store-and-forward.
     """
+    from tools.wake_gate import is_skip
+    if is_skip(dirname):
+        return dirname   # a skipped iteration (tools/wake_gate.py): nothing to send
 
     from tools.lora_handler_concurrent import (get_lora_handler, get_config_value, encode_compact_packet,
                                                encode_sensor_chunks, COMPACT_PACKET_SIZE, CHUNK_MIN_LIMIT,
@@ -848,6 +851,17 @@ def get_time(trigger):
     from datetime import datetime
     from os import path, makedirs, environ
     repo_root = environ.get("WATERCAM_REPO", "/home/pi/SU-WaterCam")
+    # Start a capture only while the wake still needs one (tools/wake_gate.py,
+    # #354/#359): the clock keeps firing every 60 s while uploads or the GPS
+    # window run. A skipped iteration passes SKIP down the graph, no directory
+    try:
+        from tools import wake_gate
+        capture, why = wake_gate.start()
+        if not capture:
+            print(f"⏸️ {why}")
+            return wake_gate.SKIP
+    except Exception as e:
+        print(f"⚠️ Wake gate check failed ({e}); capturing")
     try:
         from tools.capture_time import write_capture_time
         now = datetime.now()
@@ -889,6 +903,10 @@ def record_audio(trigger, directory):
     from tools.audio_recorder import get_audio_recorder
     from tools.lora_runtime_integration import get_parameter
     from tools.usb_power import acquire, wait_for_usb_mic
+    from tools.wake_gate import is_skip
+
+    if is_skip(directory):
+        return None
 
     try:
         from tools import gps_window
@@ -919,6 +937,9 @@ def coregistration(dirname, lepton_state, photo_state):
     from tools.coreg_multiple import coreg
     from tools.lock_utils import power_exclusive
     from tools.lock_utils import flock_deadline
+    from tools.wake_gate import is_skip
+    if is_skip(dirname):
+        return dirname
     print(f"\n running coreg on {dirname}\n")
     try:
         # a hung previous holder must not stall the graph (and shutdown) forever
@@ -958,6 +979,10 @@ def coregistration(dirname, lepton_state, photo_state):
 @SQify
 def segformer(filepath, coreg_state): # operate on coregistered image file
     import os
+
+    from tools.wake_gate import is_skip
+    if is_skip(filepath):
+        return filepath
 
     from tools.coreg_multiple import config as coreg_config
     from tools.lock_utils import power_exclusive
@@ -1062,6 +1087,24 @@ def call_shutdown(state):
         except Exception as e:
             print(f"⚠️ GPS window wait failed: {e}")
 
+    def _take_down_owed_cellular():
+        # Cellular left up for a later upload of this wake (#359) goes down before
+        # the GPS window wait, so Tailscale doesn't use data while the unit waits
+        try:
+            from tools.transmit_ip import IPTransmitter, take_down_owed_cellular
+            _tx = IPTransmitter()
+            try:
+                if take_down_owed_cellular(_tx.cellular_connection):
+                    print(f"📶 {_tx.cellular_connection} taken down before the wait")
+            finally:
+                _tx.close()
+        except Exception as e:
+            print(f"⚠️ Cellular teardown before the wait failed: {e}")
+
+    def _before_emergency_arm():
+        _take_down_owed_cellular()
+        _wait_for_gps_window()
+
     # One heartbeat per iteration for ticktalk.service's WatchdogSec (#208)
     try:
         from tools.systemd_watchdog import heartbeat, note_progress
@@ -1069,6 +1112,19 @@ def call_shutdown(state):
         note_progress()
     except Exception:
         pass
+
+    # An iteration the wake gate skipped (tools/wake_gate.py) captured nothing: it
+    # isn't counted and doesn't wait, so it never ties up a worker thread
+    if isinstance(state, dict) and state.get("skip"):
+        return "skipped"
+    from tools import wake_gate
+
+    def _one_more(result):
+        # At or past the limit and not shutting down: let another iteration start,
+        # so this check runs again (a remote session ends, emergency mode was off)
+        if new_count >= shutdown_limit or emergency_mode:
+            wake_gate.allow_one_more()
+        return result
 
     try:
         result = get_runtime_manager().atomic_increment_iteration_count()
@@ -1079,6 +1135,9 @@ def call_shutdown(state):
         emergency_since = result.get('emergency_since')
         emergency_max_hours = result.get('emergency_max_hours', emergency_max_hours)
         print(f"\n Iteration: {new_count} \n")
+        # Counted only when the count went up: an uncounted pass leaves the gate a
+        # capture still out, so after STUCK_S another one starts and counts again
+        wake_gate.arrived()
     except Exception as e:
         print(f"⚠️ Failed to update iteration count: {e}")
 
@@ -1121,16 +1180,16 @@ def call_shutdown(state):
         # schedule's next slot, hours away at night
         try:
             from tools.emergency_sleep import prepare as prepare_emergency_sleep
-            sleep = prepare_emergency_sleep(before_arm=_wait_for_gps_window)
+            sleep = prepare_emergency_sleep(before_arm=_before_emergency_arm)
         except Exception as e:
             print(f"⚠️ Emergency sleep check failed: {e}")
             sleep = {"action": "stay", "why": str(e)}
         if sleep["action"] == "continue":
             print(f"✅ {sleep['why']}: back to the normal shutdown count")
-            return "continue"
+            return _one_more("continue")
         if sleep["action"] == "stay":
             print(f"🚨 EMERGENCY MODE ACTIVE - staying up ({sleep['why']}), continuing data collection")
-            return "emergency_mode_active"
+            return _one_more("emergency_mode_active")
         print(f"\n🚨 EMERGENCY MODE: sleeping until the {sleep['why']}\n")
     else:
         print(f"🔍 Shutdown check: count={new_count}, limit={shutdown_limit}, enabled={auto_shutdown_enabled}")
@@ -1148,9 +1207,10 @@ def call_shutdown(state):
             last = {}
         if last.get("keep_awake"):
             print(f"📬 Not shutting down: {last.get('why')} (set by the last downlink check)")
-            return "kept_awake_by_downlink"
+            return _one_more("kept_awake_by_downlink")
         print(f"\n🚨 SHUTDOWN TRIGGERED: {new_count} iterations >= {shutdown_limit} limit\n")
 
+    _take_down_owed_cellular()
     # A GPS window that opened late in the wake runs to its end (a no-op if
     # the emergency path above already waited)
     _wait_for_gps_window()
@@ -1189,6 +1249,9 @@ def call_shutdown(state):
 @SQify
 def compress_bitmap(segmented_file):
     from tools.compress_segmented import compress_image
+    from tools.wake_gate import is_skip
+    if is_skip(segmented_file):
+        return segmented_file
 
     # Query the mDot's stored payload limit (updated by +TXS: responses).
     # Bitmap is sent TLV-wrapped (08 18 [2B len] = 4B overhead) so the
@@ -1930,6 +1993,10 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
     from tools import lora_store_forward as _lsf
     from tools.lora_runtime_integration import get_parameter, set_parameter, DEFAULT_EMERGENCY_FREQUENCY
 
+    from tools.wake_gate import is_skip
+    if is_skip(dirname):
+        return {"status": "skipped", "skip": True, "success": False}
+
     tx = IPTransmitter()
 
     # IP fallback: the server asked for an upload, or LoRa has held bitmaps back too long
@@ -2438,8 +2505,22 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
                 raise
             if was_up:
                 print(f"📶 IP uplink done — {cell} taken down")
+        # Another iteration of this wake uploads next (tools/wake_gate.py): a session
+        # that worked stays up for it rather than going down and coming up again a
+        # minute later (#359); the last upload, or call_shutdown, takes it down
+        keep_up = False
+        if delivered and (cellular_started or cellular_active):
+            try:
+                from tools.wake_gate import more_uploads_expected
+                keep_up = more_uploads_expected()
+            except Exception as exc:
+                print(f"⚠️ IP uplink: wake gate unavailable ({exc}); taking {cell} down as usual")
         try:
-            users.leave(cellular_started, teardown=_take_cellular_down)
+            if keep_up:
+                users.leave_keep_up(cellular_started)
+                print(f"📶 IP uplink done — {cell} stays up for this wake's next upload")
+            else:
+                users.leave(cellular_started, teardown=_take_cellular_down)
         except Exception as exc:
             print(f"⚠️ IP uplink: cellular users check failed: {exc}")
         tx.close()

@@ -50,6 +50,8 @@ DRIVER = textwrap.dedent('''
     sys.path.insert(0, repo)
     import tools.wait_for_sensors as w
     w.wait_for_sensors = lambda *a, **k: {"ready": True, "waited_s": 0, "missing": []}
+    import tools.wake_gate as g
+    g.STATE_PATH = "wake-gate.json"     # the test's directory (cwd), not /tmp
     import runrtm
     sys.argv = ["runrtm.py", "-s", "0", "--timeout=60", "--log", log, graph, port]
     runrtm.main()

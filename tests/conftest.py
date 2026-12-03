@@ -324,6 +324,16 @@ def _ip_fallback_state(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _wake_gate_state(monkeypatch, tmp_path):
+    """Keep tools/wake_gate.py's count in the test's own directory, with no config
+    to read: the gate stays open (every iteration captures, no cellular kept up)
+    unless a test passes its own config (tests/test_wake_gate.py)."""
+    from tools import wake_gate
+    monkeypatch.setattr(wake_gate, "STATE_PATH", str(tmp_path / "wake-gate.json"))
+    monkeypatch.setattr(wake_gate, "CONFIG_PATH", str(tmp_path / "no-runtime-config.json"))
+
+
+@pytest.fixture(autouse=True)
 def _nir_filter_state(monkeypatch, tmp_path):
     """Keep tools/nir_filter_check.py's last lit verdict in the test's own directory."""
     from tools import nir_filter_check

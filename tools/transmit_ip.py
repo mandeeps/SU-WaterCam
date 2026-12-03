@@ -1745,6 +1745,24 @@ def cellular_down(connection: str) -> None:
         raise CellularDownError(failure)
 
 
+def take_down_owed_cellular(connection: str) -> bool:
+    """Before powering off (call_shutdown): take cellular down if an upload left it
+    up for a later one of this wake (CellularUsers.leave_keep_up, #359), or a
+    teardown is owed for any other reason, so Tailscale stops using data while
+    the unit waits (the GPS window). An upload still running takes it down itself
+    when it ends. True if it was taken down."""
+    from tools.lock_utils import CellularUsers
+    if not connection:
+        return False
+    users = CellularUsers()
+    users.join()
+    try:
+        return users.leave(False, teardown=lambda: cellular_down(connection))
+    except Exception as exc:   # noqa: BLE001
+        logger.warning("cellular teardown before shutdown: %s", exc)
+        return False
+
+
 def _err_result(
     message: str,
     status_code: Optional[int] = None,
