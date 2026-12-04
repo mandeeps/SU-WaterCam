@@ -84,13 +84,22 @@ Nodes only check out a tag signed by a release key, so a node installs what a
 maintainer released and nothing else, even if the GitHub repo were tampered with.
 Tags are signed with an SSH key (git 2.34 or newer; no GPG needed).
 
-- **A maintainer's release key**, set up once on their own machine:
+- **A maintainer's release key**, made once on their own machine:
   ```bash
   ssh-keygen -t ed25519 -C "watercam-release <you>" -f ~/.ssh/watercam_release
-  git config --global gpg.format ssh
-  git config --global user.signingkey ~/.ssh/watercam_release.pub
   ```
-  Keep the private key off nodes and servers, with a passphrase.
+  Keep the private key off nodes and servers, with a passphrase. The same key signs
+  this repo's release tags and the mDot firmware's (mDot-AT-firmware).
+- **Git signs with it in each repo you tag**, set once per clone (here and in
+  mDot-AT-firmware):
+  ```bash
+  git config gpg.format ssh
+  git config user.signingkey ~/.ssh/watercam_release.pub
+  ```
+  A repo without these settings makes `git tag -s` try GPG, and the tag fails. For a
+  one-off tag, pass them on the command line instead:
+  `git -c gpg.format=ssh -c user.signingkey="$HOME/.ssh/watercam_release.pub" tag -s ...`.
+  `--global` works too, but then every repo on the machine uses the release key.
 - **The allowed signers** are listed in `config/release_signers`, one line per
   maintainer: `watercam-releases <the .pub file's key type and key>`. Public keys
   only, so the file is safe in this public repo.
