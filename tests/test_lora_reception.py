@@ -470,7 +470,7 @@ class LineBufferMdot(FakeMdot):
             self.feed(echo + b"Command not found!\r\n\r\nERROR\r\n")
 
 
-def _refresh(ser, monkeypatch, capsys=None):
+def _refresh(ser, monkeypatch):
     clock = Clock(ser)
     h = make_handler(ser, monkeypatch, clock)
     h.listening = False
@@ -508,3 +508,14 @@ def test_txs_small_room_at_dr0_is_taken(monkeypatch):
     h = _refresh(ser, monkeypatch)
     assert ser.writes.count(b"AT+TXS\r\n") == 1
     assert h.current_size_limit == 9
+
+
+def test_refresh_keeps_a_downlink_that_lands_in_the_at_window(monkeypatch):
+    ser = LineBufferMdot(junk=b"\x00")
+    ser.feed(PKT)                                       # waiting before the AT
+    answer = ser.on_write
+    ser.on_write = lambda d, s: (answer(d, s), s.feed(PKT) if d == b"AT\r\n" else None)
+    h = _refresh(ser, monkeypatch)
+    h._dispatch_downlinks()
+    assert h.decoded == ["219118", "219118"]            # neither the AT nor the TXS read lost one
+    assert h.current_size_limit == 240
