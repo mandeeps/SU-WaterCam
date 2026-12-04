@@ -96,8 +96,9 @@ Tags are signed with an SSH key (git 2.34 or newer; no GPG needed).
   git config gpg.format ssh
   git config user.signingkey ~/.ssh/watercam_release.pub
   ```
-  A repo without these settings makes `git tag -s` try GPG, and the tag fails. For a
-  one-off tag, pass them on the command line instead:
+  A repo without these settings makes `git tag -s` use GPG: the tag fails, or, on a
+  machine with a GPG key, gets a GPG signature that nodes reject. For a one-off tag,
+  pass them on the command line instead:
   `git -c gpg.format=ssh -c user.signingkey="$HOME/.ssh/watercam_release.pub" tag -s ...`.
   `--global` works too, but then every repo on the machine uses the release key.
 - **The allowed signers** are listed in `config/release_signers`, one line per
