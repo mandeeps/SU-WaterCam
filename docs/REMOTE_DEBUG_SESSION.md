@@ -195,10 +195,10 @@ boots caused by power returning, not switch presses.
   internet and the latency to each DERP region. The nearest region can be far from
   the unit: the carrier's gateway decides it, not the site.
 - **Installing a release over cellular** works:
-  `sudo venv/bin/python tools/install_system.py --release vYYYY.MM.N --apply --allow-cellular`.
+  `sudo tools/install_system.py --release vYYYY.MM.N --apply --allow-cellular`.
   Run it detached so a dropped connection can't interrupt it, with absolute paths
   (the unit runs as root, so `~` would be `/root`):
-  `sudo systemd-run --unit=install-release --working-directory=/home/pi/SU-WaterCam /bin/bash -c "/home/pi/SU-WaterCam/venv/bin/python tools/install_system.py --release vYYYY.MM.N --apply --allow-cellular > /home/pi/install.log 2>&1"`.
+  `sudo systemd-run --unit=install-release --working-directory=/home/pi/SU-WaterCam /bin/bash -c "/home/pi/SU-WaterCam/tools/install_system.py --release vYYYY.MM.N --apply --allow-cellular > /home/pi/install.log 2>&1"`.
   Read `/home/pi/install.log` afterwards and run `--check`. The installer restarts
   only `lora_daemon` and `segformer_daemon`; it leaves ticktalk alone, so it
   doesn't start a capture cycle inside the session.
