@@ -176,6 +176,40 @@ boots caused by power returning, not switch presses.
   plus the SSH traffic) and keeps the Pi on at about 2–2.6 W. Use short sessions
   on units with marginal power.
 
+## Working on a cellular unit (lessons from a deployed unit, 2026-12)
+
+- **Use a session, not a normal wake.** A scheduled wake is up for about
+  3–4 minutes. Over cellular, Tailscale usually relays through DERP (carrier NAT
+  blocks direct UDP), and the SSH handshake can stall for longer than the whole
+  wake, even with the Tailscale SSH check approved. Catching hourly wakes failed
+  on every try in one day; within a session SSH worked.
+- **SSH options that helped:**
+  `ssh -o KexAlgorithms=curve25519-sha256 -o ControlPath=none pi@ufo-01-01-NNN.<tailnet>.ts.net`.
+  The default post-quantum key exchange sends larger handshake packets, and a
+  shared control socket can hang on a dead earlier connection. With these options
+  a connection took about 4 s.
+- **Don't wait for `tailscale status` to say online:** it lags behind the node.
+  Try SSH anyway, with generous timeouts (40 s connect, about 100 s per try).
+- **`tailscale netcheck` on the node** shows where the SIM's traffic reaches the
+  internet and the latency to each DERP region. The nearest region can be far from
+  the unit: the carrier's gateway decides it, not the site.
+- **Installing a release over cellular** works:
+  `sudo venv/bin/python tools/install_system.py --release vYYYY.MM.N --apply --allow-cellular`.
+  Run it detached (`sudo systemd-run --unit=... /bin/bash -c "... > ~/install.log 2>&1"`),
+  so a dropped connection can't interrupt it; read the log afterwards and run `--check`.
+- **A test cycle inside a session captures more than `shutdown_iteration_limit`.**
+  The session stops ticktalk; if you start it again for a test, `call_shutdown()`
+  won't power off while the session is active ("Not shutting down: a remote access
+  session is active"), and each such iteration lets one more capture start
+  (`tools/wake_gate.py`), so ticktalk keeps capturing, at `emergency_frequency`
+  after the first extra one, until the session ends. Expect the extra captures,
+  and stop ticktalk before you end the session. Normal wakes aren't affected.
+- **Remove any test drop-in before the session ends.** Ending a session starts
+  ticktalk for a normal cycle; with a stand-in `doas` still on its PATH the unit
+  would never power off. Ending with `remote_debug.py stop --shutdown` powers off
+  at once and re-arms the Witty Pi (check `Schedule next startup` in
+  `~/wittypi/wittyPi.log` at the next wake).
+
 ## Install on a node
 
 ```bash
