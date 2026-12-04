@@ -179,7 +179,7 @@ boots caused by power returning, not switch presses.
 ## Working on a cellular unit (lessons from a deployed unit, 2026-12)
 
 - **Use a session, not a normal wake.** A scheduled wake is up for only a few
-  minutes (its captures at 60 s apart, then the shutdown). Over cellular, Tailscale
+  minutes (its captures `photo_interval` apart, 60 s by default, then the shutdown). Over cellular, Tailscale
   usually relays through DERP (carrier NAT blocks direct UDP), and the SSH
   handshake can stall for longer than the whole wake. On one unit, catching the
   hourly wakes failed all day; within a session SSH worked.
@@ -223,15 +223,18 @@ boots caused by power returning, not switch presses.
   scheduled still runs. Expect the extra captures, and stop ticktalk
   (`doas systemctl stop ticktalk.service`) before you end the session. Normal
   wakes aren't affected.
-- **A shutdown test with a stand-in `doas`** (a script early on ticktalk's PATH,
-  set by a systemd drop-in, that logs the call and exits 0) must be removed, and
-  `systemctl daemon-reload` run, before the session ends. Both
-  `call_shutdown()` and `remote_debug.py stop` power off through `doas`: with the
-  stand-in in place they believe they shut down, and the unit stays up until the
-  Witty Pi cuts power at the end of its window. Then end with
-  `~/SU-WaterCam/venv/bin/python ~/SU-WaterCam/tools/remote_debug.py stop --shutdown`,
-  which re-arms the Witty Pi and powers off at once (check `Schedule next startup`
-  in `~/wittypi/wittyPi.log` at the next wake). In emergency mode it does neither:
+- **A shutdown test with a stand-in `doas`** (a script that logs the call and
+  exits 0, put on ticktalk's PATH by a systemd drop-in for `ticktalk.service`):
+  keep the script under `/run`, so a reboot clears it, and remove the drop-in
+  (`sudo rm` it, then `sudo systemctl daemon-reload`) before the session ends.
+  Ending a session, by `remote_debug.py stop` or when its time runs out, starts
+  ticktalk for a normal cycle (except with `--shutdown`); with the stand-in still
+  on its PATH, `call_shutdown()` believes it shut down, so the unit stays up,
+  uploading over cellular, until the Witty Pi cuts power at the end of its window.
+  `remote_debug.py stop` itself runs outside ticktalk and uses the real `doas`:
+  `~/SU-WaterCam/venv/bin/python ~/SU-WaterCam/tools/remote_debug.py stop --shutdown`
+  re-arms the Witty Pi and powers off at once (check `Schedule next startup` in
+  `~/wittypi/wittyPi.log` at the next wake). In emergency mode it does neither:
   the schedule isn't re-armed and ticktalk is started instead.
 
 ## Install on a node
