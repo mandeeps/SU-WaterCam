@@ -176,6 +176,51 @@ boots caused by power returning, not switch presses.
   plus the SSH traffic) and keeps the Pi on at about 2–2.6 W. Use short sessions
   on units with marginal power.
 
+## Working on a cellular unit (lessons from a deployed unit, 2026-12)
+
+- **Use a session, not a normal wake.** A scheduled wake is up for about
+  3–4 minutes. Over cellular, Tailscale usually relays through DERP (carrier NAT
+  blocks direct UDP), and the SSH handshake can stall for longer than the whole
+  wake, even with the Tailscale SSH check approved. Catching hourly wakes failed
+  on every try in one day; within a session SSH worked.
+- **SSH options that helped:**
+  `ssh -o KexAlgorithms=curve25519-sha256 -o ControlPath=none -o ConnectTimeout=40 pi@ufo-01-01-NNN.<tailnet>.ts.net`
+  (wrap it in `timeout 100` in scripts). OpenSSH 10 defaults to a post-quantum key
+  exchange (`mlkem768x25519-sha256`) with larger handshake packets, and a shared
+  control socket can hang on a dead earlier connection. With these options a
+  connection took about 4 s.
+- **Don't wait for `tailscale status` to say online:** it lags behind the node.
+  Try SSH anyway, with generous timeouts as above.
+- **`tailscale netcheck` on the node** shows where the SIM's traffic reaches the
+  internet and the latency to each DERP region. The nearest region can be far from
+  the unit: the carrier's gateway decides it, not the site.
+- **Installing a release over cellular** works:
+  `sudo tools/install_system.py --release vYYYY.MM.N --apply --allow-cellular`.
+  Run it detached so a dropped connection can't interrupt it, with absolute paths
+  (the unit runs as root, so `~` would be `/root`):
+  `sudo systemd-run --unit=install-release --working-directory=/home/pi/SU-WaterCam /bin/bash -c "/home/pi/SU-WaterCam/tools/install_system.py --release vYYYY.MM.N --apply --allow-cellular > /home/pi/install.log 2>&1"`.
+  Read `/home/pi/install.log` afterwards and run `--check`. The installer restarts
+  only `lora_daemon` and `segformer_daemon`; it leaves ticktalk alone, so it
+  doesn't start a capture cycle inside the session.
+- **A test cycle inside a session runs more captures than `shutdown_iteration_limit`.**
+  The session stops ticktalk; if you start it again for a test, `call_shutdown()`
+  won't power off while the session is active (`Not shutting down: a remote access
+  session is active (set by the last downlink check)`), and each such iteration
+  lets one more capture start (`tools/wake_gate.py`). So ticktalk keeps capturing,
+  and uploading over cellular, for as long as the session lasts: `tools/photo_interval_watcher.py`
+  slows the capture period to `emergency_frequency` while a session is active
+  (`📸 Capture period 60s → 1800s`), but a capture already scheduled still runs.
+  Expect the extra captures, and stop ticktalk before you end the session. Normal
+  wakes aren't affected.
+- **Remove any test drop-in before the session ends.** Ending a session starts
+  ticktalk for a normal cycle; with a stand-in `doas` that exits 0 still on its
+  PATH, `call_shutdown()` believes it shut down, so the unit stays up, with no clean
+  shutdown, until the Witty Pi cuts power at the end of its window. Ending with
+  `remote_debug.py stop --shutdown` re-arms the Witty Pi and powers off at once
+  (check `Schedule next startup` in `~/wittypi/wittyPi.log` at the next wake). In
+  emergency mode it does neither: the schedule isn't re-armed and ticktalk is
+  started instead.
+
 ## Install on a node
 
 ```bash
