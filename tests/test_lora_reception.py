@@ -450,12 +450,11 @@ class LineBufferMdot(FakeMdot):
     """
 
     def __init__(self, junk=b"", txs_replies=(b"240",)):
-        super().__init__(on_write=self._answer)
+        super().__init__(on_write=lambda data, port: port.answer(data))
         self.junk = junk
         self.txs_replies = list(txs_replies)
 
-    @staticmethod
-    def _answer(data, self):
+    def answer(self, data):
         line, self.junk = self.junk + data.rstrip(b"\r\n"), b""
         echo = data.rstrip(b"\r\n") + b"\r\n"
         if line == b"AT":
@@ -513,8 +512,7 @@ def test_txs_small_room_at_dr0_is_taken(monkeypatch):
 def test_refresh_keeps_a_downlink_that_lands_in_the_at_window(monkeypatch):
     ser = LineBufferMdot(junk=b"\x00")
     ser.feed(PKT)                                       # waiting before the AT
-    answer = ser.on_write
-    ser.on_write = lambda d, s: (answer(d, s), s.feed(PKT) if d == b"AT\r\n" else None)
+    ser.on_write = lambda d, s: (s.answer(d), s.feed(PKT) if d == b"AT\r\n" else None)
     h = _refresh(ser, monkeypatch)
     h._dispatch_downlinks()
     assert h.decoded == ["219118", "219118"]            # neither the AT nor the TXS read lost one
