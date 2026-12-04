@@ -438,3 +438,82 @@ def test_exit_listener_dead_exits_non_zero():
     with patch.object(daemon_mod.os, "_exit") as ex:
         daemon_mod._exit_listener_dead("test")
     ex.assert_called_once_with(1)
+
+
+# ── #368: the first AT+TXS after the daemon starts ───────────────────────────
+
+class LineBufferMdot(FakeMdot):
+    """An mDot that answers per command line; `junk` is a partial line it holds.
+
+    At boot the Pi's UART pins float until the port is set up, and the mDot keeps
+    the noise as the start of its next command line (#368).
+    """
+
+    def __init__(self, junk=b"", txs_replies=(b"240",)):
+        super().__init__(on_write=lambda data, port: port.answer(data))
+        self.junk = junk
+        self.txs_replies = list(txs_replies)
+
+    def answer(self, data):
+        line, self.junk = self.junk + data.rstrip(b"\r\n"), b""
+        echo = data.rstrip(b"\r\n") + b"\r\n"
+        if line == b"AT":
+            self.feed(echo + b"\r\nOK\r\n")
+        elif line == b"AT+TXS":
+            size = self.txs_replies.pop(0) if self.txs_replies else b"240"
+            if size == b"NOTFOUND":
+                self.feed(echo + b"Command not found!\r\n\r\nERROR\r\n")
+            else:
+                self.feed(echo + size + b"\r\n\r\nOK\r\n")
+        else:
+            self.feed(echo + b"Command not found!\r\n\r\nERROR\r\n")
+
+
+def _refresh(ser, monkeypatch):
+    clock = Clock(ser)
+    h = make_handler(ser, monkeypatch, clock)
+    h.listening = False
+    h.current_size_limit = 242
+    assert h.refresh_size_limit() is True
+    return h
+
+
+def test_first_txs_survives_junk_left_on_the_line_at_boot(monkeypatch, capsys):
+    ser = LineBufferMdot(junk=b"\x00")
+    h = _refresh(ser, monkeypatch)
+    assert ser.writes[0] == b"AT\r\n"                  # takes the junk, not AT+TXS
+    assert ser.writes[1] == b"AT+TXS\r\n"
+    assert h.current_size_limit == 240
+    assert "no size" not in capsys.readouterr().out
+
+
+def test_txs_is_retried_once_after_a_bad_reply(monkeypatch):
+    ser = LineBufferMdot(txs_replies=(b"NOTFOUND", b"125"))
+    h = _refresh(ser, monkeypatch)
+    assert ser.writes.count(b"AT+TXS\r\n") == 2
+    assert h.current_size_limit == 125
+
+
+def test_txs_gives_up_after_two_tries_and_says_so(monkeypatch, capsys):
+    ser = LineBufferMdot(txs_replies=(b"NOTFOUND", b"NOTFOUND"))
+    h = _refresh(ser, monkeypatch)
+    assert ser.writes.count(b"AT+TXS\r\n") == 2
+    assert h.current_size_limit == 242                 # default kept
+    assert "AT+TXS: no size" in capsys.readouterr().out
+
+
+def test_txs_small_room_at_dr0_is_taken(monkeypatch):
+    ser = LineBufferMdot(txs_replies=(b"9",))          # DR0 with MAC answers pending
+    h = _refresh(ser, monkeypatch)
+    assert ser.writes.count(b"AT+TXS\r\n") == 1
+    assert h.current_size_limit == 9
+
+
+def test_refresh_keeps_a_downlink_that_lands_in_the_at_window(monkeypatch):
+    ser = LineBufferMdot(junk=b"\x00")
+    ser.feed(PKT)                                       # waiting before the AT
+    ser.on_write = lambda d, s: (s.answer(d), s.feed(PKT) if d == b"AT\r\n" else None)
+    h = _refresh(ser, monkeypatch)
+    h._dispatch_downlinks()
+    assert h.decoded == ["219118", "219118"]            # neither the AT nor the TXS read lost one
+    assert h.current_size_limit == 240

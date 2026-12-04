@@ -2060,6 +2060,37 @@ class LoRaHandler:
                 except UnicodeDecodeError:
                     pass
 
+    def _read_txs_reply(self) -> bool:
+        """Send AT+TXS and read the reply; True if it carried a size.
+
+        Caller holds transmit_lock and the fcntl lock. _extract_txs_size_limit()
+        handles both "+TXS: 242" and a bare "242", so every line is tried.
+        """
+        self._drain_input()
+        self.ser.write('AT+TXS\r\n'.encode())
+        time.sleep(1)
+        got = False
+        while self.ser.in_waiting > 0:
+            res = self._read_line()
+            if res:
+                try:
+                    response = res.decode('utf-8').strip()
+                    debug(f"Manual TXS response: '{response}'")
+                    # Input was drained first, so a small number is our own reply
+                    # (under 11 B at DR0 with MAC answers pending), as in
+                    # _query_txs_locked().
+                    if response.isdigit() and len(response) <= 3:
+                        size_limit = int(response)
+                    else:
+                        size_limit = self._extract_txs_size_limit(response)
+                    if size_limit is not None:
+                        self.current_size_limit = size_limit
+                        got = True
+                        debug(f"Size limit refreshed to: {size_limit} bytes")
+                except UnicodeDecodeError:
+                    debug(f"Binary manual TXS response (hex): {res.hex()}")
+        return got
+
     def refresh_size_limit(self) -> bool:
         """Manually refresh the size limit by sending AT+TXS command"""
         try:
@@ -2077,29 +2108,21 @@ class LoRaHandler:
             with self.transmit_lock:
                 fcntl.lockf(self._lock_fd, fcntl.LOCK_EX)
                 try:
-                    # Clear buffers and send AT+TXS command
-                    self._drain_input()
-                    self.ser.write('AT+TXS\r\n'.encode())
-                    time.sleep(1)
-
-                    # Read response directly to get immediate size limit.
-                    # _extract_txs_size_limit() handles both "+TXS: 242" and bare "242"
-                    # responses — run it on every line so we don't miss the numeric reply.
-                    responses = []
-                    while self.ser.in_waiting > 0:
-                        res = self._read_line()
-                        if res:
-                            try:
-                                response = res.decode('utf-8').strip()
-                                responses.append(response)
-                                debug(f"Manual TXS response: '{response}'")
-
-                                size_limit = self._extract_txs_size_limit(response)
-                                if size_limit is not None:
-                                    self.current_size_limit = size_limit
-                                    debug(f"Size limit refreshed to: {size_limit} bytes")
-                            except UnicodeDecodeError:
-                                debug(f"Binary manual TXS response (hex): {res.hex()}")
+                    # End any partial line the mDot is holding before the first real
+                    # command. At boot the Pi's UART pins float until the port is set
+                    # up, and the noise lands in the mDot's line buffer: the first
+                    # AT+TXS then reads as "<junk>AT+TXS" and gets "Command not
+                    # found!" (#368). A bare AT absorbs the junk instead.
+                    self.ser.write(b'AT\r\n')
+                    time.sleep(0.5)
+                    got = False
+                    for attempt in (1, 2):
+                        got = self._read_txs_reply() or got
+                        if got:
+                            break
+                        debug(f"AT+TXS gave no size (attempt {attempt})")
+                    if not got:
+                        print(f"⚠️ AT+TXS: no size in the mDot's reply; keeping {self.current_size_limit} B")
                 finally:
                     fcntl.lockf(self._lock_fd, fcntl.LOCK_UN)
             
