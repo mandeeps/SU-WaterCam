@@ -1337,13 +1337,28 @@ anything. The sections below are the same procedure by hand
 
 Once mounted, **record these values on-site** 
 
-- **Mount height** above the water surface (or the ground, noting how far below it the water is).
-- **Approximate compass heading** the camera faces (a phone compass reading is fine as a sanity check — the IMU calibration below gets the precise value).
+- **Mount height** above the water surface (or the ground, noting how far below it the water is). Tape it.
+- **Compass heading** the camera faces. Take it with a phone compass from 3-5 m behind the unit, sighting
+  along the camera's aim, away from the pole: on or next to the enclosure the battery, panel and a metal
+  pole throw it far off (about 100° on one unit), and the unit's own IMU heading is biased the same way on
+  a metal pole.
+- **Angle the camera points down** (pitch): a phone level or clinometer app on the lid, along the camera's
+  aim. It agreed with the solved pitch to under 1° where it was taken.
 - Pole material and any known magnetic interference sources nearby.
-- GPS coordinates of the installation taken with RTK hardware
-- RTK ground control points in the camera's field of view
+- GPS coordinates of the installation taken with RTK hardware, **with an RTK fix** (check the receiver
+  before recording: points recorded without one were 17-19 m off at one site).
+- RTK ground control points in the camera's field of view.
+- **An RTK scan (viDoc / Pix4DCatch)** after the mount is final, covering the unit itself and its pole or
+  tree (scan up at it from a few sides, from the ground up), and as much of what the camera sees as can
+  be reached (near bank, railings, posts, the water's edge, the far side). Steps: Georeferencing
+  `docs/SCAN_SITE_SURVEY.md`, section 1.
 
-This is needed for the georeferencing process
+This is needed for the georeferencing process: the flood map places each pixel's water on the ground
+from the camera's position, height, heading and tilt, so a few degrees or half a meter wrong moves the
+mapped water by meters. The pose is solved from the scan and the reference photo, and these readings
+check it; where the scan can't see the camera's view, the position and height come only from these
+readings. On one installation the scan missed the unit (no frame looked up at it) and the height had to
+be estimated.
 
 ### 2.2.1 Checks learned at installations
 

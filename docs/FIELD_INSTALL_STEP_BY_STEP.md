@@ -81,6 +81,8 @@ The team fills in a **unit sheet** for you (the template is at the
 - [ ] A laptop, fully charged.
 - [ ] A phone with a hotspot and a compass app, fully charged, plus a power bank.
 - [ ] A tape measure (for the mounting height).
+- [ ] A level or angle app on your phone (most compass apps have one), for the
+      angle the camera points down.
 - [ ] The unit sheet, printed.
 - [ ] The **serial adapter** (a small USB cable with loose wire ends). You will
       probably not need it, but if the laptop can't reach the unit, the team can
@@ -293,12 +295,38 @@ Enter. It checks the LoRa radio and any site Wi-Fi.
      (for example `2.5`). If you can only measure to the ground, type that
      height, and write on the unit sheet that it is to the ground and roughly
      how far below the ground the water is.
-   - **Compass heading**: hold your phone's compass app pointing the same way
-     as the camera and type the number of degrees (or press Enter to skip).
+   - **Compass heading**: the direction the camera faces. Metal (the pole, the
+     battery) throws a phone compass far off, so don't hold the phone on the
+     case: stand 3 to 5 meters behind the unit, away from the pole, point the
+     phone the same way as the camera, and type the number of degrees. Only
+     press Enter to skip if you really can't take it.
    - **What is it mounted on**: for example `wood post` or `metal pole`.
    - **Any metal or cables close by**: describe them, or press Enter for none.
    - **"Do you have an RTK position for the camera?"**: `n`, unless the team
      asked you to survey the site and you have the RTK readings.
+3. **Write on the unit sheet** the mount height and whether it is to the water
+   or the ground, the compass heading, and **the angle the camera points
+   down**: lay the phone's level app on the lid, along the direction the camera
+   faces, and read the angle.
+
+   **Why these numbers matter:** the dashboard turns each photo's water into a
+   flood map by working out where every pixel lands on the ground. That needs
+   the camera's height, the direction it faces and how far it tilts down. A few
+   degrees or half a meter wrong moves water on the map by meters, and the
+   unit's own compass is often thrown off by a metal pole. Your readings are
+   what the team checks the numbers against.
+
+   **If the team asked you to survey the site** with the RTK receiver (viDoc):
+   follow the team's survey sheet (Georeferencing `docs/SCAN_SITE_SURVEY.md`,
+   section 1). In short, after the unit is in its final position:
+   - make sure the receiver shows an **RTK fix** before you record any point;
+     a point taken without one can be 20 meters off and is no use;
+   - scan **the unit itself and its pole or tree**, from the ground up to the
+     unit, from a few sides, pointing the phone up at it;
+   - scan **as much of what the camera sees as you can reach**: the near bank,
+     railings, posts, the water's edge, and the far side if you can get there;
+   - walk past the unit facing the way the camera looks, phone held up;
+   - record a point at the foot of the pole or tree, and one at the water's edge.
 
 ### Step 7: Connectivity from the final position
 
@@ -507,6 +535,7 @@ hotspot password.
 | Part 0 checklist confirmed by (name, date) | |
 | RTK survey wanted? | yes / no |
 
-**Filled in on site:** mount height ____ m, phone compass heading ____°,
+**Filled in on site:** mount height ____ m (to water / ground), phone compass heading ____°,
+camera angle down ____°,
 mounted on __________, readiness report FAIL-free (yes/no), new reading seen
 after the button press at ____:____, sealed and left at ____:____.
