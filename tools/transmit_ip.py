@@ -1681,6 +1681,64 @@ def cellular_up(connection: str, timeout_s: int = 90) -> bool:
         time.sleep(5)
 
 
+#: Path MTUs tried by probe_path_mtu, largest first. 1460 is what 1NCE (T-Mobile
+#: LTE) carries (docs/CELLULAR_DATA.md, #377); 1280 is the IPv6 minimum.
+MTU_PROBE_SIZES = (1500, 1460, 1420, 1280)
+
+
+def probe_path_mtu(iface: str = "wwan0", host: str = "1.1.1.1") -> Optional[int]:
+    """The largest of MTU_PROBE_SIZES that reaches `host` through `iface` with
+    "don't fragment" set; None if none does (no link, or ICMP blocked). A path
+    that carries less than the link's MTU drops the larger packets without an
+    error, which stalls TLS and SSH key exchanges (#377). A few KB of data."""
+    for mtu in MTU_PROBE_SIZES:
+        try:
+            r = subprocess.run(["ping", "-I", iface, "-M", "do", "-s", str(mtu - 28),
+                                "-c", "2", "-W", "3", host],
+                               capture_output=True, text=True, timeout=15)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if r.returncode == 0:
+            return mtu
+    return None
+
+
+#: Left at the end of a wake after cellular comes up: the Tailscale wait (30 s),
+#: the upload with its retries, the command poll and a clean shutdown
+CELLULAR_WAKE_MARGIN_S = 180
+#: Never more than this, whatever the schedule's awake time: the modem draws
+#: 0.6-0.9 W while it searches
+CELLULAR_WAKE_MAX_S = 600
+
+
+def cellular_wake_budget_s(default_s: int, margin_s: int = CELLULAR_WAKE_MARGIN_S,
+                           get_param=None, uptime_s: Optional[float] = None) -> int:
+    """How long cellular_up may keep trying when cellular is the wake's only way
+    to reach the server (no WiFi, LoRa not healthy): the rest of the scheduled
+    wake, less margin_s, and never less than default_s. Giving up early only
+    queues the reading for a later wake, and nothing else can send it meanwhile.
+    The wake's length is the schedule's awake minutes (15 95), at most
+    CELLULAR_WAKE_MAX_S. With no schedule set, in emergency mode (its wakes
+    follow their own timing), or uptime unreadable, it is default_s."""
+    try:
+        from tools import schedule_control
+        if get_param is None:
+            from tools.lora_runtime_integration import get_parameter as get_param
+        if get_param("emergency_mode", False):
+            return default_s
+        sched = schedule_control.current(get_param)
+        if sched is None or sched.awake <= 0:
+            return default_s
+        if uptime_s is None:
+            with open("/proc/uptime") as f:
+                uptime_s = float(f.read().split()[0])
+        left = int(sched.awake * 60 - uptime_s - margin_s)
+    except Exception as exc:   # noqa: BLE001 - fall back to the configured timeout
+        logger.info("cellular wake budget unknown (%s); using %d s", exc, default_s)
+        return default_s
+    return max(default_s, min(left, CELLULAR_WAKE_MAX_S))
+
+
 def ip_backlog_pending(queue_dir: Optional[str] = None, config_path: Optional[str] = None) -> bool:
     """Whether the IP queue holds a reading that hasn't aged out; drops the
     aged-out and unreadable ones (IPTransmitter.backlog_oldest)."""

@@ -787,6 +787,25 @@ def step_mount(ctx: Context) -> StepResult:
 
 # ── C. at the final position ────────────────────────────────────────────────
 
+def _set_cellular_mtu(ctx: "Context", ui, conn: str, out: str) -> None:
+    """Set the cellular profile's MTU to the path MTU the test measured (#377):
+    the path through 1NCE carries 1460, not the link's 1500, and larger packets
+    are dropped without an error. Kept in the profile, so it applies at every
+    bring-up. Nothing is changed when the probe found nothing or the full 1500."""
+    m = re.search(r"^mtu (\d+)$", out, re.M)
+    mtu = int(m.group(1)) if m else 0
+    if not mtu:
+        ui.say("  Path MTU: not measured (cellular didn't come up, or pings are blocked).")
+        return
+    current = (ctx.run(["nmcli", "-g", "gsm.mtu", "connection", "show", conn], timeout=15).stdout or "").strip()
+    ui.say(f"  Path MTU over cellular: {mtu} (profile setting: {current or 'unknown'}).")
+    if mtu >= 1500 or current == str(mtu):
+        return
+    ctx.change(f"set '{conn}' MTU to {mtu}",
+               ["sudo", "-n", "nmcli", "connection", "modify", conn, "gsm.mtu", str(mtu)],
+               before=current or None, privilege_hint=True)
+
+
 def step_connectivity(ctx: Context) -> StepResult:
     ui, cfg = ctx.ui, read_config()
     results: Dict[str, Any] = {}
@@ -829,16 +848,18 @@ def step_connectivity(ctx: Context) -> StepResult:
             r = ctx.py("import sys; from tools import transmit_ip as t\n"
                        f"up = t.cellular_up({conn!r}, 90)\n"
                        "ok = up and t.IPTransmitter().is_reachable()\n"
+                       "print('mtu', (up and t.probe_path_mtu()) or 0)\n"
                        "try:\n"
                        f"    t.cellular_down({conn!r})\n"
                        "except Exception as e:\n"
                        "    print('cellular may still be up:', e)\n"
-                       "print('reachable' if ok else ('up' if up else 'down'))", timeout=200)
+                       "print('reachable' if ok else ('up' if up else 'down'))", timeout=260)
             state = ((r.stdout or "").strip().splitlines() or ["down"])[-1]
             results["cellular"] = state == "reachable"
             ui.say(f"  Cellular: {'reaches the server' if results['cellular'] else 'did not reach the server'} ({state})")
             if "cellular may still be up" in (r.stdout or ""):
                 ui.say(f"  Warning: '{conn}' could not be taken down and may still be using data.")
+            _set_cellular_mtu(ctx, ui, conn, r.stdout or "")
 
     paths = [n for n, ok in (("LoRa", results["lora_healthy"]), ("site Wi-Fi", (results["wifi"] or {}).get("ok")),
                              ("cellular", results.get("cellular"))) if ok]

@@ -1988,8 +1988,8 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
     import struct
     import time as _time
     from tools.transmit_ip import (IPTransmitter, cellular_status, cellular_up,
-                                   cellular_down, handle_downlink_reply, reply_commands,
-                                   wifi_connected, wifi_in_range)
+                                   cellular_down, cellular_wake_budget_s, handle_downlink_reply,
+                                   reply_commands, wifi_connected, wifi_in_range)
     from tools import lora_store_forward as _lsf
     from tools.lora_runtime_integration import get_parameter, set_parameter, DEFAULT_EMERGENCY_FREQUENCY
 
@@ -2035,6 +2035,9 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
     on_demand = cell_status["exists"] and not cell_status["autoconnect"]
     cellular_active = on_demand and cell_status["active"]
 
+    # Cellular is this wake's only way out (LoRa checked and not healthy): it may
+    # then keep trying for the rest of the wake rather than give up at the timeout
+    only_route = False
     if tx.only_if_lora_unavailable and not fallback:
         # Joined isn't enough: the saved session says joined with no gateway in
         # range. Skip IP only when a link check this boot showed LoRa works.
@@ -2042,6 +2045,7 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
             from tools.lora_health import assess
             health = assess()
             lora_joined = bool(health.get("healthy"))
+            only_route = not lora_joined     # a verdict, not an unknown
             if not lora_joined:
                 print(f"📡 LoRa not healthy ({health.get('reason')}) — sending over IP too")
         except Exception as e:
@@ -2385,7 +2389,15 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
         if not reachable and on_demand and not cellular_active:
             print(f"📶 IP uplink: server unreachable — bringing up {cell}")
             power.acquire("cellular upload", 60)
-            cellular_started = cellular_up(cell, tx.cellular_connect_timeout_s)
+            connect_s = tx.cellular_connect_timeout_s
+            if only_route:
+                connect_s = cellular_wake_budget_s(connect_s)
+                if connect_s > tx.cellular_connect_timeout_s:
+                    print(f"📶 No other way out this wake: {cell} may take up to {connect_s} s to connect")
+            cellular_started = cellular_up(cell, connect_s)
+            if not cellular_started:
+                # Give USB back and stop a late activation (#375), as ip_backlog does
+                users.request_teardown()
             # Tailscale needs a few seconds to find a path over the new link. Wait
             # for it locally rather than probing /health over cellular; the POST
             # below, with its retries, is the reachability check.

@@ -1006,3 +1006,21 @@ def test_first_capture_warns_about_the_old_model(env, monkeypatch):
     res = fs.step_first_capture(ctx)
     assert res.status == "pass" and "old 5-band" in res.values["model_warning"]
     assert any("WARNING: The segmentation model is the old 5-band" in o for o in ui.output)
+
+
+# ── cellular path MTU (#377) ────────────────────────────────────────────────
+
+def test_cellular_mtu_is_set_to_the_measured_path_mtu(env):
+    runner = FakeRunner([("-g gsm.mtu", "auto\n", 0)])
+    ctx, ui = ctx_for([], runner)
+    fs._set_cellular_mtu(ctx, ui, "Quectel", "mtu 1460\nreachable\n")
+    assert runner.ran("sudo -n nmcli connection modify Quectel gsm.mtu 1460")
+
+
+def test_cellular_mtu_left_alone_at_1500_already_set_or_unmeasured(env):
+    for setting, out in (("auto", "mtu 1500\nreachable\n"), ("1460", "mtu 1460\nreachable\n"),
+                         ("auto", "mtu 0\ndown\n")):
+        runner = FakeRunner([("-g gsm.mtu", setting + "\n", 0)])
+        ctx, ui = ctx_for([], runner)
+        fs._set_cellular_mtu(ctx, ui, "Quectel", out)
+        assert not runner.ran("gsm.mtu 1"), (setting, out)

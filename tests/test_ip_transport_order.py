@@ -61,7 +61,7 @@ import tools.ip_backlog  # noqa: E402,F401  (patched in _run)
 
 
 def _run(tx, joined=False, status=ON_DEMAND_IDLE, wifi=False, up=True, in_range=False, later_status=None, lock_dir=None, down_effect=None, status_effect=None,
-         down_run=None, ensure_on=None):
+         down_run=None, ensure_on=None, budget=None, health_effect=None):
     """Run ip_uplink_transmit with hardware and NetworkManager patched; return the mocks."""
     import ticktalk_main
     handler = MagicMock()
@@ -87,9 +87,12 @@ def _run(tx, joined=False, status=ON_DEMAND_IDLE, wifi=False, up=True, in_range=
                                                     side_effect=lambda c: next(seq, dict(later_status))))
         stack.enter_context(patch("tools.transmit_ip.wifi_connected", return_value=wifi))
         m["in_range"] = stack.enter_context(patch("tools.transmit_ip.wifi_in_range", return_value=in_range))
-        m["health"] = stack.enter_context(patch("tools.lora_health.assess",
+        m["health"] = stack.enter_context(patch("tools.lora_health.assess", side_effect=health_effect,
                                                 return_value={"healthy": joined, "reason": "test"}))
         m["up"] = stack.enter_context(patch("tools.transmit_ip.cellular_up", return_value=up))
+        # the rest of the wake, when cellular is the only way out; by default the configured timeout
+        m["budget"] = stack.enter_context(patch("tools.transmit_ip.cellular_wake_budget_s",
+                                                side_effect=(lambda d: d) if budget is None else (lambda d: budget)))
         if down_run is None:
             m["down"] = stack.enter_context(patch("tools.transmit_ip.cellular_down", side_effect=down_effect))
         else:   # the real cellular_down against a fake nmcli
@@ -204,7 +207,27 @@ class TestWiFiThenCellular:
         m = _run(tx, up=False)
         assert m["result"]["status"] == "queued"
         tx.keep_queued.assert_called_once()
-        m["down"].assert_not_called()
+        # #375: a failed bring-up still gives USB back and stops a late activation
+        m["down"].assert_called_once_with("Quectel")
+
+    def test_only_way_out_keeps_trying_for_the_rest_of_the_wake(self):
+        tx = _tx(reachable=False)
+        m = _run(tx, budget=300)
+        m["budget"].assert_called_once_with(90)
+        m["up"].assert_called_once_with("Quectel", 300)
+
+    def test_lora_health_unknown_uses_the_configured_timeout(self):
+        tx = _tx(reachable=False)
+        m = _run(tx, budget=300, health_effect=RuntimeError("no state"))
+        m["budget"].assert_not_called()
+        m["up"].assert_called_once_with("Quectel", 90)
+
+    def test_ip_alongside_lora_uses_the_configured_timeout(self):
+        # LoRa wasn't checked (IP on every wake): cellular isn't known to be the only way out
+        tx = _tx(reachable=False, only_if_lora=False)
+        m = _run(tx, budget=300)
+        m["budget"].assert_not_called()
+        m["up"].assert_called_once_with("Quectel", 90)
 
     def test_cellular_up_but_server_unreachable_takes_it_down(self):
         tx = _tx(reachable=False)
@@ -1228,3 +1251,52 @@ def test_aged_out_queue_is_emptied_and_does_not_keep_wifi_on(tmp_path, monkeypat
         assert wifi_policy.apply({"healthy": True}) == "WiFi off: LoRa is healthy"
     radio.assert_called_once_with(False)
     assert [f for f in os.listdir(q) if f.endswith(".json")] == []
+
+
+class TestCellularWakeBudget:
+    """cellular_wake_budget_s: the rest of the scheduled wake, never below the timeout."""
+
+    @staticmethod
+    def _param(awake):
+        sched = {"start": 480, "end": 975, "interval": 60, "awake": awake}
+        return lambda name, default=None: sched if name == "schedule" else default
+
+    def test_rest_of_the_wake_less_the_margin(self):
+        # 10 min awake, 2 min in: 600 - 120 - 180
+        assert transmit_ip.cellular_wake_budget_s(90, get_param=self._param(10), uptime_s=120) == 300
+
+    def test_never_below_the_configured_timeout(self):
+        assert transmit_ip.cellular_wake_budget_s(90, get_param=self._param(10), uptime_s=400) == 90
+
+    def test_capped_on_a_long_wake(self):
+        assert transmit_ip.cellular_wake_budget_s(90, get_param=self._param(60), uptime_s=120) == \
+            transmit_ip.CELLULAR_WAKE_MAX_S
+
+    def test_emergency_mode_uses_the_configured_timeout(self):
+        sched = {"start": 480, "end": 975, "interval": 60, "awake": 10}
+        param = {"schedule": sched, "emergency_mode": True}
+        assert transmit_ip.cellular_wake_budget_s(90, get_param=lambda n, d=None: param.get(n, d),
+                                                  uptime_s=120) == 90
+
+    def test_no_schedule_uses_the_configured_timeout(self):
+        assert transmit_ip.cellular_wake_budget_s(90, get_param=lambda n, d=None: d, uptime_s=60) == 90
+
+    def test_unreadable_schedule_uses_the_configured_timeout(self):
+        def boom(name, default=None):
+            raise OSError("no config")
+        assert transmit_ip.cellular_wake_budget_s(90, get_param=boom, uptime_s=60) == 90
+
+
+class TestProbePathMtu:
+    def test_largest_size_that_gets_through(self):
+        # 1500 is dropped on the way, 1460 gets through (1NCE)
+        with patch("tools.transmit_ip.subprocess.run",
+                   side_effect=[_proc(1), _proc()]) as run:
+            assert transmit_ip.probe_path_mtu() == 1460
+        assert run.call_args[0][0][:6] == ["ping", "-I", "wwan0", "-M", "do", "-s"]
+        assert run.call_args[0][0][6] == "1432"
+
+    def test_none_when_nothing_gets_through(self):
+        with patch("tools.transmit_ip.subprocess.run", return_value=_proc(1)) as run:
+            assert transmit_ip.probe_path_mtu() is None
+        assert run.call_count == len(transmit_ip.MTU_PROBE_SIZES)

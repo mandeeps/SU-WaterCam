@@ -172,6 +172,13 @@ def test_cellular_profile_must_be_on_demand(unit):
     assert by_name(rc.run_checks(make(unit, transport="lora", quectel=None)), "cellular profile").status == "info"
 
 
+def test_cellular_mtu(unit):
+    assert by_name(rc.run_checks(make(unit, quectel="no\niot.1nce.net\n1460")), "cellular MTU").status == "pass"
+    assert by_name(rc.run_checks(make(unit, quectel="no\niot.1nce.net\nauto")), "cellular MTU").status == "warn"
+    assert by_name(rc.run_checks(make(unit, transport="lora", quectel="no\niot.1nce.net\n0")),
+                   "cellular MTU").status == "info"
+
+
 def test_cellular_site_needs_ip_upload(unit):
     repo, _ = unit
     (repo / "runtime_config.json").write_text(json.dumps({"ip_upload": {"enabled": False}}))

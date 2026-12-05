@@ -117,8 +117,15 @@ sudo ip link set wwan0 mtu 1460                     # the running link, if it is
 ```
 
 Undo with `gsm.mtu 0` (automatic). Its effect on daily data use is still being
-measured. Setting the MTU at install from a probe, on every cellular unit, is
-#377.
+measured.
+
+The limit comes from the carrier's network path, not from signal strength, so
+it should hold for every unit on the same SIM and breakout. So far it has been
+measured on one unit only. A lower MTU than the path needs costs almost nothing,
+but one higher than the path breaks connections. Field setup's cellular test now
+measures the path MTU (`transmit_ip.probe_path_mtu`: "don't fragment" pings at
+1500, 1460, 1420 and 1280) and sets the profile's `gsm.mtu` to it. The readiness
+check warns when a cellular unit's profile is still on automatic (#377).
 
 ## Options not yet tried (Tailscale stays, for remote access)
 

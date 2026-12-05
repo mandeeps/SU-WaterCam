@@ -2,6 +2,34 @@
 set -euo pipefail
 
 DEVICE="/dev/ttyUSB2"
+# Longest wait for ModemManager to finish with the modem (#366). It usually shows
+# the modem 20-40 s after USB power-on; past this, send anyway so GPS still starts.
+MM_WAIT_S=${MM_WAIT_S:-90}
+
+# Wait until ModemManager has finished probing and initializing the modem before
+# writing to its AT port (#366). The port appears as soon as USB comes on, while
+# ModemManager is still probing; an AT command sent then made it drop the modem
+# ("port 'cdc-wdm0' no longer controllable, reprobing" or "error initializing:
+# Operation was cancelled"), the modem went to "failed", and that wake got no
+# cellular connection. Any state from "disabled" on means initialization is done.
+mm_state() {
+    mmcli -m any -K 2>/dev/null | sed -n 's/^modem\.generic\.state *: *//p' | head -n 1
+}
+deadline=$((SECONDS + MM_WAIT_S))
+state=""
+# Nothing to wait for if ModemManager isn't running
+systemctl is-active --quiet ModemManager || deadline=$SECONDS
+while (( SECONDS < deadline )); do
+    state=$(mm_state || true)
+    case "$state" in
+        # "failed": initialization is over (the SIM or the modem); GPS still works
+        failed|disabled|disabling|enabling|enabled|searching|registered|connecting|connected|disconnecting|locked)
+            break ;;
+    esac
+    sleep 2
+done
+echo "quectel-gnss-enable: ModemManager state '${state:-none}' after ${SECONDS} s"
+[ -e "$DEVICE" ] || { echo "quectel-gnss-enable: $DEVICE went away"; exit 0; }
 
 # Open bidirectional fd to avoid ENXIO on write-only open of a tty
 # stty is not used: the EC25 USB serial port rejects mode changes but works
