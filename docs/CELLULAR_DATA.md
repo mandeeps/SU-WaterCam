@@ -76,6 +76,50 @@ the tailnet policy was tightened that day. Every upload succeeded.
   probing needs the `derpMap` change below.
 - **No side effects seen:** uploads, DNS and the modem link were unaffected.
 
+## A cellular-only unit in the field (2026-11-30 to 2026-12-05)
+
+One unit uploads over cellular only, on an hourly daylight schedule with two
+captures a wake. Its counter (`cellular_kib_total`, in KiB) showed:
+
+- **3.2–7.1 MiB a day on v2026.11.6** (2026-12-01 to 12-04). There are two
+  likely causes:
+  - Each wake brought cellular up once per upload, and the second bring-up
+    often failed and retried. v2026.11.7 keeps a session that worked up for
+    the wake's next upload (#359, still being checked in the field).
+  - Tailscale's relay (DERP) connections over cellular timed out ("deadline
+    exceeded") 20–28 times a wake, to every region. The path MTU below may
+    be the reason.
+- **An hour held awake with cellular up** (a remote session) used about
+  2.5 MiB. This was measured once, on two units on 2026-12-05. Keep remote
+  sessions on cellular short.
+
+## Path MTU on 1NCE (2026-12-05)
+
+The modem's interface (`wwan0`) comes up with MTU 1500, but the path through
+1NCE (T-Mobile LTE) carries at most 1460 bytes. Packets with "don't fragment"
+set are dropped above that, and no error comes back:
+
+```bash
+ping -I wwan0 -M do -s 1432 -c 3 1.1.1.1   # 1432 + 28 header bytes = 1460: replies
+ping -I wwan0 -M do -s 1472 -c 3 1.1.1.1   # 1472 + 28 = 1500: no reply
+```
+
+TCP connections that send full-size packets then stall and retry. This hits
+TLS handshakes with large certificates (Tailscale's relay connections above)
+and SSH's key exchange (it stalled unless a smaller key-exchange algorithm was
+forced).
+
+**Applied on the same unit on 2026-12-05:**
+
+```bash
+sudo nmcli connection modify Quectel gsm.mtu 1460   # kept across restarts
+sudo ip link set wwan0 mtu 1460                     # the running link, if it is up
+```
+
+Undo with `gsm.mtu 0` (automatic). Its effect on daily data use is still being
+measured. Setting the MTU at install from a probe, on every cellular unit, is
+#377.
+
 ## Options not yet tried (Tailscale stays, for remote access)
 
 | Option | Saves (estimate) | Needs |
