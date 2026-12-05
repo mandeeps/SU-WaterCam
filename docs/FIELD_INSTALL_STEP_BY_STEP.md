@@ -81,8 +81,9 @@ The team fills in a **unit sheet** for you (the template is at the
 - [ ] A laptop, fully charged.
 - [ ] A phone with a hotspot and a compass app, fully charged, plus a power bank.
 - [ ] A tape measure (for the mounting height).
-- [ ] A level or angle app on your phone (most compass apps have one), for the
-      angle the camera points down.
+- [ ] An angle (inclinometer) app on your phone, for the angle the camera
+      points down. On an iPhone, the Measure app's Level works; on Android,
+      install one before you go.
 - [ ] The unit sheet, printed.
 - [ ] The **serial adapter** (a small USB cable with loose wire ends). You will
       probably not need it, but if the laptop can't reach the unit, the team can
@@ -297,8 +298,9 @@ Enter. It checks the LoRa radio and any site Wi-Fi.
      how far below the ground the water is.
    - **Compass heading**: the direction the camera faces. Metal (the pole, the
      battery) throws a phone compass far off, so don't hold the phone on the
-     case: stand 3 to 5 meters behind the unit, away from the pole, point the
-     phone the same way as the camera, and type the number of degrees. Only
+     case: stand 3 to 5 meters behind the unit, away from the pole, hold the
+     phone flat (screen up), point its top edge the same way as the camera,
+     and type the number of degrees. Only
      press Enter to skip if you really can't take it.
    - **What is it mounted on**: for example `wood post` or `metal pole`.
    - **Any metal or cables close by**: describe them, or press Enter for none.
@@ -306,10 +308,11 @@ Enter. It checks the LoRa radio and any site Wi-Fi.
      asked you to survey the site and you have the RTK readings.
 3. **Write on the unit sheet** the mount height and whether it is to the water
    or the ground, the compass heading, and **the angle the camera points
-   down**: hold the phone's long edge against a side of the case that runs the
-   same way the camera points (or sight along the camera's direction with the
-   phone), and read the angle below level in the angle app. A phone lying flat
-   on a side that doesn't run the same way as the camera gives the wrong angle.
+   down**: in the angle app, hold the phone on its edge with its long side
+   pointing the same way as the camera, against a side of the case that runs
+   that way, and read how many degrees it points below level. Held across
+   that direction, or on a side that doesn't run the same way as the camera,
+   it gives the wrong angle.
 
    **Why these numbers matter:** the dashboard turns each photo's water into a
    flood map by working out where every pixel lands on the ground. That needs
@@ -319,14 +322,15 @@ Enter. It checks the LoRa radio and any site Wi-Fi.
    what the team checks the numbers against.
 
    **If the team asked you to survey the site** with the RTK receiver (viDoc):
-   follow the team's survey sheet (Georeferencing `docs/SCAN_SITE_SURVEY.md`,
-   section 1). In short, after the unit is in its final position:
+   follow the survey steps in the Georeferencing repository's
+   `docs/SCAN_SITE_SURVEY.md`, section 1 (the team can print them for you). In short, after the unit is in its final position:
    - make sure the receiver shows an **RTK fix** before you record any point;
      a point taken without one can be 17 to 19 meters off and is no use;
    - scan **the unit itself and its pole or tree**, from the ground up to the
      unit, from two or three sides, pointing the phone up at it;
    - scan **as much of what the camera sees as you can reach**: the near bank,
-     railings, posts, the water's edge, and the far side if you can get there;
+     railings, posts and the water's edge. The scan only sees about 4 meters,
+     so the far side only counts if you walk over to it;
    - walk past the unit facing the way the camera looks, phone held up
      (watch your footing near the bank: you are looking at the phone, not
      the ground);

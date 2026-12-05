@@ -1340,20 +1340,22 @@ Once mounted, **record these values on-site**
 - **Mount height** above the water surface (or the ground, noting how far below it the water is). Measure it
   with a tape measure.
 - **Compass heading** the camera faces. Stand 3-5 m behind the unit (on the side away from its view) and
-  away from the pole, and point the phone the same way as the camera: on or next to the enclosure the battery, panel and a metal
+  away from the pole, hold the phone flat and point its top edge the same way as the camera: on or next to the enclosure the battery, panel and a metal
   pole throw it far off (about 100° on one unit), and the unit's own IMU heading is biased the same way on
   a metal pole.
-- **Angle the camera points down** (pitch, degrees below horizontal): a phone clinometer app held with its
-  long edge against a face of the enclosure that runs parallel to the camera's aim, or sighted along the
-  aim. A phone lying flat on a face that isn't parallel to the aim reads that face's tilt, not the camera's.
-  On one unit a clinometer on the lid agreed with the solved pitch to under 1°.
+- **Angle the camera points down** (pitch, degrees below horizontal): a phone inclinometer app, the phone on
+  its edge with its long side along the camera's aim, against a face of the enclosure that runs parallel to
+  the aim. Held across the aim it reads roll; on a face that isn't parallel to the aim it reads that face's
+  tilt. On one unit, whose lid runs parallel to the aim, a clinometer on the lid agreed with the solved
+  pitch to under 1°.
 - Pole material and any known magnetic interference sources nearby.
 - GPS coordinates of the installation taken with RTK hardware, **with an RTK fix** (check the receiver
   before recording: points recorded without one were 17-19 m off at one site).
 - RTK ground control points in the camera's field of view.
 - **An RTK scan (viDoc / Pix4DCatch)** after the mount is final, covering the unit itself and its pole or
-  tree (scan up at it from a few sides, from the ground up), and as much of what the camera sees as can
-  be reached (near bank, railings, posts, the water's edge, the far side). The steps are in the
+  tree (scan up at it from two or three sides, from the ground up), and as much of what the camera sees
+  as can be reached (near bank, railings, posts, the water's edge; the LiDAR reaches about 4 m, so the
+  far side only if someone goes over to it). The steps are in the
   Georeferencing repository's `docs/SCAN_SITE_SURVEY.md`, section 1. This is for installations where the
   team plans a survey; the plain-language install guide treats it as optional for that reason.
 
