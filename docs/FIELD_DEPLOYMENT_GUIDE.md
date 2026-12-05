@@ -1346,8 +1346,8 @@ Once mounted, **record these values on-site**
 - **Angle the camera points down** (pitch, degrees below horizontal): a phone inclinometer app, the phone on
   its edge with its long side along the camera's aim, against a face of the enclosure that runs parallel to
   the aim. Held across the aim it reads roll; on a face that isn't parallel to the aim it reads that face's
-  tilt. On one unit, whose lid runs parallel to the aim, a clinometer on the lid agreed with the solved
-  pitch to under 1°.
+  tilt. On one unit a clinometer on the lid agreed with the solved pitch to under 1° (so on that
+  enclosure the lid runs parallel to the aim; check yours).
 - Pole material and any known magnetic interference sources nearby.
 - GPS coordinates of the installation taken with RTK hardware, **with an RTK fix** (check the receiver
   before recording: points recorded without one were 17-19 m off at one site).
