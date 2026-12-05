@@ -1337,21 +1337,25 @@ anything. The sections below are the same procedure by hand
 
 Once mounted, **record these values on-site** 
 
-- **Mount height** above the water surface (or the ground, noting how far below it the water is). Tape it.
-- **Compass heading** the camera faces. Take it with a phone compass from 3-5 m behind the unit, sighting
-  along the camera's aim, away from the pole: on or next to the enclosure the battery, panel and a metal
+- **Mount height** above the water surface (or the ground, noting how far below it the water is). Measure it
+  with a tape measure.
+- **Compass heading** the camera faces. Stand 3-5 m behind the unit (on the side away from its view) and
+  away from the pole, and point the phone the same way as the camera: on or next to the enclosure the battery, panel and a metal
   pole throw it far off (about 100° on one unit), and the unit's own IMU heading is biased the same way on
   a metal pole.
-- **Angle the camera points down** (pitch): a phone level or clinometer app on the lid, along the camera's
-  aim. It agreed with the solved pitch to under 1° where it was taken.
+- **Angle the camera points down** (pitch, degrees below horizontal): a phone clinometer app held with its
+  long edge against a face of the enclosure that runs parallel to the camera's aim, or sighted along the
+  aim. A phone lying flat on a face that isn't parallel to the aim reads that face's tilt, not the camera's.
+  Taken this way it agreed with the solved pitch to under 1°.
 - Pole material and any known magnetic interference sources nearby.
 - GPS coordinates of the installation taken with RTK hardware, **with an RTK fix** (check the receiver
   before recording: points recorded without one were 17-19 m off at one site).
 - RTK ground control points in the camera's field of view.
 - **An RTK scan (viDoc / Pix4DCatch)** after the mount is final, covering the unit itself and its pole or
   tree (scan up at it from a few sides, from the ground up), and as much of what the camera sees as can
-  be reached (near bank, railings, posts, the water's edge, the far side). Steps: Georeferencing
-  `docs/SCAN_SITE_SURVEY.md`, section 1.
+  be reached (near bank, railings, posts, the water's edge, the far side). The steps are in the
+  Georeferencing repository's `docs/SCAN_SITE_SURVEY.md`, section 1. This is for installations where the
+  team plans a survey; the plain-language install guide treats it as optional for that reason.
 
 This is needed for the georeferencing process: the flood map places each pixel's water on the ground
 from the camera's position, height, heading and tilt, so a few degrees or half a meter wrong moves the

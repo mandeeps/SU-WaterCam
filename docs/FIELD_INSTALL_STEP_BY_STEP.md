@@ -306,8 +306,10 @@ Enter. It checks the LoRa radio and any site Wi-Fi.
      asked you to survey the site and you have the RTK readings.
 3. **Write on the unit sheet** the mount height and whether it is to the water
    or the ground, the compass heading, and **the angle the camera points
-   down**: lay the phone's level app on the lid, along the direction the camera
-   faces, and read the angle.
+   down**: hold the phone's long edge against a side of the case that runs the
+   same way the camera points (or sight along the camera's direction with the
+   phone), and read the angle below level in the angle app. A phone lying flat
+   on a side that doesn't run the same way as the camera gives the wrong angle.
 
    **Why these numbers matter:** the dashboard turns each photo's water into a
    flood map by working out where every pixel lands on the ground. That needs
@@ -320,12 +322,14 @@ Enter. It checks the LoRa radio and any site Wi-Fi.
    follow the team's survey sheet (Georeferencing `docs/SCAN_SITE_SURVEY.md`,
    section 1). In short, after the unit is in its final position:
    - make sure the receiver shows an **RTK fix** before you record any point;
-     a point taken without one can be 20 meters off and is no use;
+     a point taken without one can be 17 to 19 meters off and is no use;
    - scan **the unit itself and its pole or tree**, from the ground up to the
-     unit, from a few sides, pointing the phone up at it;
+     unit, from two or three sides, pointing the phone up at it;
    - scan **as much of what the camera sees as you can reach**: the near bank,
      railings, posts, the water's edge, and the far side if you can get there;
-   - walk past the unit facing the way the camera looks, phone held up;
+   - walk past the unit facing the way the camera looks, phone held up
+     (watch your footing near the bank: you are looking at the phone, not
+     the ground);
    - record a point at the foot of the pole or tree, and one at the water's edge.
 
 ### Step 7: Connectivity from the final position
