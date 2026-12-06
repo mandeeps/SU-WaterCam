@@ -247,12 +247,37 @@ def test_under_data_cap_is_normal(boot, usage_file):
     assert p.try_cellular and p.long_wait and p.warmup and p.reason == ""
 
 
-def test_over_data_cap_blocks_routine_cellular(boot, usage_file):
+def test_over_data_cap_blocks_routine_cellular(boot, usage_file, monkeypatch):
     usage_file.write_text('{"total_bytes": 451000000}')
-    p = ch.policy()
+    monkeypatch.setattr(ch, "_today", lambda: "2026-12-06")
+    assert not ch.policy(decide_skip=False).try_cellular     # the warm-up: never
+    first = ch.policy()                                      # the day's first upload: one short try
+    assert first.try_cellular and not first.warmup and not first.long_wait
+    assert "cap" in first.reason and "451 MB" in first.reason and "one connection" in first.reason
+    assert ch.policy().try_cellular                          # no bring-up yet (skipped): still allowed
+    ch.record_start()                                        # the bring-up starts
+    p = ch.policy()                                          # the rest of the day: no
     assert not p.try_cellular and not p.warmup and not p.long_wait
-    assert "cap" in p.reason and "451 MB" in p.reason
-    assert not ch.policy(decide_skip=False).try_cellular     # the warm-up's call
+    assert "used" in p.reason
+    assert not ch.policy(decide_skip=False).try_cellular
+    monkeypatch.setattr(ch, "_today", lambda: "2026-12-07")
+    assert ch.policy().try_cellular                          # the next day: one again
+    ch.record_start()
+    assert not ch.policy().try_cellular
+
+
+def test_the_warmups_registration_wait_does_not_use_the_days_connection(boot, usage_file, monkeypatch):
+    usage_file.write_text('{"total_bytes": 451000000}')
+    monkeypatch.setattr(ch, "_today", lambda: "2026-12-06")
+    ch.record_start(count_failure=False)                     # the warm-up's wait
+    assert ch.policy().try_cellular
+
+
+def test_over_data_cap_with_unreadable_state_makes_no_connection(boot, usage_file):
+    usage_file.write_text('{"total_bytes": 451000000}')
+    with open(ch.STATE_PATH, "w") as f:
+        f.write("{not json")
+    assert not ch.policy().try_cellular
 
 
 def test_over_data_cap_allows_emergency_and_requested(boot, usage_file):
