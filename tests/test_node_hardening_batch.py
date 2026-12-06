@@ -1,5 +1,5 @@
 """Small reliability fixes: config lock deadline, fsynced state files, log
-rotation, serial write timeout, legacy unit removed, video bind address."""
+rotation, serial write timeout, legacy unit removed, video stream address."""
 import json
 import os
 import threading
@@ -119,16 +119,44 @@ def test_legacy_temperature_service_is_gone():
 
 # --- video stream bind address ---------------------------------------------------------
 
-def test_video_binds_tailscale_else_loopback():
+def test_video_binds_loopback_unless_overridden():
+    # Reached through an SSH tunnel: a tailnet policy that allows only SSH
+    # to nodes blocks a Tailscale-address listener.
     from tools import video
-    with patch.object(video, "tailscale_ipv4", return_value="100.64.0.7"):
-        assert video.bind_address() == "100.64.0.7"
-        assert video.bind_address("0.0.0.0") == "0.0.0.0"
-    with patch.object(video, "tailscale_ipv4", return_value=None):
-        assert video.bind_address() == "127.0.0.1"
+    assert video.bind_address() == "127.0.0.1"
+    assert video.bind_address("0.0.0.0") == "0.0.0.0"
 
 
-def test_tailscale_ipv4_handles_missing_cli():
-    from tools import video
-    with patch.object(video.subprocess, "run", side_effect=FileNotFoundError):
-        assert video.tailscale_ipv4() is None
+def _run_video_sh(tmp_path, tools, *args):
+    """Run tools/video.sh with only the named stub camera tools on PATH."""
+    import shutil
+    import subprocess
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("sh", "echo"):
+        os.symlink(shutil.which(name), bin_dir / name)
+    for tool in tools:
+        stub = bin_dir / tool
+        stub.write_text('#!/bin/sh\necho "%s $*"\n' % tool)
+        stub.chmod(0o755)
+    return subprocess.run([str(bin_dir / "sh"), str(REPO / "tools" / "video.sh"), *args],
+                          capture_output=True, text=True, env={"PATH": str(bin_dir)})
+
+
+def test_video_sh_uses_rpicam_vid_on_loopback(tmp_path):
+    out = _run_video_sh(tmp_path, ["rpicam-vid", "libcamera-vid"])
+    assert out.returncode == 0, out.stderr
+    assert "rpicam-vid -t 0 -n --inline --listen -o tcp://127.0.0.1:8080" in out.stdout
+    assert "0.0.0.0" not in out.stdout
+
+
+def test_video_sh_port_and_old_os_fallback(tmp_path):
+    out = _run_video_sh(tmp_path, ["libcamera-vid"], "8888")
+    assert out.returncode == 0, out.stderr
+    assert "libcamera-vid -t 0 -n --inline --listen -o tcp://127.0.0.1:8888" in out.stdout
+
+
+def test_video_sh_without_camera_tools_fails_clearly(tmp_path):
+    out = _run_video_sh(tmp_path, [])
+    assert out.returncode == 1
+    assert "rpicam-vid" in out.stderr

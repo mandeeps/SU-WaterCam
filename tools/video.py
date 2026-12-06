@@ -1,20 +1,22 @@
-#!/usr/bin/env python
+#!/home/pi/SU-WaterCam/venv/bin/python
 # PiCamera2 streaming video example
-# We are using it to help focus the optical camera
-# Open http://<the Pi's Tailscale IP or name>:8080/ in a browser.
+# We are using it to help focus the optical camera.
 #
-# It listens on the Pi's Tailscale address only (`tailscale ip -4`), else on
-# 127.0.0.1 (reach it with `ssh -L 8080:127.0.0.1:8080`), never on every
-# interface: the stream is unauthenticated. --bind ADDRESS overrides that
-# (--bind 0.0.0.0 for a bench on a trusted network); --port changes the port.
-# The node's firewall (config/nftables/watercam-host.nft) still drops LAN
-# connections: open the port for the session with
-#   sudo nft insert rule inet watercam_host input tcp dport 8080 accept
+# It listens on 127.0.0.1 only: the stream is unauthenticated. From your
+# computer, open an SSH tunnel that starts it:
+#   ssh -L 8080:127.0.0.1:8080 pi@<node's Tailscale name> \
+#       'cd ~/SU-WaterCam && venv/bin/python tools/video.py'
+# then open http://localhost:8080/ in a browser. The tunnel works when the
+# tailnet policy allows only SSH to the node and when the node's firewall
+# (config/nftables/watercam-host.nft) drops local-network connections.
+# --bind ADDRESS listens elsewhere (--bind 0.0.0.0 for a bench on a trusted
+# network, with the port opened in the firewall for the session:
+#   sudo nft insert rule inet watercam_host input tcp dport 8080 accept);
+# --port changes the port.
 
 import argparse
 import io
 import socketserver
-import subprocess
 from http import server
 from threading import Condition
 
@@ -90,19 +92,9 @@ class StreamingServer(socketserver.ThreadingMixIn, server.HTTPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-def tailscale_ipv4():
-    """The node's Tailscale IPv4 address, or None."""
-    try:
-        out = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    lines = out.stdout.split() if out.returncode == 0 else []
-    return lines[0] if lines else None
-
-
 def bind_address(override=None):
-    """--bind if given, else the Tailscale address, else loopback."""
-    return override or tailscale_ipv4() or "127.0.0.1"
+    """--bind if given, else loopback (reach it through an SSH tunnel)."""
+    return override or "127.0.0.1"
 
 
 output = None
@@ -111,7 +103,7 @@ output = None
 def main(argv=None):
     global output
     parser = argparse.ArgumentParser(description="MJPEG stream from the optical camera, for focusing")
-    parser.add_argument("--bind", help="address to listen on (default: Tailscale IPv4, else 127.0.0.1)")
+    parser.add_argument("--bind", help="address to listen on (default: 127.0.0.1, for an SSH tunnel)")
     parser.add_argument("--port", type=int, default=8080)
     args = parser.parse_args(argv)
 
@@ -129,6 +121,9 @@ def main(argv=None):
         # Set up and start the streaming server
         address = (bind_address(args.bind), args.port)
         print(f"Streaming on http://{address[0]}:{address[1]}/")
+        if address[0] == "127.0.0.1":
+            print(f"From your computer: ssh -L {args.port}:127.0.0.1:{args.port} pi@<node>, "
+                  f"then open http://localhost:{args.port}/")
         httpd = StreamingServer(address, StreamingHandler)
         httpd.serve_forever()
     finally:

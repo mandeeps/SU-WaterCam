@@ -660,12 +660,17 @@ next reboot).
 
 ### Remote Video Streaming
 
-with libcamera-apps-lite installed run:
+For focusing the optical camera. Both scripts listen on the node's loopback
+address only (the stream is unauthenticated), so reach them through an SSH
+tunnel over Tailscale. This works when the tailnet policy allows only SSH to
+the node and when the node's firewall drops local-network connections.
 
-`rpicam-vid -t 0 --inline --listen -o tcp://0.0.0.0:8888`
-
-On your machine connected to the Pi over Tailscale (the node's firewall drops
-connections from the local network) use VLC to stream the video using 'open network stream' and enter tcp/h264://PI_ADDRESS_OR_HOSTNAME:8888 with the appropriate IP address and port number. 
+- Browser (MJPEG, 640x480):
+  `ssh -L 8080:127.0.0.1:8080 pi@NODE 'cd ~/SU-WaterCam && venv/bin/python tools/video.py'`,
+  then open http://localhost:8080/.
+- VLC (H.264, needs rpicam-apps): `ssh -L 8080:127.0.0.1:8080 pi@NODE`, run
+  `~/SU-WaterCam/tools/video.sh` in that session, and open the network stream
+  `tcp/h264://127.0.0.1:8080`. It exits when the viewer disconnects.
 
 ### PyTorch (model export only)
 
