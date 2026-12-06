@@ -253,16 +253,61 @@ def test_over_data_cap_blocks_routine_cellular(boot, usage_file, monkeypatch):
     assert not ch.policy(decide_skip=False).try_cellular     # the warm-up: never
     first = ch.policy()                                      # the day's first upload: one short try
     assert first.try_cellular and not first.warmup and not first.long_wait
-    assert "cap" in first.reason and "451 MB" in first.reason and "one connection" in first.reason
+    assert "cap" in first.reason and "451 MB" in first.reason and "connection a day" in first.reason and "try 1 of" in first.reason
     assert ch.policy().try_cellular                          # no bring-up yet (skipped): still allowed
     ch.record_start()                                        # the bring-up starts
+    ch.record_attempt(True, 30.0)                            # and delivers
     p = ch.policy()                                          # the rest of the day: no
     assert not p.try_cellular and not p.warmup and not p.long_wait
-    assert "used" in p.reason
+    assert "made" in p.reason
     assert not ch.policy(decide_skip=False).try_cellular
     monkeypatch.setattr(ch, "_today", lambda: "2026-12-07")
     assert ch.policy().try_cellular                          # the next day: one again
     ch.record_start()
+    ch.record_attempt(True, 30.0)
+    assert not ch.policy().try_cellular
+
+
+def test_over_data_cap_a_failed_try_leaves_the_days_connection(boot, usage_file, monkeypatch):
+    # A modem fault (009, 12-03 to 12-04) or no signal: the try delivers
+    # nothing, so a later wake tries again, up to CAP_TRIES_PER_DAY a day
+    usage_file.write_text('{"total_bytes": 451000000}')
+    monkeypatch.setattr(ch, "_today", lambda: "2026-12-06")
+    for n in range(1, ch.CAP_TRIES_PER_DAY + 1):
+        boot["id"] = f"t{n}"                                 # one wake each
+        p = ch.policy()
+        assert p.try_cellular and not p.long_wait and f"try {n} of" in p.reason
+        ch.record_start()
+        ch.record_attempt(False, 90.0)
+    boot["id"] = "t9"
+    p = ch.policy()
+    assert not p.try_cellular and "tries failed" in p.reason
+    monkeypatch.setattr(ch, "_today", lambda: "2026-12-07")
+    assert ch.policy().try_cellular                          # the next day: tries again
+
+
+def test_over_data_cap_a_try_cut_by_power_loss_counts(boot, usage_file, monkeypatch):
+    # record_start with no record_attempt (the wake lost power mid-try) is a try
+    usage_file.write_text('{"total_bytes": 451000000}')
+    monkeypatch.setattr(ch, "_today", lambda: "2026-12-06")
+    for n in range(ch.CAP_TRIES_PER_DAY):
+        boot["id"] = f"t{n}"
+        ch.record_start()
+    boot["id"] = "t9"
+    assert not ch.policy().try_cellular
+
+
+def test_over_data_cap_a_delivery_after_failed_tries_ends_the_day(boot, usage_file, monkeypatch):
+    usage_file.write_text('{"total_bytes": 451000000}')
+    monkeypatch.setattr(ch, "_today", lambda: "2026-12-06")
+    boot["id"] = "t1"
+    ch.record_start()
+    ch.record_attempt(False, 90.0)
+    boot["id"] = "t2"
+    assert ch.policy().try_cellular
+    ch.record_start()
+    ch.record_attempt(True, 30.0)
+    boot["id"] = "t3"
     assert not ch.policy().try_cellular
 
 

@@ -49,6 +49,8 @@ BACKOFF_AFTER = 2
 SKIP_AFTER = 6
 DAILY_BUDGET_S = 20 * 60
 DATA_CAP_BYTES = 450_000_000
+#: Past the data cap: routine bring-ups a day until one delivers a reading
+CAP_TRIES_PER_DAY = 3
 #: get_throttled: 0 = under-voltage now, 16 = under-voltage since boot
 UNDERVOLT_BITS = (1 << 0) | (1 << 16)
 
@@ -179,21 +181,34 @@ def _cap_reason() -> str:
 
 
 def _capped_policy(capped: str, path: Optional[str], decide_skip: bool) -> Policy:
-    """Past the data cap: one short connection a day for a routine upload (the
-    first of the local day), so a unit with no LoRa or WiFi still sends a
-    reading, its backlog within the metered cap, and receives the server's
-    commands (a raised cap, a schedule change). The warm-up never uses it."""
+    """Past the data cap: one short connection a day for a routine upload, so a
+    unit with no LoRa or WiFi still sends a reading, its backlog within the
+    metered cap, and receives the server's commands (a raised cap, a schedule
+    change). A try that delivers nothing (a modem fault, no signal) doesn't use
+    the day's connection: later wakes try again, up to CAP_TRIES_PER_DAY tries.
+    The warm-up never connects."""
     if not decide_skip:
         return Policy(False, False, False, capped)
 
     def decide(st: Dict) -> Policy:
-        # cap_day is set by record_start, when a bring-up really starts: a wake
-        # that then skips it (no time left, a stuck lock) doesn't use the day's try
-        if st.get("cap_day") != _today():
-            return Policy(True, False, False, capped + "; today's one connection")
-        return Policy(False, False, False, capped + "; today's connection was used")
+        # The counts are kept by record_start (when a bring-up really starts: a
+        # wake that then skips it doesn't count) and record_attempt (a delivery)
+        _roll_cap_day(st)
+        if st.get("cap_done"):
+            return Policy(False, False, False, capped + "; today's connection was made")
+        tries = int(st.get("cap_tries", 0) or 0)
+        if tries >= CAP_TRIES_PER_DAY:
+            return Policy(False, False, False,
+                          capped + f"; today's {CAP_TRIES_PER_DAY} tries failed")
+        return Policy(True, False, False,
+                      capped + f"; today's connection (try {tries + 1} of {CAP_TRIES_PER_DAY})")
     # Unreadable state: no connection (the state is repaired for the next wake)
     return _update(decide, path, on_error=lambda: Policy(False, False, False, capped))
+
+
+def _roll_cap_day(st: Dict) -> None:
+    if st.get("cap_day") != _today():
+        st["cap_day"], st["cap_tries"], st["cap_done"] = _today(), 0, False
 
 
 def _roll_day(st: Dict) -> None:
@@ -289,7 +304,8 @@ def record_start(count_failure: bool = True, path: Optional[str] = None) -> None
         st["open_boot" if count_failure else "warmup_open_boot"] = boot
         if count_failure:
             _count_failure(st, boot)
-            st["cap_day"] = _today()    # the day's bring-up (past the data cap, the only one)
+            _roll_cap_day(st)
+            st["cap_tries"] = int(st.get("cap_tries", 0) or 0) + 1   # past the data cap: a try
 
     _update(rec, path)
 
@@ -311,6 +327,8 @@ def record_attempt(ok: bool, seconds: float, path: Optional[str] = None,
             st["last_fail_boot"] = None
             st["last_ok_boot"] = boot
             st["last_ok"] = time.time()
+            _roll_cap_day(st)
+            st["cap_done"] = True       # past the data cap: the day's connection was made
         else:
             _count_failure(st, boot)
             st["last_fail"] = time.time()   # failed_recently times from the latest failure
