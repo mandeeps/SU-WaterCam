@@ -1815,9 +1815,11 @@ def probe_tcp_mtu(iface: str = "wwan0", targets: Optional[List[Tuple[str, str]]]
 
 
 def default_route_iface() -> str:
-    """The interface of the default route ('' if none)."""
+    """The interface the kernel would use to reach the internet ('' if none): the
+    one Tailscale's own packets go out on. `ip route get` follows the metrics,
+    where `ip route show default` only lists the routes."""
     try:
-        out = subprocess.run(["ip", "route", "show", "default"], capture_output=True, text=True, timeout=10).stdout
+        out = subprocess.run(["ip", "route", "get", "1.1.1.1"], capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
     m = re.search(r"\bdev (\S+)", out)

@@ -1542,8 +1542,9 @@ class TestProbeTcpMtu:
 
     def test_default_route_iface(self):
         with patch("tools.transmit_ip.subprocess.run",
-                   return_value=_proc(out="default via 10.145.60.218 dev wwan0 proto static metric 100\n")):
+                   return_value=_proc(out="1.1.1.1 via 10.145.60.218 dev wwan0 src 10.145.60.217 uid 1000\n")) as run:
             assert transmit_ip.default_route_iface() == "wwan0"
+        assert run.call_args[0][0] == ["ip", "route", "get", "1.1.1.1"]     # the route the kernel picks
         with patch("tools.transmit_ip.subprocess.run", return_value=_proc(out="")):
             assert transmit_ip.default_route_iface() == ""
 

@@ -1159,6 +1159,7 @@ def test_api_check_report_says_which_path_it_took(env):
     for out, expect in (("api_check ok via wwan0\n", "the API answers over cellular"),
                         ("api_check fail via wwan0\n", "Warning: the API did not answer over cellular"),
                         ("api_check ok via wlan0\n", "went over wlan0, not cellular"),
+                        ("api_check ok via ?\n", "couldn't be read"),
                         ("mtu 0\n", None)):
         ctx, ui = ctx_for([], FakeRunner([]))
         fs._report_api_check(ui, out)
@@ -1188,8 +1189,24 @@ def test_cellular_test_timeout_takes_cellular_down(env, down_rc, expect):
     ctx, ui = ctx_for([], runner)
     out = fs._run_cellular_test(ctx, ui, "Quectel")
     assert out.startswith("mtu 1430")                  # what was measured before the kill is kept
-    assert len(runner.ran("t.cellular_down(")) == 2     # the test itself, then the cleanup
+    # the cleanup: a separate run that only takes cellular down (the killed test's teardown never ran)
+    cleanup = [c for c in runner.calls if "t.cellular_down(" in c and "cellular_up" not in c]
+    assert len(cleanup) == 1
     assert any("ran out of time" in o and expect in o for o in ui.output)
+    if down_rc:
+        assert any("above the path's" in o for o in ui.output)
+
+
+def test_cellular_test_crash_is_reported(env):
+    class Runner(FakeRunner):
+        def __call__(self, argv, **kw):
+            self.calls.append(" ".join(str(a) for a in argv))
+            return subprocess.CompletedProcess(argv, 1, "", "Traceback ...\nRuntimeError: probe crashed\n")
+    runner = Runner()
+    ctx, ui = ctx_for([], runner)
+    assert fs._run_cellular_test(ctx, ui, "Quectel") == ""
+    assert any("cellular test failed (exit 1: RuntimeError: probe crashed)" in o for o in ui.output)
+    assert len(runner.calls) == 1                          # no extra teardown: the snippet's finally ran
 
 
 def test_cellular_mtu_cut_short_probe_never_lowers_a_set_value(env):

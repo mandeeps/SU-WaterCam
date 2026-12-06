@@ -809,7 +809,7 @@ def _cellular_test_code(conn: str) -> str:
             "ok = up and t.IPTransmitter().is_reachable()\n"
             "before = (up and t.link_mtu()) or 0\n"
             "try:\n"
-            "    mtu, note = t.probe_tcp_mtu(deadline=end - 30) if up else (None, 'cellular did not come up')\n"
+            "    mtu, note = t.probe_tcp_mtu(deadline=end - 60) if up else (None, 'cellular did not come up')\n"
             "    print('mtu', mtu or 0)\n"
             "    print('mtu_note', note)\n"
             "    if mtu and time.monotonic() < end - 15 and t.set_link_mtu('wwan0', mtu):\n"
@@ -834,7 +834,13 @@ def _run_cellular_test(ctx: "Context", ui, conn: str) -> str:
         d = ctx.py(f"from tools import transmit_ip as t\nt.cellular_down({conn!r})", timeout=60)
         ui.say(f"  Warning: the cellular test ran out of time ({CELLULAR_TEST_TIMEOUT_S} s); "
                + (f"'{conn}' was taken down." if d.returncode == 0 else
-                  f"'{conn}' may still be up: sudo nmcli connection down {conn}"))
+                  f"'{conn}' may still be up, with its link at a size the probe was trying, which may be "
+                  f"above the path's (TLS and SSH over it may stall): sudo nmcli connection down {conn}"))
+    elif r.returncode != 0:
+        err = (r.stderr or "").strip().splitlines()
+        ui.say(f"  Warning: the cellular test failed (exit {r.returncode}"
+               + (f": {err[-1][:200]}" if err else "") + "). Its teardown still ran; check "
+               f"'{conn}' is down (nmcli connection show --active).")
     return out
 
 
@@ -857,7 +863,10 @@ def _report_api_check(ui, out: str) -> None:
     if not m:
         return
     ok, dev = m.group(1) == "ok", m.group(2)
-    if dev != "wwan0":
+    if dev == "?":
+        ui.say("  API check: " + ("the API answers" if ok else "the API did not answer") + ", but which "
+               "connection it went over couldn't be read.")
+    elif dev != "wwan0":
         ui.say(f"  API check: it went over {dev}, not cellular (that connection has the default route), so "
                "the API over cellular wasn't tested here.")
     elif ok:
