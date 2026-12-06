@@ -314,9 +314,10 @@ Rules it keeps:
 - **Plain ASCII** output, readable on a serial console.
 
 The reference photo (step 9) is a full raw frame from the unit's camera,
-`rpicam-still --nopreview --width 2592 --height 1944`, the capture workflow's
-size, which the camera calibration is for. The dashboard draws water maps on it
-through that calibration (WaterCam-Team/API#264). The script checks the size,
+taken by `tools/take_reference_photo.py` the way the capture takes its NIR-OFF
+frame (not with `rpicam-still` auto exposure, which washes out on some units,
+#357), at the capture workflow's size, which the camera calibration is for.
+The dashboard draws water maps on it through that calibration (WaterCam-Team/API#264). The script checks the size,
 brightness and focus (variance of the Laplacian), then sends the photo and
 `config/camera_calibration.json` to the server with the unit's own IP token
 (`POST /ip/devices/{id}/reference-photo`, `PUT /ip/devices/{id}/calibration`,
