@@ -61,6 +61,15 @@ logger = DebugLogger.get_logger('SQSync')
 START_ON_ARRIVAL_LEAD_TICKS = 10_000
 
 
+def _root_ticks_per_second(clock):
+    """Ticks per second of the root clock (microseconds unless set otherwise)."""
+    try:
+        tps = clock.trace_to_root().root_ticks_per_second
+    except Exception:   # noqa: BLE001 - a clock without a root: the default
+        tps = None
+    return int(tps) if tps else 1_000_000
+
+
 class TTSQSync:
     '''
     The part of an SQ engaged in token synchronization. It will accept new
@@ -560,6 +569,18 @@ class TTSQSync:
                 retrigger_token = trigger_token.copy_token()
                 retrigger_token.time.start_tick = time_overlap.stop_tick
                 retrigger_token.time.stop_tick = next_trigger_time
+                if retrigger_token.time.start_tick >= next_trigger_time:
+                    # The clock stepped back (a fast RTC corrected): the next
+                    # trigger, timed from the new now, is before this one. An
+                    # interval that ends before it starts matches nothing, and
+                    # the stream would stop here. Start it just before now.
+                    ticks_per_s = _root_ticks_per_second(clock)
+                    logger.warning(
+                        'Clock stepped back for %s: next trigger %s is not after '
+                        'this one; restarting the retrigger interval at now',
+                        self.sq_name, clock.time_to_str(next_trigger_time))
+                    retrigger_token.time.start_tick = min(
+                        clock.now(), next_trigger_time) - ticks_per_s
 
                 execution_context = self.create_execution_context(
                     readied_tokens[:-1], data_time_overlap)
