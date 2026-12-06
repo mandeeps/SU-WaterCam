@@ -206,6 +206,59 @@ def test_stream_videos_stops_its_background_servers(tmp_path):
     pytest.fail("stream_videos.sh left video.py running")
 
 
+def test_stream_videos_stops_its_servers_when_the_session_ends_during_npm(tmp_path):
+    # The case the trap is for: npm in the foreground when the SSH session drops
+    # (SIGHUP to the job); video.py must not keep the camera.
+    # A copy of the script with the leptonic paths pointed at stubs.
+    import shutil
+    import signal
+    import subprocess
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("sh", "sleep", "cat"):
+        os.symlink(shutil.which(name), bin_dir / name)
+    lep = tmp_path / "leptonic"
+    (lep / "bin").mkdir(parents=True)
+    (lep / "frontend").mkdir()
+    (lep / "bin" / "leptonic").write_text("#!/bin/sh\nexec sleep 30\n")
+    (lep / "bin" / "leptonic").chmod(0o755)
+    vpid, npid = tmp_path / "video.pid", tmp_path / "npm.pid"
+    (bin_dir / "python").write_text('#!/bin/sh\necho $$ > "%s"\nexec sleep 30\n' % vpid)
+    (bin_dir / "npm").write_text('#!/bin/sh\necho $$ > "%s"\nexec sleep 30\n' % npid)
+    for f in ("python", "npm"):
+        (bin_dir / f).chmod(0o755)
+    script = tmp_path / "stream_videos.sh"
+    script.write_text((REPO / "tools" / "stream_videos.sh").read_text().replace("/home/pi/git/leptonic", str(lep)))
+    proc = subprocess.Popen([str(bin_dir / "sh"), str(script)], cwd=tmp_path, env={"PATH": str(bin_dir)},
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        for _ in range(100):
+            if vpid.exists() and npid.exists():
+                break
+            time.sleep(0.05)
+        assert vpid.exists() and npid.exists(), "the stubs did not start"
+        pid = int(vpid.read_text())
+        os.killpg(proc.pid, signal.SIGHUP)   # as a hangup does: the whole job
+        proc.wait(timeout=10)
+
+        def gone():
+            try:
+                with open(f"/proc/{pid}/stat") as f:
+                    return f.read().rsplit(")", 1)[1].split()[0] == "Z"
+            except FileNotFoundError:
+                return True
+        for _ in range(30):
+            if gone():
+                return
+            time.sleep(0.1)
+        pytest.fail("stream_videos.sh left video.py running")
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
 def test_calibrate_node_stills_use_immediate(tmp_path):
     # Default rpicam-still auto exposure washes the checkerboard out (#357).
     import subprocess
