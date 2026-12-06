@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import sys
 from typing import Optional
 
@@ -49,13 +50,21 @@ def run_step(ctx: fs.Context, step: fs.Step, number: Optional[int]) -> str:
     while True:
         ui.heading(f"Step {number} of {len(fs.STEPS)}: {step.title}" if number is not None else step.title)
         ui.can_skip = step.skippable
-        ctx.session.start_step(step.id)
         try:
+            ctx.session.start_step(step.id)
             result = step.fn(ctx)
         except fs.Abort:
             # Stopped on purpose (q): the resume note says so, not that it was cut short
             ctx.session.data.setdefault("running", {})["stopped"] = True
             ctx.session.save()
+            raise
+        except (fs.Hangup, KeyboardInterrupt) as e:
+            # Not stopped on purpose: the resume note says the run ended here
+            ctx.session.data.setdefault("running", {})["ended"] = getattr(e, "signame", "Ctrl-C")
+            try:
+                ctx.session.save()
+            except OSError:
+                pass            # a full card: the hangup still ends the run cleanly
             raise
         except fs.Skip:
             result = fs.StepResult("skip", "Skipped (s at a prompt).")
@@ -115,7 +124,10 @@ def pick_session(ui: fs.TerminalUI, args) -> fs.Session:
                + (f" ({', '.join(done)})" if done else "") + ".")
         cut = (last.data.get("running") or {}).get("step")
         if cut:
-            how = "You stopped it" if last.data["running"].get("stopped") else "It stopped"
+            ended = last.data["running"].get("ended")
+            how = ("You stopped it" if last.data["running"].get("stopped")
+                   else "The connection dropped" if ended == "SIGHUP"
+                   else f"It was ended ({ended})" if ended else "It stopped")
             ui.say(f"  {how} during '{cut}' (at {last.data['running'].get('at')}): "
                    + (f"its earlier result is kept (field_setup.py --step {cut} redoes it)." if cut in done
                       else "that step runs again."))
@@ -138,6 +150,63 @@ def pick_session(ui: fs.TerminalUI, args) -> fs.Session:
                + (f"; carried over: {', '.join(carried)}." if carried else "; its steps run again."))
         return new
     return fs.Session.new()
+
+
+def _on_signal(ui: fs.TerminalUI):
+    """SIGHUP (the terminal or SSH session went away) and SIGTERM end the run through
+    Hangup, so the session is saved, the step's clean-up runs and, under sudo, pi gets
+    its files: Python's default for these ends the process with none of that (007,
+    2026-12-06). Output after a hangup goes nowhere: there is no terminal to write to."""
+    def handler(signum, frame):
+        for s in (signal.SIGHUP, signal.SIGTERM):
+            signal.signal(s, signal.SIG_IGN)        # one is enough: let the clean-up finish
+        if signum == signal.SIGHUP:
+            ui._print = lambda text: None
+            try:
+                devnull = open(os.devnull, "w")
+                sys.stdout = sys.stderr = devnull
+            except OSError:
+                pass
+        fs.hangup(signal.Signals(signum).name)
+    return handler
+
+
+def _ended(session: fs.Session, e: BaseException) -> int:
+    """Close a run ended by a hangup, SIGTERM or Ctrl-C: save, log and hand to pi; no
+    questions (nobody may be there to answer). The exit status of the signal."""
+    name = getattr(e, "signame", "Ctrl-C")
+    # A second Ctrl-C, or a hangup after a Ctrl-C, must not cut the close short
+    # (main puts the handlers back)
+    for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
+        signal.signal(sig, signal.SIG_IGN)
+
+    def log(text: str) -> None:
+        try:
+            session.log(text)
+        except OSError:
+            pass                # a full card: nothing more to be done, but exit cleanly
+
+    log(f"ended by {name}" + (f" during {session.data['running']['step']}"
+                              if (session.data.get("running") or {}).get("step") else ""))
+    cause = e.__context__
+    if cause is not None and not isinstance(cause, (fs.Hangup, KeyboardInterrupt)):
+        # A hangup held during a save that then failed (a full SD card, say) replaces
+        # the error: keep it in the log, or the real fault is never seen
+        log(f"  while handling: {cause!r}")
+    try:
+        session.save()
+    except OSError as err:
+        log(f"  final save failed: {err!r}")
+    try:
+        with open(os.path.join(session.path, "summary.txt"), "w") as f:
+            f.write(summary(session) + "\n")
+    except OSError:
+        pass
+    try:
+        fs.hand_to_pi(session.path)
+    except OSError:
+        pass
+    return 128 + {"SIGHUP": 1, "SIGTERM": 15}.get(name, 2)
 
 
 def main(argv=None) -> int:
@@ -177,12 +246,36 @@ def main(argv=None) -> int:
     ui.say("Type q at any prompt to stop, or s to skip the current step. Progress is saved;")
     ui.say("run this again to continue.")
     bench = args.step in fs.BENCH_STEP_IDS
+    fs._HANGUP.update(pending=None, signalled=None)
+    saved = {sig: signal.getsignal(sig) for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT)}
+    out, err = sys.stdout, sys.stderr
+    for sig in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(sig, _on_signal(ui))
+    try:
+        return _run(ui, args, bench)
+    finally:
+        for sig, h in saved.items():
+            signal.signal(sig, h)
+        sys.stdout, sys.stderr = out, err
+        fs._HANGUP.update(pending=None, signalled=None)     # a caller's later prompts are its own
+
+
+def _run(ui: fs.TerminalUI, args, bench: bool) -> int:
     try:
         # A bench check before the trip gets a session of its own, closed when it ends,
         # so it is never offered at the site and never lands in a site session
         session = fs.Session.new(dry_run=args.dry_run) if bench else pick_session(ui, args)
     except fs.Abort:
         return 1
+    except (fs.Hangup, KeyboardInterrupt) as e:
+        return 128 + {"SIGHUP": 1, "SIGTERM": 15}.get(getattr(e, "signame", ""), 2)
+    try:
+        return _work(ui, args, bench, session)
+    except (fs.Hangup, KeyboardInterrupt) as e:
+        return _ended(session, e)
+
+
+def _work(ui: fs.TerminalUI, args, bench: bool, session: fs.Session) -> int:
     if bench:
         session.data["bench"] = True
         session.save()

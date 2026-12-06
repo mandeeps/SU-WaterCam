@@ -1769,3 +1769,247 @@ def test_a_silent_mdot_with_working_wifi_warns_and_names_the_path(env, monkeypat
     res = fs.step_connectivity(ctx)
     assert res.status == "warn"
     assert "LoRa transceiver (mDot)" in res.message and "site Wi-Fi" in res.message
+
+
+# ── a run ended by a hangup (SIGHUP), SIGTERM or Ctrl-C ───────────────────────
+
+def _one_step_setup(env, monkeypatch, fn):
+    import signal as _signal
+    step = fs.Step("demo", "A", "Demo", fn)
+    monkeypatch.setattr(fs, "STEPS", [step])
+    monkeypatch.setattr(fs, "STEP_IDS", ["demo"])
+    f = env / "answers.json"
+    f.write_text(json.dumps({}))
+    return ["--answers", str(f)], _signal
+
+
+@pytest.mark.parametrize("signame, code", [("SIGHUP", 129), ("SIGTERM", 143)])
+def test_a_hangup_saves_the_session_and_runs_the_steps_clean_up(env, monkeypatch, signame, code):
+    """Python's default for SIGHUP ends the process with no finally blocks and nothing
+    saved (a dropped SSH session on 007, 2026-12-06)."""
+    cleaned = []
+
+    def fn(ctx):
+        try:
+            os.kill(os.getpid(), getattr(sig, signame))
+            raise AssertionError("not reached: the signal ends the step")
+        finally:
+            cleaned.append(True)
+    argv, sig = _one_step_setup(env, monkeypatch, fn)
+    before = sig.getsignal(sig.SIGHUP), sys.stdout
+    assert cli.main(argv) == code
+    assert cleaned == [True]
+    s = fs.Session.latest_unfinished()
+    assert s.data["running"] == dict(s.data["running"], step="demo", ended=signame)
+    assert "stopped" not in s.data["running"]          # not a q: power at the mount isn't told otherwise
+    assert "stopped_after_mount" not in s.values
+    assert f"ended by {signame} during demo" in open(os.path.join(s.path, "setup.log")).read()
+    assert os.path.exists(os.path.join(s.path, "summary.txt"))
+    assert not [n for n in os.listdir(s.path) if n.endswith(".tmp")]
+    assert (sig.getsignal(sig.SIGHUP), sys.stdout) == before     # put back for whoever called main
+
+
+def test_a_step_catching_exception_doesnt_swallow_the_hangup(env, monkeypatch):
+    asked = []
+
+    def fn(ctx):
+        try:
+            os.kill(os.getpid(), sig.SIGHUP)
+        except Exception:                               # noqa: BLE001 - what many steps do
+            return fs.StepResult("fail", "swallowed")
+        asked.append(ctx.ui.ask("Still there?"))       # nobody is: never asked
+        return fs.StepResult("pass", "ok")
+    argv, sig = _one_step_setup(env, monkeypatch, fn)
+    assert cli.main(argv) == 129
+    assert asked == []
+    assert "demo" not in fs.Session.latest_unfinished().data["steps"]
+
+
+def test_ctrl_c_saves_the_session_instead_of_a_traceback(env, monkeypatch):
+    def fn(ctx):
+        raise KeyboardInterrupt
+    argv, _ = _one_step_setup(env, monkeypatch, fn)
+    assert cli.main(argv) == 130
+    assert fs.Session.latest_unfinished().data["running"]["ended"] == "Ctrl-C"
+
+
+def test_resume_after_a_hangup_says_the_connection_dropped(env):
+    s = fs.Session.new()
+    s.data["running"] = {"step": "wiggle", "at": "12:00", "ended": "SIGHUP"}
+    s.save()
+    ui = fs.ScriptedUI(["y"])
+
+    class Args:
+        dry_run = new = False
+    assert cli.pick_session(ui, Args()).path == s.path
+    assert any("The connection dropped during 'wiggle'" in line for line in ui.output)
+
+
+def test_a_hangup_during_a_save_waits_until_the_file_is_in_place(env, monkeypatch):
+    import signal as _signal
+    s = fs.Session.new()
+    s.data["note"] = "before"
+
+    def handler(signum, frame):
+        fs.hangup("SIGHUP")
+    old = _signal.signal(_signal.SIGHUP, handler)
+    real_dump = json.dump
+
+    def dump(obj, f, **kw):
+        os.kill(os.getpid(), _signal.SIGHUP)            # arrives halfway through the save
+        real_dump(obj, f, **kw)
+    monkeypatch.setattr(fs.json, "dump", dump)
+    try:
+        with pytest.raises(fs.Hangup):
+            s.save()
+    finally:
+        _signal.signal(_signal.SIGHUP, old)
+    monkeypatch.setattr(fs.json, "dump", real_dump)
+    assert fs.Session.load(s.path).data["note"] == "before"
+    assert not [n for n in os.listdir(s.path) if n.endswith(".tmp")]
+
+
+@pytest.fixture
+def _clear_hangup():
+    fs._HANGUP.update(pending=None, signalled=None)
+    yield
+    fs._HANGUP.update(pending=None, signalled=None)
+
+
+def _eof(prompt):
+    raise EOFError
+
+
+def test_end_of_input_followed_by_sighup_is_a_hangup_not_a_stop(monkeypatch, _clear_hangup):
+    """A dropped SSH session can give EOF just before its SIGHUP; taken as q, power at
+    the mount would read it as a deliberate stop (a planned power-off)."""
+    waited = []
+
+    def sleep(s):                                  # the SIGHUP arrives during the grace
+        waited.append(s)
+        fs.hangup("SIGHUP")
+    monkeypatch.setattr(fs.time, "sleep", sleep)
+    with pytest.raises(fs.Hangup):
+        fs.TerminalUI(inp=_eof, out=lambda t: None).ask("Ready?")
+    assert waited == [fs.TerminalUI.hangup_grace_s]
+
+
+def test_end_of_input_alone_is_still_a_stop(monkeypatch, _clear_hangup):
+    monkeypatch.setattr(fs.time, "sleep", lambda s: None)
+    with pytest.raises(fs.Abort):
+        fs.TerminalUI(inp=_eof, out=lambda t: None).ask("Ready?")
+
+
+def test_a_prompt_after_a_hangup_is_a_hangup_too(monkeypatch, _clear_hangup):
+    """A step's clean-up that asks something after the SIGHUP must not turn it into q."""
+    monkeypatch.setattr(fs.time, "sleep", lambda s: pytest.fail("no wait: the signal came already"))
+    fs._HANGUP["signalled"] = "SIGHUP"
+    with pytest.raises(fs.Hangup):
+        fs.TerminalUI(inp=_eof, out=lambda t: None).ask("Ready?")
+
+
+def test_a_lost_terminal_is_a_hangup(monkeypatch, _clear_hangup):
+    def eio(prompt):
+        raise OSError(5, "Input/output error")
+    monkeypatch.setattr(fs.time, "sleep", lambda s: None)
+    with pytest.raises(fs.Hangup):
+        fs.TerminalUI(inp=eio, out=lambda t: None).ask("Ready?")
+    # and a clean-up prompt after it that sees plain EOF is a hangup too, not q
+    with pytest.raises(fs.Hangup):
+        fs.TerminalUI(inp=_eof, out=lambda t: None).ask("Put it back?")
+
+
+def test_main_leaves_no_hangup_behind(env, monkeypatch):
+    def fn(ctx):
+        os.kill(os.getpid(), sig.SIGHUP)
+    argv, sig = _one_step_setup(env, monkeypatch, fn)
+    assert cli.main(argv) == 129
+    assert fs._HANGUP == {"saving": 0, "pending": None, "signalled": None}
+
+
+def test_a_hangup_while_a_step_starts_still_notes_it(env, monkeypatch):
+    """start_step's save can raise a held hangup: the note still says how the run ended."""
+    real = fs.Session.start_step
+
+    def start_step(self, step_id):
+        real(self, step_id)
+        raise fs.Hangup("SIGHUP")
+    monkeypatch.setattr(fs.Session, "start_step", start_step)
+    argv, _ = _one_step_setup(env, monkeypatch, lambda c: fs.StepResult("pass", "ok"))
+    assert cli.main(argv) == 129
+    assert fs.Session.latest_unfinished().data["running"]["ended"] == "SIGHUP"
+
+
+def test_a_hangup_while_a_bench_session_opens_is_closed_properly(env, monkeypatch):
+    real = fs.Session.save
+    calls = []
+
+    def save(self):
+        real(self)
+        calls.append(1)
+        if self.data.get("bench") and len(calls) == 2:      # the save marking it a bench run
+            raise fs.Hangup("SIGHUP")
+    monkeypatch.setattr(fs.Session, "save", save)
+    monkeypatch.setattr(fs, "BENCH_STEPS", [fs.Step("wiggle", "A", "Wiggle", lambda c: fs.StepResult("pass", "ok"))])
+    monkeypatch.setattr(fs, "BENCH_STEP_IDS", ["wiggle"])
+    assert cli.main(["--step", "wiggle"]) == 129
+
+
+def test_a_save_error_hidden_by_a_held_hangup_is_logged(env, monkeypatch):
+    """A save that fails while a hangup is held raises the Hangup: the error itself
+    must still reach setup.log (GLM review of #395)."""
+    real = fs.Session._save
+    state = {"fail": False}
+
+    def _save(self):
+        if state["fail"]:
+            state["fail"] = False
+            fs.hangup("SIGHUP")                         # held: a save is running
+            raise OSError(28, "No space left on device")
+        real(self)
+    monkeypatch.setattr(fs.Session, "_save", _save)
+
+    def fn(ctx):
+        state["fail"] = True
+        ctx.session.save()
+    argv, _ = _one_step_setup(env, monkeypatch, fn)
+    assert cli.main(argv) == 129
+    log = open(os.path.join(fs.Session.latest_unfinished().path, "setup.log")).read()
+    assert "No space left on device" in log
+
+
+def test_a_full_card_doesnt_turn_the_hangup_exit_into_a_traceback(env, monkeypatch):
+    """With the card full, the closing log lines and save fail too: the run still
+    exits with the signal's status (GLM review of 2a74924)."""
+    def fn(ctx):
+        def full(*a, **k):
+            raise OSError(28, "No space left on device")
+        monkeypatch.setattr(fs.Session, "log", full)
+        monkeypatch.setattr(fs.Session, "_save", full)
+        os.kill(os.getpid(), sig.SIGHUP)
+    argv, sig = _one_step_setup(env, monkeypatch, fn)
+    assert cli.main(argv) == 129
+
+
+def test_signals_during_the_close_dont_cut_it_short(env, monkeypatch):
+    """Ctrl-C, then a second Ctrl-C or the connection dropping while the run closes
+    (GLM review of 7adb1e8): the close finishes and the handlers are put back."""
+    import signal as _signal
+    real_log = fs.Session.log
+    sent = []
+
+    def log(self, text):
+        if text.startswith("ended by") and not sent:
+            sent.append(1)
+            os.kill(os.getpid(), _signal.SIGINT)
+            os.kill(os.getpid(), _signal.SIGHUP)
+        real_log(self, text)
+    monkeypatch.setattr(fs.Session, "log", log)
+
+    def fn(ctx):
+        raise KeyboardInterrupt
+    argv, _ = _one_step_setup(env, monkeypatch, fn)
+    before = {s: _signal.getsignal(s) for s in (_signal.SIGINT, _signal.SIGHUP, _signal.SIGTERM)}
+    assert cli.main(argv) == 130
+    assert os.path.exists(os.path.join(fs.Session.latest_unfinished().path, "summary.txt"))
+    assert {s: _signal.getsignal(s) for s in before} == before

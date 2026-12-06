@@ -79,6 +79,31 @@ class Abort(Exception):
 class Skip(Exception):
     """The person skipped the current step ('s' at a prompt, where the step allows it)."""
 
+class Hangup(BaseException):
+    """The run is ending: its terminal went away (SIGHUP, a dropped SSH session) or it
+    was told to stop (SIGTERM). A BaseException, so a step's own "except Exception"
+    doesn't take it for a failure and carry on with nobody there; the step's finally
+    blocks still run (tools/field_setup.py saves the session and exits)."""
+
+    def __init__(self, signame: str = "SIGHUP"):
+        super().__init__(signame)
+        self.signame = signame
+
+
+#: saving: saves in progress; pending: a hangup held until they end; signalled: the
+#: signal that ended the run, so a later prompt (in a step's clean-up) is a hangup too
+_HANGUP: Dict[str, Any] = {"saving": 0, "pending": None, "signalled": None}
+
+
+def hangup(signame: str) -> None:
+    """Raise Hangup for a signal now, or, in the middle of a save, as soon as it ends."""
+    _HANGUP["signalled"] = signame
+    if _HANGUP["saving"]:
+        _HANGUP["pending"] = signame
+        return
+    raise Hangup(signame)
+
+
 #: Answers that skip the current step
 SKIP_ANSWERS = ("s", "skip")
 
@@ -113,6 +138,9 @@ class TerminalUI:
         #: Set by field_setup.run_step: 's' at a prompt skips the step
         self.can_skip = False
 
+    #: How long end of input waits for a SIGHUP that may follow it
+    hangup_grace_s = 0.5
+
     def say(self, text: str = "") -> None:
         self._print(text)
 
@@ -124,7 +152,15 @@ class TerminalUI:
     def _ask(self, prompt: str) -> str:
         try:
             answer = self._input(prompt + " ")
-        except EOFError:
+        except (EOFError, OSError) as e:
+            # A dropped SSH session can show as end of input (or EIO) just before its
+            # SIGHUP: give the signal a moment, so the run ends as a hangup and not as
+            # a stop on purpose (q), which power at the mount reads as a planned power-off
+            if not _HANGUP["signalled"] and self.hangup_grace_s:
+                time.sleep(self.hangup_grace_s)     # the handler raises Hangup in here
+            if _HANGUP["signalled"] or isinstance(e, OSError):
+                _HANGUP["signalled"] = _HANGUP["signalled"] or "SIGHUP"   # EIO: the terminal is gone
+                raise Hangup(_HANGUP["signalled"]) from None
             raise Abort() from None
         answer = (answer or "").strip()
         if answer.lower() in ("q", "quit"):
@@ -173,6 +209,8 @@ class ScriptedUI(TerminalUI):
     answers: a list, taken in order; or a dict from a piece of the prompt's text
     to the answer, where a prompt that matches nothing gets Enter (its default),
     which doesn't depend on how many warnings a unit happens to give."""
+
+    hangup_grace_s = 0      # running out of answers is a stop (q), with no signal to wait for
 
     def __init__(self, answers):
         self.answers = answers if isinstance(answers, dict) else list(answers)
@@ -323,6 +361,19 @@ class Session:
         # A temporary file of its own each time: one left by a killed run (perhaps
         # root's, under sudo) is never written into, and two runs saving at once
         # (an old one still alive after the connection dropped) don't share one
+        # A hangup arriving mid-save (tools/field_setup.py's handler calls hangup()) is
+        # raised once the file is in place, so it never leaves the save half done
+        _HANGUP["saving"] += 1
+        try:
+            self._save()
+        finally:
+            _HANGUP["saving"] -= 1
+            pending = _HANGUP["pending"]
+            if pending and not _HANGUP["saving"]:
+                _HANGUP["pending"] = None
+                raise Hangup(pending)
+
+    def _save(self) -> None:
         import tempfile
         fd, tmp = tempfile.mkstemp(dir=self.path, prefix="session.json.", suffix=".tmp")
         try:
