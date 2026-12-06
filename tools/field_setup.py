@@ -83,7 +83,7 @@ def run_step(ctx: fs.Context, step: fs.Step, number: Optional[int]) -> str:
 
 def summary(session: fs.Session) -> str:
     lines = [f"Field setup {os.path.basename(session.path)}" + (" (dry run)" if session.data.get("dry_run") else "")]
-    for i, step in enumerate(fs.STEPS):
+    for i, step in enumerate([] if session.data.get("bench") else fs.STEPS):
         st = session.data["steps"].get(step.id)
         lines.append(f"  {i:2d}. {MARK.get(st['status'], '[    ]') if st else '[    ]'} {step.title}"
                      + (f": {st['message']}" if st else ""))
@@ -173,12 +173,19 @@ def main(argv=None) -> int:
             session.save()
     except fs.Abort:
         ui.say("")
-        ui.say("Stopped. Progress is saved; run field_setup.py again to continue.")
+        if bench:
+            ui.say("Stopped the bench check (nothing to continue: run it again with --step).")
+        else:
+            ui.say("Stopped. Progress is saved; run field_setup.py again to continue.")
+            # Power at the mount then knows a restart after this may be a deliberate power-off
+            session.values["stopped_in_boot"] = fs.boot_id()
+            session.save()
         held = fs.read_config().get("hold_awake") is True
         initial = session.values.get("initial") or {}
         shipped_held = ((initial.get("hold_awake") is True or initial.get("hold_flag"))
                         and not initial.get("ticktalk_enabled"))
-        if held and not args.dry_run and "finish" not in session.data["steps"]:
+        # A bench check never held the unit: what it is like is the bench's business
+        if held and not args.dry_run and not bench and "finish" not in session.data["steps"]:
             ui.say("The unit is still held awake: it will drain its battery if you leave it like this.")
             if shipped_held:
                 # Pre-deployment mode (guide 1.14): putting back the initial state would

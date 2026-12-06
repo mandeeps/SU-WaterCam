@@ -1142,3 +1142,44 @@ def test_a_bench_check_has_its_own_session_never_offered_at_the_site(env, monkey
     bench = max((d for d in (env / "field_setup").iterdir() if d.name != os.path.basename(site.path)))
     text = (bench / "summary.txt").read_text()
     assert "Power wiggle test (bench" in text and "[ OK ]" in text
+
+
+def test_a_stop_and_power_off_after_mounting_warns_instead_of_failing(env, monkeypatch):
+    """Mounted, then q (the stop message suggests sudo poweroff), resumed another
+    day: power at the mount can't tell that from a wiring fault, so it warns."""
+    (env / "wittyPi.log").write_text("System starts up\n")
+    ctx, _ = ctx_for(["", "2.5", "", "post", "", "n"], FakeRunner(NODE))
+    fs.step_mount(ctx)
+    ctx.session.values["stopped_in_boot"] = fs.boot_id()           # what the stop path saves
+    (env / "wittyPi.log").write_text("System starts up\nSystem starts up\n")
+    assert fs.step_power_mount(ctx).status == "warn"
+    ctx.session.values.pop("stopped_in_boot")                      # no stop: a restart is a fault
+    assert fs.step_power_mount(ctx).status == "fail"
+
+
+def test_stopping_setup_records_the_boot(env, monkeypatch):
+    runner = FakeRunner(NODE)
+    real_init = fs.Context.__init__
+    monkeypatch.setattr(fs.Context, "__init__", lambda self, ui, session, **kw: real_init(
+        self, ui, session, **dict(kw, runner=runner)))
+    f = env / "answers.txt"
+    f.write_text("q\n")
+    cli.main(["--answers", str(f)])
+    session = fs.Session.load(sorted((env / "field_setup").iterdir())[-1])
+    assert session.values["stopped_in_boot"] == fs.boot_id()
+
+
+def test_stopping_a_bench_check_leaves_hold_awake_alone(env, monkeypatch):
+    (env / "repo" / "runtime_config.json").write_text(json.dumps({"hold_awake": True}))
+    monkeypatch.setattr(fs, "WIGGLE_S", 0.05)
+    runner = FakeRunner(NODE)
+    real_init = fs.Context.__init__
+    monkeypatch.setattr(fs.Context, "__init__", lambda self, ui, session, **kw: real_init(
+        self, ui, session, **dict(kw, runner=runner)))
+    f = env / "answers.txt"
+    f.write_text("q\ny\n")                          # stop; yes to anything asked after
+    cli.main(["--step", "wiggle", "--answers", str(f)])
+    assert not runner.ran("set_parameter('hold_awake', False)")
+    session = fs.Session.load(sorted((env / "field_setup").iterdir())[-1])
+    text = (session.path and open(os.path.join(session.path, "summary.txt")).read())
+    assert "Start: keep the unit awake" not in text

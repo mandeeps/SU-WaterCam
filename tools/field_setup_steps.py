@@ -1028,6 +1028,12 @@ def step_power_mount(ctx: Context) -> StepResult:
     vals = {"vout_at_mount": v, "throttled_at_mount": t}
     started = ctx.session.values.get("mount_boot_id") or ctx.session.values.get("wiggle_boot_id")
     if restarted or started not in (None, boot_id()):
+        if started is not None and ctx.session.values.get("stopped_in_boot") == started:
+            # Setup was stopped (q) in the boot the mount was in, so the restart may be the
+            # power-off the stop message suggests: can't tell it from a wiring fault
+            return StepResult("warn", "The unit restarted since it was mounted, after setup was stopped, so "
+                                      "this can't tell a power-off from a loose connection. Tug the power "
+                                      "cable gently and watch for a restart before sealing the case.", vals)
         return StepResult("fail", "The unit restarted while it was being mounted: check the power wiring "
                                   "before sealing the case.", vals)
     if t and t & 0x1:
