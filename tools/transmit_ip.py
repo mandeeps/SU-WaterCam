@@ -52,6 +52,7 @@ if _REPO not in _sys.path:
     _sys.path.insert(0, _REPO)   # so ./tools/transmit_ip.py can import the tools package
 
 import ipaddress
+import contextlib
 import json
 import logging
 import math
@@ -338,6 +339,11 @@ class IPTransmitter:
         self.wifi_grace_s: int = max(0, _coerce_int(cfg.get("wifi_grace_s"), 45))
         self._queue_dir: str = os.path.abspath(queue_dir or _DEFAULT_QUEUE_DIR)
 
+        # Set by the caller while sending over cellular: each request attempt then
+        # takes its turn on the power lock (tools/lock_utils.py upload_power_turn),
+        # after any capture in progress, and lets go between attempts (#381)
+        self.lock_posts: bool = False
+
         self._session = requests.Session()
         self._session.headers.update({"Content-Type": "application/json"})
         self._key_refused_logged = False
@@ -423,9 +429,10 @@ class IPTransmitter:
         ok = False
         if self.trusted:
             try:
-                resp = self._session.post(f"{self.server_url}/ip/ack",
-                                          json={"device_id": self.device_id, "acks": acks},
-                                          timeout=self.timeout_s, headers=self._auth_headers())
+                with self._power_turn("cellular ack POST"):
+                    resp = self._session.post(f"{self.server_url}/ip/ack",
+                                              json={"device_id": self.device_id, "acks": acks},
+                                              timeout=self.timeout_s, headers=self._auth_headers())
                 try:
                     body = resp.json()
                 except ValueError:
@@ -464,7 +471,8 @@ class IPTransmitter:
         url = f"{self.server_url}/ip/downlink/{self.device_id}"
 
         try:
-            resp = self._session.get(url, timeout=self.timeout_s, headers=self._auth_headers())
+            with self._power_turn("cellular command poll"):
+                resp = self._session.get(url, timeout=self.timeout_s, headers=self._auth_headers())
         except requests.exceptions.ConnectionError as exc:
             return {"success": False, "commands": [], "status_code": None,
                     "error": f"Connection error: {exc}"}
@@ -751,8 +759,14 @@ class IPTransmitter:
         except OSError:
             pass
 
-    def _drain_queue(self, metered: bool = False, skip: Optional[str] = None) -> Dict[str, Any]:
+    def _drain_queue(self, metered: bool = False, skip: Optional[str] = None,
+                     stop_at: Optional[float] = None) -> Dict[str, Any]:
         """Send queued entries oldest-first; stop on first send failure.
+
+        ``stop_at`` (a time.monotonic() value, see drain_deadline) stops the
+        drain before the next entry once it has passed, so the end of the wake
+        is left for the command poll, the cellular teardown and the shutdown;
+        what is left waits for the next wake.
 
         ``metered`` (on cellular) caps the wake at CELLULAR_DRAIN_MAX_ENTRIES
         entries or CELLULAR_DRAIN_MAX_BYTES bytes, whichever comes first; the rest
@@ -766,9 +780,10 @@ class IPTransmitter:
             "failed_file": Optional[str]  — filename of the entry that failed
             "drained_ts" : List[int]      — device_ts of each entry sent
             "limited"    : bool           — stopped at the metered cap
+            "out_of_time": bool           — stopped at stop_at
         """
         result: Dict[str, Any] = {"drained": 0, "failed": False, "failed_file": None,
-                                  "drained_ts": [], "limited": False}
+                                  "drained_ts": [], "limited": False, "out_of_time": False}
         cutoff = time.time() - self.max_queue_age_days * 86400
         sent_bytes = 0
 
@@ -777,6 +792,9 @@ class IPTransmitter:
             if fname == skip_name:
                 continue    # the live reading, queued before its own send (#311)
             path = os.path.join(self._queue_dir, fname)
+            if stop_at is not None and time.monotonic() >= stop_at:
+                result["out_of_time"] = True
+                break
             if metered and (result["drained"] >= CELLULAR_DRAIN_MAX_ENTRIES
                             or sent_bytes >= CELLULAR_DRAIN_MAX_BYTES):
                 result["limited"] = True
@@ -828,6 +846,14 @@ class IPTransmitter:
     # Internal helpers                                                     #
     # ------------------------------------------------------------------ #
 
+    def _power_turn(self, what: str):
+        """The power lock for one request attempt over cellular (lock_posts);
+        nothing over WiFi."""
+        if not getattr(self, "lock_posts", False):
+            return contextlib.nullcontext()
+        from tools.lock_utils import upload_power_turn
+        return upload_power_turn(what)
+
     def _post_with_retry(
         self, url: str, payload: Dict[str, Any]
     ) -> Dict[str, Any]:
@@ -853,11 +879,12 @@ class IPTransmitter:
 
         for attempt in range(1, self.retry_attempts + 1):
             try:
-                sent_at = time.monotonic()
-                resp = self._session.post(
-                    url, json=payload, timeout=self.timeout_s, headers=self._auth_headers()
-                )
-                rtt_s = time.monotonic() - sent_at
+                with self._power_turn("cellular upload POST"):
+                    sent_at = time.monotonic()
+                    resp = self._session.post(
+                        url, json=payload, timeout=self.timeout_s, headers=self._auth_headers()
+                    )
+                    rtt_s = time.monotonic() - sent_at
                 received_at = time.time()          # before parsing: correct_clock's offset is from here
                 last_status = resp.status_code
 
@@ -1631,6 +1658,12 @@ def _modem_state() -> str:
     return ", ".join(keep)
 
 
+def modem_summary() -> str:
+    """The modem's state, access tech and signal quality, for the wake's log
+    (tools/cellular_health.py item 4: every wake, not only on failure)."""
+    return _modem_state()
+
+
 # nmcli errors that waiting won't fix: the connection itself is missing
 _CELLULAR_PERMANENT = ("unknown connection", "not found", "no such connection")
 
@@ -1679,6 +1712,98 @@ def cellular_up(connection: str, timeout_s: int = 90) -> bool:
         if not retry:
             return False
         time.sleep(5)
+
+
+#: Path MTUs tried by probe_path_mtu, largest first. 1460 is what 1NCE (T-Mobile
+#: LTE) carries (docs/CELLULAR_DATA.md, #377); 1280 is the IPv6 minimum.
+MTU_PROBE_SIZES = (1500, 1460, 1420, 1280)
+
+
+def probe_path_mtu(iface: str = "wwan0", host: str = "1.1.1.1") -> Optional[int]:
+    """The largest of MTU_PROBE_SIZES that reaches `host` through `iface` with
+    "don't fragment" set; None if none does (no link, or ICMP blocked). A path
+    that carries less than the link's MTU drops the larger packets without an
+    error, which stalls TLS and SSH key exchanges (#377). A few KB of data."""
+    for mtu in MTU_PROBE_SIZES:
+        try:
+            r = subprocess.run(["ping", "-I", iface, "-M", "do", "-s", str(mtu - 28),
+                                "-c", "2", "-W", "3", host],
+                               capture_output=True, text=True, timeout=15)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if r.returncode == 0:
+            return mtu
+    return None
+
+
+#: Left at the end of a wake after cellular comes up: the Tailscale wait (30 s),
+#: the upload with its retries, the command poll and a clean shutdown
+CELLULAR_WAKE_MARGIN_S = 180
+#: Never more than this, whatever the schedule's awake time: the modem draws
+#: 0.6-0.9 W while it searches
+CELLULAR_WAKE_MAX_S = 600
+
+
+#: A drain stops this long before the scheduled end of the wake: one send at
+#: its worst (3 attempts of timeout_s 15 s plus 6 s backoff, about 51 s), the
+#: cellular teardown (up to 30 s) and a clean shutdown
+DRAIN_STOP_MARGIN_S = 120
+
+
+#: Up longer than the scheduled wake plus this, the unit isn't on a scheduled
+#: wake (bench, setup, a remote session keeping it up): no wake end applies
+WAKE_OVERRUN_SLACK_S = 300
+
+
+def wake_seconds_left(get_param=None, uptime_s: Optional[float] = None) -> Optional[float]:
+    """Seconds until the scheduled end of this wake: the schedule's awake minutes
+    (15 95) less the uptime. None when it isn't known: no schedule set, emergency
+    mode (its wakes follow their own timing), uptime unreadable, or up more than
+    WAKE_OVERRUN_SLACK_S past the scheduled end (held awake, not a scheduled
+    wake). Negative within that slack."""
+    try:
+        from tools import schedule_control
+        if get_param is None:
+            from tools.lora_runtime_integration import get_parameter as get_param
+        if get_param("emergency_mode", False):
+            return None
+        sched = schedule_control.current(get_param)
+        if sched is None or sched.awake <= 0:
+            return None
+        if uptime_s is None:
+            with open("/proc/uptime") as f:
+                uptime_s = float(f.read().split()[0])
+        left = sched.awake * 60 - uptime_s
+        return None if left < -WAKE_OVERRUN_SLACK_S else left
+    except Exception as exc:   # noqa: BLE001 - unknown, callers use their defaults
+        logger.info("time left in the wake unknown (%s)", exc)
+        return None
+
+
+def drain_deadline(margin_s: int = DRAIN_STOP_MARGIN_S, get_param=None,
+                   uptime_s: Optional[float] = None) -> Optional[float]:
+    """The time.monotonic() value at which a backlog drain should stop
+    (IPTransmitter._drain_queue stop_at): margin_s before the scheduled end of
+    the wake. None, no limit, when the wake's end isn't known."""
+    left = wake_seconds_left(get_param, uptime_s)
+    if left is None:
+        return None
+    return time.monotonic() + left - margin_s
+
+
+def cellular_wake_budget_s(default_s: int, margin_s: int = CELLULAR_WAKE_MARGIN_S,
+                           get_param=None, uptime_s: Optional[float] = None) -> int:
+    """How long cellular_up may keep trying when cellular is the wake's only way
+    to reach the server (no WiFi, LoRa not healthy): the rest of the scheduled
+    wake, less margin_s, and never less than default_s. Giving up early only
+    queues the reading for a later wake, and nothing else can send it meanwhile.
+    The wake's length is the schedule's awake minutes (15 95), at most
+    CELLULAR_WAKE_MAX_S. With no schedule set, in emergency mode (its wakes
+    follow their own timing), or uptime unreadable, it is default_s."""
+    left = wake_seconds_left(get_param, uptime_s)
+    if left is None:
+        return default_s
+    return max(default_s, min(int(left - margin_s), CELLULAR_WAKE_MAX_S))
 
 
 def ip_backlog_pending(queue_dir: Optional[str] = None, config_path: Optional[str] = None) -> bool:

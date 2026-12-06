@@ -190,3 +190,140 @@ class CellularUsers:
                 pass
         except OSError:
             pass
+
+
+# ── Captures before uploads (#381) ─────────────────────────────────────────
+# A capture whose steps run past the graph's 60 s period is lost: the next
+# iteration overtakes it. So a capture that has started coregistration keeps
+# uploads (and the cellular warm-up) off the power lock until its segmentation
+# is done: one lease file per capture, holding the uptime when it was written.
+# A lease counts until segmentation removes it or it is CAPTURE_LEASE_MAX_S
+# old (age only, no PID check: the steps may run in other processes, and a PID
+# can be reused), so a crashed step can't block uploads for long. Files in
+# /tmp (cleared at boot); shared across processes.
+CAPTURE_LEASE_DIR = "/tmp/watercam-capture-leases"
+CAPTURE_LEASE_MAX_S = 90
+#: How long an upload POST or the warm-up waits for captures and the power
+#: lock together before going ahead anyway
+UPLOAD_TURN_WAIT_S = 30
+
+
+def _uptime():
+    try:
+        with open("/proc/uptime") as f:
+            return float(f.read().split()[0])
+    except (OSError, ValueError):
+        return time.monotonic()
+
+
+def _lease_path(key):
+    import hashlib
+    return os.path.join(CAPTURE_LEASE_DIR, hashlib.sha1(str(key).encode()).hexdigest()[:16])
+
+
+def capture_lease_start(key):
+    """Coregistration is starting for capture `key` (its folder). Never raises."""
+    try:
+        os.makedirs(CAPTURE_LEASE_DIR, exist_ok=True)
+        try:
+            os.chmod(CAPTURE_LEASE_DIR, 0o1777)
+        except OSError:
+            pass
+        tmp = _lease_path(key) + ".tmp"
+        with open(tmp, "w") as f:
+            f.write(f"{_uptime():.3f}")
+        os.replace(tmp, _lease_path(key))
+    except OSError:
+        pass
+
+
+def capture_lease_end(key):
+    """Capture `key` is done with its heavy steps (or gave up). Never raises."""
+    try:
+        os.unlink(_lease_path(key))
+    except OSError:
+        pass
+
+
+def capture_active():
+    """Whether a capture holds a live lease; stale leases are removed."""
+    try:
+        names = os.listdir(CAPTURE_LEASE_DIR)
+    except OSError:
+        return False
+    now = _uptime()
+    live = False
+    for name in names:
+        if name.endswith(".tmp"):
+            continue
+        path = os.path.join(CAPTURE_LEASE_DIR, name)
+        try:
+            with open(path) as f:
+                t = float(f.read().split()[-1])
+            fresh = -5 <= now - t < CAPTURE_LEASE_MAX_S     # small slack for rounding
+        except (OSError, ValueError, IndexError):
+            fresh = False
+        if fresh:
+            live = True
+        else:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+    return live
+
+
+@contextlib.contextmanager
+def upload_power_turn(what, wait_s=UPLOAD_TURN_WAIT_S, poll_s=0.5):
+    """The power lock for one cellular POST attempt (or the warm-up), after any
+    capture in progress: waits while a capture lease is live, takes the lock,
+    and checks again (a capture may have started meanwhile; then it lets go and
+    waits again). After wait_s in all it goes ahead without the lock, as
+    power_exclusive does. Yields whether the lock is held (the warm-up skips
+    without it). Logs how long the lock was held."""
+    deadline = time.monotonic() + wait_s
+    started = time.monotonic()
+    cm = None
+    while True:
+        while capture_active() and time.monotonic() < deadline:
+            time.sleep(poll_s)
+        left = deadline - time.monotonic()
+        if left <= 0:
+            print(f"⚡ {what}: still waiting for a capture or the power lock after {wait_s:.0f} s, going ahead")
+            break
+        cand = flock_deadline(POWER_LOCK, left)
+        try:
+            cand.__enter__()
+        except TimeoutError:
+            print(f"⚡ {what}: the power lock was still held after {wait_s:.0f} s, going ahead")
+            break
+        if capture_active() and time.monotonic() < deadline:
+            cand.__exit__(None, None, None)     # a capture started meanwhile: it goes first
+            continue
+        cm = cand
+        break
+    waited = time.monotonic() - started
+    if waited >= 1:
+        print(f"⚡ {what} waited {waited:.0f} s for a capture or the power lock")
+    held_from = time.monotonic()
+    try:
+        yield cm is not None
+    finally:
+        if cm is not None:
+            cm.__exit__(None, None, None)
+            held = time.monotonic() - held_from
+            if held >= 20:
+                print(f"⚡ {what} held the power lock {held:.0f} s")
+
+
+# ── One cellular bring-up at a time ────────────────────────────────────────
+# cellular_up and the tailnet wait run without the power lock (they draw
+# little next to a data upload), so this keeps two uploads from bringing the
+# modem up at once: the second waits, then finds the session up and uses it.
+# Never held while waiting for the power lock.
+CELLULAR_CONNECT_LOCK = "/tmp/watercam_cellular_connect.lock"
+
+
+def cellular_connect_lock(timeout_s):
+    """flock_deadline on CELLULAR_CONNECT_LOCK: raises TimeoutError after timeout_s."""
+    return flock_deadline(CELLULAR_CONNECT_LOCK, timeout_s)

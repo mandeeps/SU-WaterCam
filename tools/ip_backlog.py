@@ -52,8 +52,9 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
       200 KB), and not within CELLULAR_RETRY_S of a failed attempt. A
       session already up is used; one brought up here is taken down again, and
       its bytes are counted like any other (tools/cellular_usage.py).
+    Either drain stops near the scheduled end of the wake (drain_deadline).
     Returns the drain result, or None when nothing was sent."""
-    from tools.transmit_ip import cellular_up, cellular_down, wifi_connected
+    from tools.transmit_ip import cellular_down, cellular_status, cellular_up, drain_deadline, wifi_connected
     from tools import lora_store_forward as _lsf
 
     oldest = tx.backlog_oldest()
@@ -65,12 +66,15 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
         if not tx.is_reachable(timeout_s=5):
             print("📶 IP backlog: WiFi is up but the server isn't reachable — sending it later")
             return None
-        drain = tx._drain_queue(metered=False)
+        drain = tx._drain_queue(metered=False, stop_at=drain_deadline())
     elif left_s > CELLULAR_WINDOW_S:
         print(f"📶 IP backlog waits for WiFi (the oldest reading ages out in {left_s / 3600:.0f} h)")
         return None
     elif not on_demand:
         print(f"⚠️ IP backlog ages out in {max(0, left_s) / 3600:.0f} h and there is no WiFi or cellular to send it")
+        return None
+    elif (deadline := drain_deadline()) is not None and time.monotonic() >= deadline:
+        print("📶 IP backlog: too close to the end of the wake to bring up cellular — sending it later")
         return None
     elif 0 <= time.time() - _last_cellular_failure() < CELLULAR_RETRY_S:
         print(f"📶 IP backlog: the last cellular attempt failed less than "
@@ -83,17 +87,38 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
         users.join()
         started = False
         try:
-            power.acquire("cellular upload", 60)
+            # Connecting runs without the power lock (captures don't wait behind it,
+            # #381), under the connect lock (one bring-up at a time); each request
+            # attempt then takes its turn on the power lock (tx.lock_posts)
             if cellular_active:
                 reachable = tx.wait_tailnet(30)
             else:
-                print(f"📶 IP backlog ages out in {max(0, left_s) / 3600:.0f} h — bringing up {cell} to send it")
-                started = cellular_up(cell, tx.cellular_connect_timeout_s)
-                if not started:
-                    users.request_teardown()    # give USB back and stop a late activation
-                reachable = started and tx.wait_tailnet(30)
+                from tools.lock_utils import cellular_connect_lock
+                hold = cellular_connect_lock(tx.cellular_connect_timeout_s + 40)
+                stuck = False
+                try:
+                    hold.__enter__()
+                except TimeoutError:
+                    hold = None
+                    stuck = True    # another bring-up ran past its timeout: don't add a second
+                try:
+                    if stuck:
+                        print(f"⚠️ IP backlog: another {cell} bring-up is still going — sending later")
+                        reachable = False
+                    elif cellular_status(cell)["active"]:
+                        reachable = tx.wait_tailnet(30)     # another upload brought it up
+                    else:
+                        print(f"📶 IP backlog ages out in {max(0, left_s) / 3600:.0f} h — bringing up {cell} to send it")
+                        started = cellular_up(cell, tx.cellular_connect_timeout_s)
+                        if not started:
+                            users.request_teardown()    # give USB back and stop a late activation
+                        reachable = started and tx.wait_tailnet(30)
+                finally:
+                    if hold is not None:
+                        hold.__exit__(None, None, None)
+            tx.lock_posts = True
             if reachable:
-                drain = tx._drain_queue(metered=True)
+                drain = tx._drain_queue(metered=True, stop_at=drain_deadline())
             else:
                 print(f"⚠️ IP backlog: server not reachable over {cell}")
             if not drain or drain["failed"]:

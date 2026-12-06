@@ -78,6 +78,8 @@ Add or edit the `ip_upload` block:
 | `only_if_lora_unavailable` | bool | Default `true`: skip the IP uplink only when a LoRa link check this boot found the link healthy (`tools/lora_health.py`, margin at least 5 dB); being joined isn't enough. A unit with a weak link therefore sends over IP every wake. `false` sends over both. |
 | `cellular_connection` | str | Default `"Quectel"`: the LTE modem's NetworkManager connection, brought up only when the server can't be reached over WiFi. Managed only if its autoconnect is off. `""` leaves the modem alone. See [Transport order](#transport-order-lora-wifi-cellular). |
 | `cellular_connect_timeout_s` | int | How long `nmcli` may take to bring the connection up (default 90; re-attaching took 3–51 s on 006). |
+| `cellular_daily_budget_min` | number | Default 20. Minutes a day the modem may spend connecting (and registering for the warm-up) before only short tries are made; see the backoff below. |
+| `cellular_warmup` | bool | Default `false`. `true` powers the modem as the wake starts, so it registers during capture and segmentation instead of after them; the connection still comes up only when the upload needs it, so no data is used meanwhile (`tools/cellular_warmup.py`). Only for a cellular-only unit (no LoRa gateway in range, no site WiFi): the modem draws 0.6–0.9 W from then on, wasted on a wake that uses WiFi or LoRa. The power lock is held from USB-on until ModemManager reports the modem registered (at most 60 s), so its start-up current and registration bursts don't overlap coregistration or segmentation; photos and the thermal frame are taken meanwhile. Skipped when WiFi is connected at wake start, and once per boot. The modem goes off at the end of the upload if cellular wasn't used. |
 | `wifi_grace_s` | int | Default 45. When the server isn't reachable but a saved WiFi network is in range (in NetworkManager's last scan) or WiFi is connected, wait up to this long for the server over WiFi before bringing up cellular. A weak signal can take a minute to authenticate at boot. Skipped when no saved network is in range, so a cellular-only unit loses no time. `0` disables it. |
 
 ---
@@ -478,6 +480,24 @@ On by default. Each capture's IP uplink:
    and Tailscale shows the server's peer online: the server is failing, not the
    link, and the reading is queued.
 
+**Cellular backoff** (`tools/cellular_health.py`). A unit that sends over cellular
+because LoRa isn't healthy and there is no WiFi can otherwise keep the modem
+searching for most of every wake at a site with no usable signal or in a carrier
+outage (about 0.4 Wh a wake instead of 0.12 Wh). So:
+- after 2 wakes in a row whose cellular attempt failed (counted when the attempt
+  starts, so a wake cut off mid-attempt counts; nothing delivered is a failure),
+  only the normal connect
+  timeout (no wake-long wait) and no warm-up; after 6, cellular is tried only on
+  every other wake (readings wait in the queue). A delivered upload resets it;
+- if the Pi flagged under-voltage this boot or on the last wake, no warm-up and
+  no wake-long wait; an attempt or warm-up that never finished (a power cut)
+  counts as under-voltage on the last wake (there is no battery charge reading, so this stands in for
+  a pack near empty or a modem transmitting hard at the edge of coverage);
+- past `cellular_daily_budget_min` of connecting a day, only short tries.
+Emergency mode and a server-requested upload are never skipped. Every cellular
+bring-up logs its time and the modem's state, access tech and signal quality.
+State is kept in `data/cellular_health.json`.
+
 Whichever way it went, once a reading is delivered over IP the node collects
 and applies the commands waiting. The uplink asks for them (`want_command`) and the
 server's reply carries them in `commands`, which saves a separate request on a
@@ -491,8 +511,14 @@ the server offers a command until it is acked, and the node applies a frame once
 The reading is queued before anything is sent and removed once it is
 delivered, so an unexpected error or a power cut mid-send (Witty Pi off-time,
 max-awake, a flat battery) leaves it for the next wake; the server drops a
-capture it already has, so a resend does no harm. The backlog drain skips it,
-and the live send goes after the drain. Queued readings keep only the newest
+capture it already has, so a resend does no harm. The live reading goes
+first, as it is the one the dashboard needs; the backlog follows, oldest first,
+only once the live reading is delivered (a link that fails on it would fail on
+the backlog too). The drain skips the live entry, and it stops 120 s before the
+scheduled end of the wake (the schedule's awake minutes less the uptime;
+`drain_deadline` in `tools/transmit_ip.py`), leaving time for the command poll,
+the cellular teardown and the shutdown; the rest waits for the next wake. In
+emergency mode or with no schedule set there is no time limit. Queued readings keep only the newest
 bitmap: a reading whose send failed removes the `08 18` field code from older
 entries. An entry the server rejects as wrong (a 4xx other
 than 401, 403 and 429) or that can't be read is dropped rather than blocking the

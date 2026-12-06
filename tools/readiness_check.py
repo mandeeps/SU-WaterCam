@@ -283,7 +283,7 @@ def check_transport(ctx: Context) -> List[Check]:
     out = []
     t = ctx.transport
     conn = ctx.ip("cellular_connection", "Quectel")
-    cell = nm_get(ctx, "connection.autoconnect,gsm.apn", conn)
+    cell = nm_get(ctx, "connection.autoconnect,gsm.apn,gsm.mtu", conn)
     if cell is None:
         out.append(Check("cellular profile", "fail" if t == "cellular" else "info", f"no NetworkManager connection {conn!r}",
                          "create it (guide 1.5.1)" if t == "cellular" else ""))
@@ -296,6 +296,16 @@ def check_transport(ctx: Context) -> List[Check]:
             bad.append("no APN")
         out.append(Check("cellular profile", "fail" if bad else "pass", "; ".join(bad) or f"{conn}: on demand, APN {apn}",
                          f"sudo nmcli connection modify {conn} connection.autoconnect no" if auto != "no" else ""))
+        # The path through 1NCE carries 1460 bytes, not the link's 1500, and drops
+        # larger packets without an error (#377); field setup's cellular test measures it
+        mtu = (cell + ["", "", ""])[2].strip()
+        if mtu.isdigit() and int(mtu) > 0:
+            out.append(Check("cellular MTU", "pass", f"{conn}: MTU {mtu}"))
+        else:
+            out.append(Check("cellular MTU", "warn" if t == "cellular" else "info",
+                             f"{conn}: MTU automatic (the link's 1500); the path through 1NCE carries 1460",
+                             "measure it with field setup's cellular test, or "
+                             f"sudo nmcli connection modify {conn} gsm.mtu 1460"))
     if t == "cellular":
         out.append(Check("cellular timeout", "info", f"connect timeout {ctx.ip('cellular_connect_timeout_s', 90)} s; "
                          "a cold modem must register within the wake (test one cold wake on the bench)"))

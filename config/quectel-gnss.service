@@ -11,6 +11,8 @@ After=dev-ttyUSB2.device ModemManager.service
 
 [Service]
 Type=oneshot
+# quectel-gnss-enable waits up to 90 s for ModemManager to finish with the modem (#366)
+TimeoutStartSec=150
 ExecStart=/usr/local/bin/quectel-gnss-enable
 # gpsd may already be running without the NMEA port (USB came on after it started): hand it over
 ExecStartPost=-/usr/bin/timeout 15 /usr/sbin/gpsdctl add /dev/ttyUSB1

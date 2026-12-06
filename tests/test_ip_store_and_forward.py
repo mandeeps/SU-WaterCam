@@ -125,13 +125,15 @@ class TestDrainEmpty:
     def test_missing_dir_returns_zero(self, tmp_path):
         tx = _make_tx(tmp_path)
         result = tx._drain_queue()
-        assert result == {"drained": 0, "failed": False, "failed_file": None, "drained_ts": [], "limited": False}
+        assert result == {"drained": 0, "failed": False, "failed_file": None, "drained_ts": [], "limited": False,
+                          "out_of_time": False}
 
     def test_empty_dir_returns_zero(self, tmp_path):
         tx = _make_tx(tmp_path)
         os.makedirs(tx._queue_dir)
         result = tx._drain_queue()
-        assert result == {"drained": 0, "failed": False, "failed_file": None, "drained_ts": [], "limited": False}
+        assert result == {"drained": 0, "failed": False, "failed_file": None, "drained_ts": [], "limited": False,
+                          "out_of_time": False}
 
 
 # ── drain: age eviction ────────────────────────────────────────────────────────
@@ -444,33 +446,87 @@ class TestIPUplinkTransmitIntegration:
         instance.keep_queued.assert_called_once()
         assert result["success"] is False
 
-    def test_drain_fails_live_reading_also_queued(self, tmp_path):
+    def _run_uplink(self, instance):
         import ticktalk_main
+        patches = self._patch_hardware()
+        for p in patches.values():
+            p.__enter__()
+        try:
+            return ticktalk_main.ip_uplink_transmit.__wrapped__(
+                bitmap=[], _sensor_tracker=None, dirname=None
+            )
+        finally:
+            for p in patches.values():
+                p.__exit__(None, None, None)
+
+    def test_drain_fails_after_live_reading_delivered(self, tmp_path):
+        """The live reading goes first; a drain failure after it doesn't requeue it."""
         with patch("tools.transmit_ip.IPTransmitter") as MockTx:
             instance = MockTx.return_value
             instance.enabled = True
             instance.only_if_lora_unavailable = False
             instance.cellular_connection = ""
             instance.is_reachable.return_value = True
+            instance.send_uplink.return_value = _success()
             instance._drain_queue.return_value = {
                 "drained": 0, "failed": True, "failed_file": "0000001000_000000.json"
             }
             instance._enqueue.return_value = True
+            result = self._run_uplink(instance)
 
-            patches = self._patch_hardware()
-            for p in patches.values():
-                p.__enter__()
-            try:
-                result = ticktalk_main.ip_uplink_transmit.__wrapped__(
-                    bitmap=[], _sensor_tracker=None, dirname=None
-                )
-            finally:
-                for p in patches.values():
-                    p.__exit__(None, None, None)
+        assert result["status"] == "ok"
+        assert result["success"] is True
+        instance.keep_queued.assert_not_called()
+        instance.unqueue.assert_called_once()
 
-        assert result["status"] == "queued_drain_failed"
+    def test_live_reading_sent_before_backlog(self, tmp_path):
+        from unittest.mock import MagicMock
+        order = MagicMock()
+        with patch("tools.transmit_ip.IPTransmitter") as MockTx:
+            instance = MockTx.return_value
+            instance.enabled = True
+            instance.only_if_lora_unavailable = False
+            instance.cellular_connection = ""
+            instance.is_reachable.return_value = True
+            instance.send_uplink.side_effect = lambda *a, **k: (order.live(), _success())[1]
+            instance._drain_queue.side_effect = lambda *a, **k: (
+                order.drain(), {"drained": 1, "failed": False, "failed_file": None})[1]
+            instance._enqueue.return_value = True
+            result = self._run_uplink(instance)
+
+        assert [c[0] for c in order.mock_calls] == ["live", "drain"]
+        assert result["drained"] == 1
+
+    def test_live_reading_fails_backlog_not_drained(self, tmp_path):
+        with patch("tools.transmit_ip.IPTransmitter") as MockTx:
+            instance = MockTx.return_value
+            instance.enabled = True
+            instance.only_if_lora_unavailable = False
+            instance.cellular_connection = ""
+            instance.fallback_to_lora = False
+            instance.is_reachable.return_value = True
+            instance.send_uplink.return_value = {"success": False, "attempts": 3, "error": "timeout"}
+            instance._enqueue.return_value = True
+            result = self._run_uplink(instance)
+
+        assert result["status"] == "queued"
+        instance._drain_queue.assert_not_called()
         instance.keep_queued.assert_called_once()
-        instance.send_uplink.assert_not_called()
+
+    def test_drain_gets_wake_deadline(self, tmp_path):
+        with patch("tools.transmit_ip.IPTransmitter") as MockTx, \
+                patch("tools.transmit_ip.drain_deadline", return_value=1234.5):
+            instance = MockTx.return_value
+            instance.enabled = True
+            instance.only_if_lora_unavailable = False
+            instance.cellular_connection = ""
+            instance.is_reachable.return_value = True
+            instance.send_uplink.return_value = _success()
+            instance._drain_queue.return_value = {"drained": 0, "failed": False, "failed_file": None}
+            instance._enqueue.return_value = True
+            self._run_uplink(instance)
+
+        assert instance._drain_queue.call_args.kwargs["stop_at"] == 1234.5
 
     def test_successful_send_after_drain(self, tmp_path):
         import ticktalk_main

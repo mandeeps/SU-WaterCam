@@ -135,6 +135,17 @@ def test_more_uploads_expected(tmp_path):
     assert wake_gate.more_uploads_expected(**kw) is False    # sleeps between captures
 
 
+def test_count_upload_last_without_waiting_for_shutdown(tmp_path):
+    path, kw = _gate(tmp_path)
+    wake_gate.reset(path=path, boot_id="boot-a", read_config=kw["read_config"])
+    _starts(2, kw)
+    assert wake_gate.count_upload(**kw) is False     # iteration 1's upload
+    # iteration 1's call_shutdown hasn't run yet (slow upload): still the last
+    assert wake_gate.count_upload(**kw) is True
+    path, kw = _gate(tmp_path, emergency_mode=True)
+    assert wake_gate.count_upload(**kw) is True      # open gate: every upload is the last
+
+
 def test_limit_one_never_keeps_cellular_up(tmp_path):
     path, kw = _gate(tmp_path, shutdown_iteration_limit=1)
     wake_gate.reset(path=path, boot_id="boot-a", read_config=kw["read_config"])

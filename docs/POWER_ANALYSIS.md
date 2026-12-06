@@ -352,11 +352,18 @@ whole test used about 6.4 MB of cellular data.
   2 A without a flag.
 - **The fix in software:** heavy CPU work and cellular transmission take turns
   (`tools/lock_utils.py` `power_exclusive`). Coregistration and segmentation
-  hold the power lock while they run; `ip_uplink_transmit` holds it from bringing
-  cellular up (or from the start of the upload, if cellular is already up) until
-  the upload is done. Each side waits up to 60-120 s and then goes ahead anyway,
-  so a stuck holder never stalls a cycle. The cost is a few seconds' delay to the
-  second iteration on a wake that falls back to cellular.
+  hold the power lock while they run. Over cellular, each request attempt
+  (a POST, the command poll, an ack) takes the lock and lets it go afterwards
+  (`upload_power_turn`), after any capture in progress: coregistration leaves a
+  per-capture lease that segmentation removes, and uploads and the cellular
+  warm-up wait while one is live. Bringing cellular up and waiting for Tailscale
+  run without the lock (one bring-up at a time, under a separate connect lock);
+  registration added about 0.15 A to segmentation's peak on 005 (2026-12-05),
+  far less than a data upload. Every wait is at most 30 s, then goes ahead
+  anyway, so a stuck holder never stalls a cycle, and a capture's steps stay
+  inside the graph's 60 s period: past it the next iteration overtakes the
+  capture and it is lost (#381). Until 2026-12 the upload held the lock from the
+  bring-up to the end of the upload, and the heavy steps waited up to 120 s.
 - Cellular came up in about 1 s on the second run; on the first it took about
   5 minutes, which wasn't seen again.
 

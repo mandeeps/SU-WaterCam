@@ -52,3 +52,61 @@ def test_power_hold_acquires_once_and_releases(tmp_path, monkeypatch):
     hold.release()                              # idempotent
     with lock_utils.power_exclusive("segmentation", 1):
         pass                                    # free again
+
+
+# ── Capture leases and the upload's turn (#381) ─────────────────────────────
+import fcntl
+import threading
+import time as _t
+
+from tools import lock_utils as _lu
+
+
+def test_capture_lease_lifecycle():
+    assert not _lu.capture_active()
+    _lu.capture_lease_start("images/a")
+    assert _lu.capture_active()
+    _lu.capture_lease_end("images/a")
+    assert not _lu.capture_active()
+
+
+def test_stale_lease_ignored_and_removed(monkeypatch):
+    _lu.capture_lease_start("images/b")
+    up = _lu._uptime()
+    monkeypatch.setattr(_lu, "_uptime", lambda: up + _lu.CAPTURE_LEASE_MAX_S + 1)
+    assert not _lu.capture_active()
+    import os
+    assert os.listdir(_lu.CAPTURE_LEASE_DIR) == []
+
+
+def test_upload_waits_for_capture_then_takes_the_lock():
+    _lu.capture_lease_start("images/c")
+    threading.Timer(0.6, _lu.capture_lease_end, args=("images/c",)).start()
+    t0 = _t.monotonic()
+    with _lu.upload_power_turn("test POST", wait_s=5, poll_s=0.05):
+        waited = _t.monotonic() - t0
+        fd = open(_lu.POWER_LOCK, "a")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held_by_us = False
+        except BlockingIOError:
+            held_by_us = True
+        fd.close()
+    assert 0.5 <= waited < 3 and held_by_us
+
+
+def test_upload_goes_ahead_when_a_capture_never_finishes(capsys):
+    _lu.capture_lease_start("images/d")
+    t0 = _t.monotonic()
+    with _lu.upload_power_turn("test POST", wait_s=0.5, poll_s=0.05):
+        pass
+    assert _t.monotonic() - t0 < 2
+    assert "going ahead" in capsys.readouterr().out
+
+
+def test_turn_yields_whether_the_lock_is_held():
+    with _lu.upload_power_turn("free", wait_s=1) as held:
+        assert held is True
+    _lu.capture_lease_start("images/e")
+    with _lu.upload_power_turn("blocked", wait_s=0.3, poll_s=0.05) as held:
+        assert held is False

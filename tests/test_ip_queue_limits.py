@@ -186,3 +186,54 @@ def test_an_old_orphaned_bak_is_cleaned_up_and_a_live_one_kept(tmp_path):
     assert not os.path.exists(old_orphan)
     assert os.path.exists(new_orphan)
     assert all(os.path.exists(os.path.join(tx._queue_dir, b)) for b in live)
+
+
+def test_drain_stops_at_deadline(tmp_path):
+    """stop_at stops the drain before the next entry; what is left stays queued."""
+    tx = _tx(tmp_path)
+    _queue(tx, 4)
+    clock = iter([100.0, 101.0, 205.0, 206.0])
+    with patch.object(IPTransmitter, "send_uplink", return_value=_ok()), \
+            patch.object(tip.time, "monotonic", side_effect=lambda: next(clock)):
+        r = tx._drain_queue(stop_at=200.0)
+    assert r["drained"] == 2 and r["out_of_time"] and not r["failed"]
+    assert len([f for f in os.listdir(tx._queue_dir) if f.endswith(".json")]) == 2
+
+
+def test_drain_past_deadline_sends_nothing(tmp_path):
+    tx = _tx(tmp_path)
+    _queue(tx, 2)
+    with patch.object(IPTransmitter, "send_uplink", return_value=_ok()) as send:
+        r = tx._drain_queue(stop_at=time.monotonic() - 1)
+    assert r["drained"] == 0 and r["out_of_time"]
+    send.assert_not_called()
+
+
+class TestDrainDeadline:
+    """drain_deadline / wake_seconds_left: the scheduled end of the wake, less a margin."""
+
+    def test_left_from_schedule(self):
+        from types import SimpleNamespace
+        with patch("tools.schedule_control.current", return_value=SimpleNamespace(awake=10)):
+            assert tip.wake_seconds_left(get_param=lambda n, d=None: d, uptime_s=150) == 450
+            with patch.object(tip.time, "monotonic", return_value=1000.0):
+                assert tip.drain_deadline(get_param=lambda n, d=None: d, uptime_s=150) == \
+                    1000.0 + 450 - tip.DRAIN_STOP_MARGIN_S
+
+    def test_unknown_means_no_limit(self):
+        with patch("tools.schedule_control.current", return_value=None):
+            assert tip.drain_deadline(get_param=lambda n, d=None: d, uptime_s=150) is None
+
+    def test_emergency_means_no_limit(self):
+        from types import SimpleNamespace
+        with patch("tools.schedule_control.current", return_value=SimpleNamespace(awake=10)):
+            assert tip.drain_deadline(get_param=lambda n, d=True: n == "emergency_mode",
+                                      uptime_s=150) is None
+
+    def test_held_awake_means_no_limit(self):
+        """Up far past the scheduled wake (bench, setup, remote session): no deadline."""
+        from types import SimpleNamespace
+        with patch("tools.schedule_control.current", return_value=SimpleNamespace(awake=10)):
+            assert tip.drain_deadline(get_param=lambda n, d=None: d, uptime_s=7200) is None
+            # a little past the end is still a scheduled wake that overran
+            assert tip.wake_seconds_left(get_param=lambda n, d=None: d, uptime_s=700) == -100

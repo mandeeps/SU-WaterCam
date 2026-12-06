@@ -60,7 +60,7 @@ SKIP = "skip:wake-captures-done"
 #: A capture still out with no start or arrival for this long counts as stuck.
 #: Timed on the monotonic clock (system-wide, from boot): the wall clock can be
 #: stepped mid-wake (tools/transmit_ip.correct_clock, network or GPS time).
-STUCK_S = 300
+STUCK_S = 300   # not shorter: `last` doesn't move during a slow upload (a 2-4 min cellular one is normal)
 
 
 def is_skip(value) -> bool:
@@ -203,6 +203,29 @@ def allow_one_more(path: Optional[str] = None, read_config: Optional[Callable[[]
             _save(path, st)
     except Exception:   # noqa: BLE001
         pass
+
+
+def count_upload(path: Optional[str] = None, read_config: Optional[Callable[[], Dict]] = None,
+                 boot_id: Optional[str] = None) -> bool:
+    """A capturing iteration's IP upload is starting: count it, and say whether
+    it is the last one this wake expects (the backlog drain waits for that one,
+    so it never holds up a capture, #381). Unlike more_uploads_expected this
+    doesn't wait for call_shutdown, which comes after a slow upload. True in
+    emergency mode (open gate) and whenever it can't tell."""
+    path = path or STATE_PATH
+    try:
+        boot_id = boot_id if boot_id is not None else config_io.current_boot_id()
+        open_, limit, count = _settings(read_config)
+        if open_:
+            return True
+        with config_io.locked(path):
+            st = _load(path, boot_id, count)
+            n = st.get("uploads", 0)
+            st["uploads"] = (n if isinstance(n, int) and n >= 0 else 0) + 1
+            _save(path, st)
+        return st["uploads"] >= _allowed(st, limit)
+    except Exception:   # noqa: BLE001
+        return True
 
 
 def more_uploads_expected(path: Optional[str] = None, read_config: Optional[Callable[[], Dict]] = None,

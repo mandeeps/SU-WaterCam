@@ -61,7 +61,7 @@ import tools.ip_backlog  # noqa: E402,F401  (patched in _run)
 
 
 def _run(tx, joined=False, status=ON_DEMAND_IDLE, wifi=False, up=True, in_range=False, later_status=None, lock_dir=None, down_effect=None, status_effect=None,
-         down_run=None, ensure_on=None):
+         down_run=None, ensure_on=None, budget=None, health_effect=None, deadline=None, up_effect=None):
     """Run ip_uplink_transmit with hardware and NetworkManager patched; return the mocks."""
     import ticktalk_main
     handler = MagicMock()
@@ -87,9 +87,12 @@ def _run(tx, joined=False, status=ON_DEMAND_IDLE, wifi=False, up=True, in_range=
                                                     side_effect=lambda c: next(seq, dict(later_status))))
         stack.enter_context(patch("tools.transmit_ip.wifi_connected", return_value=wifi))
         m["in_range"] = stack.enter_context(patch("tools.transmit_ip.wifi_in_range", return_value=in_range))
-        m["health"] = stack.enter_context(patch("tools.lora_health.assess",
+        m["health"] = stack.enter_context(patch("tools.lora_health.assess", side_effect=health_effect,
                                                 return_value={"healthy": joined, "reason": "test"}))
-        m["up"] = stack.enter_context(patch("tools.transmit_ip.cellular_up", return_value=up))
+        m["up"] = stack.enter_context(patch("tools.transmit_ip.cellular_up", return_value=up, side_effect=up_effect))
+        # the rest of the wake, when cellular is the only way out; by default the configured timeout
+        m["budget"] = stack.enter_context(patch("tools.transmit_ip.cellular_wake_budget_s",
+                                                side_effect=(lambda d: d) if budget is None else (lambda d: budget)))
         if down_run is None:
             m["down"] = stack.enter_context(patch("tools.transmit_ip.cellular_down", side_effect=down_effect))
         else:   # the real cellular_down against a fake nmcli
@@ -97,6 +100,9 @@ def _run(tx, joined=False, status=ON_DEMAND_IDLE, wifi=False, up=True, in_range=
             m["release"] = stack.enter_context(patch("tools.usb_power.release"))
         m["ensure_on"] = stack.enter_context(patch("tools.wifi_policy.ensure_on", side_effect=ensure_on))
         m["dedup"] = stack.enter_context(patch("tools.lora_store_forward.remove_delivered", return_value=0))
+        # no time limit on the drain (the dev machine's schedule and uptime aren't a wake's)
+        stack.enter_context(patch("tools.transmit_ip.drain_deadline", return_value=deadline))
+        m["warmup_done"] = stack.enter_context(patch("tools.cellular_warmup.finish", return_value=False))
         m["result"] = ticktalk_main.ip_uplink_transmit.__wrapped__(bitmap=[], _sensor_tracker=None, dirname=None)
     return m
 
@@ -108,6 +114,17 @@ class TestLoRaFirst:
         assert m["result"]["status"] == "skipped_lora_joined"
         tx.send_uplink.assert_not_called()
         m["up"].assert_not_called()
+
+    def test_warmup_hold_released_when_lora_is_healthy(self):
+        m = _run(_tx(reachable=True), joined=True)
+        m["warmup_done"].assert_called_once()
+
+    def test_warmup_hold_released_after_cellular_upload(self):
+        m = _run(_tx(reachable=False))
+        m["up"].assert_called_once()
+        m["warmup_done"].assert_called()
+        # after cellular's own teardown, so the modem isn't switched off under it
+        assert m["down"].called
 
     def test_lora_back_takes_cellular_session_down(self):
         m = _run(_tx(reachable=True), joined=True, status=ON_DEMAND_UP)
@@ -135,7 +152,7 @@ class TestWiFiThenCellular:
         tx.send_uplink.assert_called_once()
         tx.poll_downlink.assert_called_once()
         m["down"].assert_called_once_with("Quectel")      # after the upload and the poll
-        tx._drain_queue.assert_called_once_with(metered=True, skip=tx._enqueue_live.return_value)
+        tx._drain_queue.assert_called_once_with(metered=True, skip=tx._enqueue_live.return_value, stop_at=None)
 
     def test_wifi_up_and_server_peer_online_does_not_bring_cellular_up(self):
         tx = _tx(reachable=False)
@@ -204,7 +221,124 @@ class TestWiFiThenCellular:
         m = _run(tx, up=False)
         assert m["result"]["status"] == "queued"
         tx.keep_queued.assert_called_once()
-        m["down"].assert_not_called()
+        # #375: a failed bring-up still gives USB back and stops a late activation
+        m["down"].assert_called_once_with("Quectel")
+
+    def test_only_way_out_keeps_trying_for_the_rest_of_the_wake(self):
+        tx = _tx(reachable=False)
+        m = _run(tx, budget=300)
+        m["budget"].assert_called_once_with(90)
+        m["up"].assert_called_once_with("Quectel", 300)
+
+    @staticmethod
+    def _failed_wakes(n):
+        from tools import cellular_health
+        for i in range(n):
+            with patch.object(cellular_health, "_boot", return_value=f"old-{i}"):
+                cellular_health.record_attempt(False, 90)
+
+    def test_after_failed_wakes_only_a_short_try(self):
+        self._failed_wakes(2)
+        tx = _tx(reachable=False)
+        m = _run(tx, budget=300)
+        m["budget"].assert_not_called()
+        m["up"].assert_called_once_with("Quectel", 90)
+
+    def test_cellular_skipped_every_other_wake_when_it_keeps_failing(self):
+        from tools import cellular_health
+        self._failed_wakes(cellular_health.SKIP_AFTER)
+        tx = _tx(reachable=False)
+        with patch.object(cellular_health, "_boot", return_value="this-wake"):
+            m = _run(tx, budget=300)
+        m["up"].assert_not_called()
+        assert m["result"]["status"] == "queued_cellular_backoff"
+        tx.keep_queued.assert_called_once()
+
+    def test_attempt_recorded(self):
+        from tools import cellular_health, config_io
+        tx = _tx(reachable=False)
+        tx.wait_tailnet.return_value = False
+        with patch.object(cellular_health, "_boot", return_value="wake-1"):
+            _run(tx)
+        assert config_io.read_json(cellular_health.STATE_PATH)["consecutive_failures"] == 1
+        tx2 = _tx(reachable=False)
+        with patch.object(cellular_health, "_boot", return_value="wake-2"):
+            _run(tx2)
+        assert config_io.read_json(cellular_health.STATE_PATH)["consecutive_failures"] == 0
+
+    def test_power_lock_not_held_while_connecting(self):
+        import fcntl
+        from tools import lock_utils
+        seen = {}
+
+        def fake_up(cell, timeout):
+            fd = open(lock_utils.POWER_LOCK, "a")
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                seen["power_free"] = True
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except BlockingIOError:
+                seen["power_free"] = False
+            fd.close()
+            return True
+        tx = _tx(reachable=False)
+        m = _run(tx, up_effect=fake_up)
+        assert seen.get("power_free") is True
+        assert tx.lock_posts is True        # each POST attempt takes its turn instead
+
+    def test_backlog_waits_for_the_last_upload(self):
+        tx = _tx(reachable=True)
+        tx._drain_queue.return_value = {"drained": 2, "failed": False, "failed_file": None, "drained_ts": []}
+        with patch("tools.wake_gate.count_upload", return_value=False):
+            m = _run(tx, wifi=True)
+        tx._drain_queue.assert_not_called()
+        assert m["result"]["success"] is True
+
+    def test_stuck_bring_up_not_doubled(self):
+        from tools import lock_utils
+        tx = _tx(reachable=False)
+
+        class Stuck:
+            def __enter__(self):
+                raise TimeoutError("held")
+
+            def __exit__(self, *a):
+                return False
+        with patch.object(lock_utils, "cellular_connect_lock", return_value=Stuck()):
+            m = _run(tx)
+        m["up"].assert_not_called()
+        assert m["result"]["status"] == "queued"
+
+    def test_failed_connect_not_repeated_in_the_same_wake(self):
+        from tools import cellular_health
+        tx = _tx(reachable=False)
+        tx.wait_tailnet.return_value = False
+        with patch.object(cellular_health, "_boot", return_value="wake-1"):
+            m1 = _run(tx)
+            m2 = _run(_tx(reachable=False))
+        assert m1["up"].call_count == 1
+        m2["up"].assert_not_called()
+        assert m2["result"]["status"] == "queued"
+
+    def test_brownout_means_short_try(self):
+        from tools import cellular_health
+        tx = _tx(reachable=False)
+        with patch.object(cellular_health, "throttled_undervolt", return_value=True):
+            m = _run(tx, budget=300)
+        m["up"].assert_called_once_with("Quectel", 90)
+
+    def test_lora_health_unknown_uses_the_configured_timeout(self):
+        tx = _tx(reachable=False)
+        m = _run(tx, budget=300, health_effect=RuntimeError("no state"))
+        m["budget"].assert_not_called()
+        m["up"].assert_called_once_with("Quectel", 90)
+
+    def test_ip_alongside_lora_uses_the_configured_timeout(self):
+        # LoRa wasn't checked (IP on every wake): cellular isn't known to be the only way out
+        tx = _tx(reachable=False, only_if_lora=False)
+        m = _run(tx, budget=300)
+        m["budget"].assert_not_called()
+        m["up"].assert_called_once_with("Quectel", 90)
 
     def test_cellular_up_but_server_unreachable_takes_it_down(self):
         tx = _tx(reachable=False)
@@ -376,7 +510,7 @@ class TestSharedCellularSession:
         m = _run(tx, later_status=ON_DEMAND_UP)    # idle at the start, up by the reachability step
         m["up"].assert_not_called()
         tx.wait_tailnet.assert_called_once_with(30)
-        tx._drain_queue.assert_called_once_with(metered=True, skip=tx._enqueue_live.return_value)
+        tx._drain_queue.assert_called_once_with(metered=True, skip=tx._enqueue_live.return_value, stop_at=None)
         m["down"].assert_not_called()               # alone here (leave() -> no teardown owed)
         assert m["result"]["success"] is True
 
@@ -582,7 +716,7 @@ class TestWiFiGraceBeforeCellular:
         m = _run(tx, in_range=True, later_status=ON_DEMAND_UP)
         assert m["status"].call_count == 2   # once at the start, once after the wait
         tx.wait_reachable.assert_called_once_with(45)
-        tx._drain_queue.assert_called_once_with(metered=True, skip=tx._enqueue_live.return_value)
+        tx._drain_queue.assert_called_once_with(metered=True, skip=tx._enqueue_live.return_value, stop_at=None)
         m["up"].assert_not_called()
         m["down"].assert_not_called()
         assert m["result"]["success"] is True
@@ -592,13 +726,13 @@ class TestWiFiGraceBeforeCellular:
         # the probe went over WiFi, so no metered drain.
         tx = _tx(reachable=False)
         m = _run(tx, wifi=True, later_status=ON_DEMAND_UP)
-        tx._drain_queue.assert_called_once_with(metered=False, skip=tx._enqueue_live.return_value)
+        tx._drain_queue.assert_called_once_with(metered=False, skip=tx._enqueue_live.return_value, stop_at=None)
         m["up"].assert_not_called()
 
     def test_wifi_after_the_wait_drains_unmetered(self):
         tx = _tx(reachable=False)
         _run(tx, in_range=True)
-        tx._drain_queue.assert_called_once_with(metered=False, skip=tx._enqueue_live.return_value)
+        tx._drain_queue.assert_called_once_with(metered=False, skip=tx._enqueue_live.return_value, stop_at=None)
 
     def test_cellular_already_up_doesnt_wait(self):
         tx = _tx(reachable=False)
@@ -679,15 +813,17 @@ class TestLoRaDuplicates:
                                         "drained_ts": [100, 200]}
         m = _run(tx, wifi=True)
         delivered = m["dedup"].call_args[0][0]
-        assert delivered[:2] == [100, 200] and len(delivered) == 3
+        # the live reading first, then the backlog
+        assert delivered[1:] == [100, 200] and len(delivered) == 3
 
-    def test_failed_live_send_removes_only_drained(self):
+    def test_failed_live_send_skips_the_backlog(self):
         tx = _tx(reachable=True)
         tx._drain_queue.return_value = {"drained": 1, "failed": False, "failed_file": None,
                                         "drained_ts": [100]}
         tx.send_uplink.return_value = {"success": False, "attempts": 3, "error": "boom"}
         m = _run(tx, wifi=True)
-        m["dedup"].assert_called_once_with([100])
+        tx._drain_queue.assert_not_called()
+        m["dedup"].assert_not_called()
 
     def test_nothing_delivered_nothing_removed(self):
         tx = _tx(reachable=True)
@@ -1122,7 +1258,7 @@ class TestIPBacklogOnLoRaWakes:
         tx = self._tx(1)
         m = _run(tx, joined=True, wifi=True)
         assert m["result"]["status"] == "skipped_lora_joined"
-        tx._drain_queue.assert_called_once_with(metered=False)
+        tx._drain_queue.assert_called_once_with(metered=False, stop_at=None)
         m["dedup"].assert_called_once_with([11, 12])
         tx.send_uplink.assert_not_called()
         m["up"].assert_not_called()
@@ -1137,15 +1273,21 @@ class TestIPBacklogOnLoRaWakes:
         tx = self._tx(6.5)
         m = _run(tx, joined=True)
         m["up"].assert_called_once()
-        tx._drain_queue.assert_called_once_with(metered=True)
+        tx._drain_queue.assert_called_once_with(metered=True, stop_at=None)
         m["down"].assert_called_once_with("Quectel")
         assert m["result"]["drained"] == 2
+
+    def test_no_cellular_bring_up_past_the_drain_deadline(self):
+        tx = self._tx(6.5)
+        m = _run(tx, joined=True, deadline=-1.0)     # passed already
+        m["up"].assert_not_called()
+        tx._drain_queue.assert_not_called()
 
     def test_session_already_up_is_used_then_taken_down(self):
         tx = self._tx(6.5)
         m = _run(tx, joined=True, status=ON_DEMAND_UP)
         m["up"].assert_not_called()
-        tx._drain_queue.assert_called_once_with(metered=True)
+        tx._drain_queue.assert_called_once_with(metered=True, stop_at=None)
         m["down"].assert_called_once_with("Quectel")
 
     def test_failed_cellular_up_is_taken_down(self):
@@ -1228,3 +1370,52 @@ def test_aged_out_queue_is_emptied_and_does_not_keep_wifi_on(tmp_path, monkeypat
         assert wifi_policy.apply({"healthy": True}) == "WiFi off: LoRa is healthy"
     radio.assert_called_once_with(False)
     assert [f for f in os.listdir(q) if f.endswith(".json")] == []
+
+
+class TestCellularWakeBudget:
+    """cellular_wake_budget_s: the rest of the scheduled wake, never below the timeout."""
+
+    @staticmethod
+    def _param(awake):
+        sched = {"start": 480, "end": 975, "interval": 60, "awake": awake}
+        return lambda name, default=None: sched if name == "schedule" else default
+
+    def test_rest_of_the_wake_less_the_margin(self):
+        # 10 min awake, 2 min in: 600 - 120 - 180
+        assert transmit_ip.cellular_wake_budget_s(90, get_param=self._param(10), uptime_s=120) == 300
+
+    def test_never_below_the_configured_timeout(self):
+        assert transmit_ip.cellular_wake_budget_s(90, get_param=self._param(10), uptime_s=400) == 90
+
+    def test_capped_on_a_long_wake(self):
+        assert transmit_ip.cellular_wake_budget_s(90, get_param=self._param(60), uptime_s=120) == \
+            transmit_ip.CELLULAR_WAKE_MAX_S
+
+    def test_emergency_mode_uses_the_configured_timeout(self):
+        sched = {"start": 480, "end": 975, "interval": 60, "awake": 10}
+        param = {"schedule": sched, "emergency_mode": True}
+        assert transmit_ip.cellular_wake_budget_s(90, get_param=lambda n, d=None: param.get(n, d),
+                                                  uptime_s=120) == 90
+
+    def test_no_schedule_uses_the_configured_timeout(self):
+        assert transmit_ip.cellular_wake_budget_s(90, get_param=lambda n, d=None: d, uptime_s=60) == 90
+
+    def test_unreadable_schedule_uses_the_configured_timeout(self):
+        def boom(name, default=None):
+            raise OSError("no config")
+        assert transmit_ip.cellular_wake_budget_s(90, get_param=boom, uptime_s=60) == 90
+
+
+class TestProbePathMtu:
+    def test_largest_size_that_gets_through(self):
+        # 1500 is dropped on the way, 1460 gets through (1NCE)
+        with patch("tools.transmit_ip.subprocess.run",
+                   side_effect=[_proc(1), _proc()]) as run:
+            assert transmit_ip.probe_path_mtu() == 1460
+        assert run.call_args[0][0][:6] == ["ping", "-I", "wwan0", "-M", "do", "-s"]
+        assert run.call_args[0][0][6] == "1432"
+
+    def test_none_when_nothing_gets_through(self):
+        with patch("tools.transmit_ip.subprocess.run", return_value=_proc(1)) as run:
+            assert transmit_ip.probe_path_mtu() is None
+        assert run.call_count == len(transmit_ip.MTU_PROBE_SIZES)
