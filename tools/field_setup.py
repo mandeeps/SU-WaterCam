@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import sys
 from typing import Optional
 
@@ -55,6 +56,11 @@ def run_step(ctx: fs.Context, step: fs.Step, number: Optional[int]) -> str:
         except fs.Abort:
             # Stopped on purpose (q): the resume note says so, not that it was cut short
             ctx.session.data.setdefault("running", {})["stopped"] = True
+            ctx.session.save()
+            raise
+        except (fs.Hangup, KeyboardInterrupt) as e:
+            # Not stopped on purpose: the resume note says the run ended here
+            ctx.session.data.setdefault("running", {})["ended"] = getattr(e, "signame", "Ctrl-C")
             ctx.session.save()
             raise
         except fs.Skip:
@@ -115,7 +121,10 @@ def pick_session(ui: fs.TerminalUI, args) -> fs.Session:
                + (f" ({', '.join(done)})" if done else "") + ".")
         cut = (last.data.get("running") or {}).get("step")
         if cut:
-            how = "You stopped it" if last.data["running"].get("stopped") else "It stopped"
+            ended = last.data["running"].get("ended")
+            how = ("You stopped it" if last.data["running"].get("stopped")
+                   else "The connection dropped" if ended == "SIGHUP"
+                   else f"It was ended ({ended})" if ended else "It stopped")
             ui.say(f"  {how} during '{cut}' (at {last.data['running'].get('at')}): "
                    + (f"its earlier result is kept (field_setup.py --step {cut} redoes it)." if cut in done
                       else "that step runs again."))
@@ -138,6 +147,41 @@ def pick_session(ui: fs.TerminalUI, args) -> fs.Session:
                + (f"; carried over: {', '.join(carried)}." if carried else "; its steps run again."))
         return new
     return fs.Session.new()
+
+
+def _on_signal(ui: fs.TerminalUI):
+    """SIGHUP (the terminal or SSH session went away) and SIGTERM end the run through
+    Hangup, so the session is saved, the step's clean-up runs and, under sudo, pi gets
+    its files: Python's default for these ends the process with none of that (007,
+    2026-12-06). Output after a hangup goes nowhere: there is no terminal to write to."""
+    def handler(signum, frame):
+        for s in (signal.SIGHUP, signal.SIGTERM):
+            signal.signal(s, signal.SIG_IGN)        # one is enough: let the clean-up finish
+        if signum == signal.SIGHUP:
+            ui._print = lambda text: None
+            try:
+                devnull = open(os.devnull, "w")
+                sys.stdout = sys.stderr = devnull
+            except OSError:
+                pass
+        fs.hangup(signal.Signals(signum).name)
+    return handler
+
+
+def _ended(session: fs.Session, e: BaseException) -> int:
+    """Close a run ended by a hangup, SIGTERM or Ctrl-C: save, log and hand to pi; no
+    questions (nobody may be there to answer). The exit status of the signal."""
+    name = getattr(e, "signame", "Ctrl-C")
+    session.log(f"ended by {name}" + (f" during {session.data['running']['step']}"
+                                      if (session.data.get("running") or {}).get("step") else ""))
+    session.save()
+    try:
+        with open(os.path.join(session.path, "summary.txt"), "w") as f:
+            f.write(summary(session) + "\n")
+    except OSError:
+        pass
+    fs.hand_to_pi(session.path)
+    return 128 + {"SIGHUP": 1, "SIGTERM": 15}.get(name, 2)
 
 
 def main(argv=None) -> int:
@@ -177,12 +221,27 @@ def main(argv=None) -> int:
     ui.say("Type q at any prompt to stop, or s to skip the current step. Progress is saved;")
     ui.say("run this again to continue.")
     bench = args.step in fs.BENCH_STEP_IDS
+    saved = {sig: signal.getsignal(sig) for sig in (signal.SIGHUP, signal.SIGTERM)}
+    out, err = sys.stdout, sys.stderr
+    for sig in saved:
+        signal.signal(sig, _on_signal(ui))
+    try:
+        return _run(ui, args, bench)
+    finally:
+        for sig, h in saved.items():
+            signal.signal(sig, h)
+        sys.stdout, sys.stderr = out, err
+
+
+def _run(ui: fs.TerminalUI, args, bench: bool) -> int:
     try:
         # A bench check before the trip gets a session of its own, closed when it ends,
         # so it is never offered at the site and never lands in a site session
         session = fs.Session.new(dry_run=args.dry_run) if bench else pick_session(ui, args)
     except fs.Abort:
         return 1
+    except (fs.Hangup, KeyboardInterrupt) as e:
+        return 128 + {"SIGHUP": 1, "SIGTERM": 15}.get(getattr(e, "signame", ""), 2)
     if bench:
         session.data["bench"] = True
         session.save()
@@ -192,6 +251,13 @@ def main(argv=None) -> int:
         # restart from here on is a power fault, not the power-off a stop may be for
         session.values.pop("stopped_after_mount")
         session.save()
+    try:
+        return _work(ui, args, bench, session)
+    except (fs.Hangup, KeyboardInterrupt) as e:
+        return _ended(session, e)
+
+
+def _work(ui: fs.TerminalUI, args, bench: bool, session: fs.Session) -> int:
     ctx = fs.Context(ui, session, dry_run=args.dry_run, upload=not args.no_upload)
     ui.say(f"Session folder: {session.path}")
 

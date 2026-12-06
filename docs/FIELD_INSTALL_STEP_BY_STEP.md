@@ -204,8 +204,8 @@ setup.
   | `[WARN]` | Works, but not ideal | Read the message. It asks `r = repeat, c = carry on, s = skip, q = stop`. Pressing Enter carries on. |
   | `[FAIL]` | Must be fixed | Read the message, fix what it says, then press Enter to repeat the step. If you can't fix it, call the team. |
 
-- **If the connection drops** (laptop sleeps, hotspot hiccups), nothing is lost.
-  Reconnect (section F, item 4) and paste the same command again. It shows
+- **If the connection drops** (laptop sleeps, hotspot hiccups), the finished
+  steps are kept; the step that was running starts again. Reconnect (section F, item 4) and paste the same command again. It shows
   "AN UNFINISHED SETUP IS SAVED" with the steps already done, and asks
   "Continue it?": press Enter (yes), and it carries on from where it stopped.
   If you answer `n`, it asks whether to keep the finished steps in the new

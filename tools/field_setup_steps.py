@@ -79,6 +79,28 @@ class Abort(Exception):
 class Skip(Exception):
     """The person skipped the current step ('s' at a prompt, where the step allows it)."""
 
+class Hangup(BaseException):
+    """The run is ending: its terminal went away (SIGHUP, a dropped SSH session) or it
+    was told to stop (SIGTERM). A BaseException, so a step's own "except Exception"
+    doesn't take it for a failure and carry on with nobody there; the step's finally
+    blocks still run (tools/field_setup.py saves the session and exits)."""
+
+    def __init__(self, signame: str = "SIGHUP"):
+        super().__init__(signame)
+        self.signame = signame
+
+
+_HANGUP: Dict[str, Any] = {"saving": 0, "pending": None}
+
+
+def hangup(signame: str) -> None:
+    """Raise Hangup for a signal now, or, in the middle of a save, as soon as it ends."""
+    if _HANGUP["saving"]:
+        _HANGUP["pending"] = signame
+        return
+    raise Hangup(signame)
+
+
 #: Answers that skip the current step
 SKIP_ANSWERS = ("s", "skip")
 
@@ -323,6 +345,19 @@ class Session:
         # A temporary file of its own each time: one left by a killed run (perhaps
         # root's, under sudo) is never written into, and two runs saving at once
         # (an old one still alive after the connection dropped) don't share one
+        # A hangup arriving mid-save (tools/field_setup.py's handler calls hangup()) is
+        # raised once the file is in place, so it never leaves the save half done
+        _HANGUP["saving"] += 1
+        try:
+            self._save()
+        finally:
+            _HANGUP["saving"] -= 1
+            pending = _HANGUP["pending"]
+            if pending and not _HANGUP["saving"]:
+                _HANGUP["pending"] = None
+                raise Hangup(pending)
+
+    def _save(self) -> None:
         import tempfile
         fd, tmp = tempfile.mkstemp(dir=self.path, prefix="session.json.", suffix=".tmp")
         try:

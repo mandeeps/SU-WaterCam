@@ -1554,3 +1554,101 @@ def test_a_silent_mdot_with_working_wifi_warns_and_names_the_path(env, monkeypat
     res = fs.step_connectivity(ctx)
     assert res.status == "warn"
     assert "LoRa transceiver (mDot)" in res.message and "site Wi-Fi" in res.message
+
+
+# ── a run ended by a hangup (SIGHUP), SIGTERM or Ctrl-C ───────────────────────
+
+def _one_step_setup(env, monkeypatch, fn):
+    import signal as _signal
+    step = fs.Step("demo", "A", "Demo", fn)
+    monkeypatch.setattr(fs, "STEPS", [step])
+    monkeypatch.setattr(fs, "STEP_IDS", ["demo"])
+    f = env / "answers.json"
+    f.write_text(json.dumps({}))
+    return ["--answers", str(f)], _signal
+
+
+@pytest.mark.parametrize("signame, code", [("SIGHUP", 129), ("SIGTERM", 143)])
+def test_a_hangup_saves_the_session_and_runs_the_steps_clean_up(env, monkeypatch, signame, code):
+    """Python's default for SIGHUP ends the process with no finally blocks and nothing
+    saved (a dropped SSH session on 007, 2026-12-06)."""
+    cleaned = []
+
+    def fn(ctx):
+        try:
+            os.kill(os.getpid(), getattr(sig, signame))
+            raise AssertionError("not reached: the signal ends the step")
+        finally:
+            cleaned.append(True)
+    argv, sig = _one_step_setup(env, monkeypatch, fn)
+    before = sig.getsignal(sig.SIGHUP), sys.stdout
+    assert cli.main(argv) == code
+    assert cleaned == [True]
+    s = fs.Session.latest_unfinished()
+    assert s.data["running"] == dict(s.data["running"], step="demo", ended=signame)
+    assert "stopped" not in s.data["running"]          # not a q: power at the mount isn't told otherwise
+    assert "stopped_after_mount" not in s.values
+    assert f"ended by {signame} during demo" in open(os.path.join(s.path, "setup.log")).read()
+    assert os.path.exists(os.path.join(s.path, "summary.txt"))
+    assert not [n for n in os.listdir(s.path) if n.endswith(".tmp")]
+    assert (sig.getsignal(sig.SIGHUP), sys.stdout) == before     # put back for whoever called main
+
+
+def test_a_step_catching_exception_doesnt_swallow_the_hangup(env, monkeypatch):
+    asked = []
+
+    def fn(ctx):
+        try:
+            os.kill(os.getpid(), sig.SIGHUP)
+        except Exception:                               # noqa: BLE001 - what many steps do
+            return fs.StepResult("fail", "swallowed")
+        asked.append(ctx.ui.ask("Still there?"))       # nobody is: never asked
+        return fs.StepResult("pass", "ok")
+    argv, sig = _one_step_setup(env, monkeypatch, fn)
+    assert cli.main(argv) == 129
+    assert asked == []
+    assert "demo" not in fs.Session.latest_unfinished().data["steps"]
+
+
+def test_ctrl_c_saves_the_session_instead_of_a_traceback(env, monkeypatch):
+    def fn(ctx):
+        raise KeyboardInterrupt
+    argv, _ = _one_step_setup(env, monkeypatch, fn)
+    assert cli.main(argv) == 130
+    assert fs.Session.latest_unfinished().data["running"]["ended"] == "Ctrl-C"
+
+
+def test_resume_after_a_hangup_says_the_connection_dropped(env):
+    s = fs.Session.new()
+    s.data["running"] = {"step": "wiggle", "at": "12:00", "ended": "SIGHUP"}
+    s.save()
+    ui = fs.ScriptedUI(["y"])
+
+    class Args:
+        dry_run = new = False
+    assert cli.pick_session(ui, Args()).path == s.path
+    assert any("The connection dropped during 'wiggle'" in line for line in ui.output)
+
+
+def test_a_hangup_during_a_save_waits_until_the_file_is_in_place(env, monkeypatch):
+    import signal as _signal
+    s = fs.Session.new()
+    s.data["note"] = "before"
+
+    def handler(signum, frame):
+        fs.hangup("SIGHUP")
+    old = _signal.signal(_signal.SIGHUP, handler)
+    real_dump = json.dump
+
+    def dump(obj, f, **kw):
+        os.kill(os.getpid(), _signal.SIGHUP)            # arrives halfway through the save
+        real_dump(obj, f, **kw)
+    monkeypatch.setattr(fs.json, "dump", dump)
+    try:
+        with pytest.raises(fs.Hangup):
+            s.save()
+    finally:
+        _signal.signal(_signal.SIGHUP, old)
+    monkeypatch.setattr(fs.json, "dump", real_dump)
+    assert fs.Session.load(s.path).data["note"] == "before"
+    assert not [n for n in os.listdir(s.path) if n.endswith(".tmp")]
