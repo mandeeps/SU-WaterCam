@@ -2398,15 +2398,34 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
             print(f"📶 IP uplink: server not reachable over WiFi — using {cell}, still up (it goes down at the end)"
                   if wifi_back else f"📶 IP uplink: {cell} is up (brought up by another upload) — using it")
             reachable = tx.wait_tailnet(30)
+        cell_policy = None
+        if not reachable and on_demand and not cellular_active:
+            # Backoff, brownout guard and daily budget (tools/cellular_health.py)
+            try:
+                from tools import cellular_health
+                cell_policy = cellular_health.policy(
+                    emergency=bool(get_parameter('emergency_mode', False)),
+                    requested=fallback and fallback_source == "request")
+            except Exception as e:
+                print(f"⚠️ IP uplink: cellular policy unavailable ({e}); trying as usual")
+            if cell_policy is not None and not cell_policy.try_cellular:
+                print(f"📶 IP uplink: not trying {cell} this wake ({cell_policy.reason}) — queuing reading")
+                tx.keep_queued(live_entry, channels, ts_now)
+                return {"status": "queued_cellular_backoff", "success": False,
+                        "channels_queued": len(channels)}
         if not reachable and on_demand and not cellular_active:
             print(f"📶 IP uplink: server unreachable — bringing up {cell}")
             power.acquire("cellular upload", 60)
             connect_s = tx.cellular_connect_timeout_s
-            if only_route:
+            if only_route and (cell_policy is None or cell_policy.long_wait):
                 connect_s = cellular_wake_budget_s(connect_s)
                 if connect_s > tx.cellular_connect_timeout_s:
                     print(f"📶 No other way out this wake: {cell} may take up to {connect_s} s to connect")
+            elif only_route and cell_policy is not None:
+                print(f"📶 Short cellular try only ({cell_policy.reason})")
+            cell_t0 = _time.monotonic()
             cellular_started = cellular_up(cell, connect_s)
+            cell_connect_s = _time.monotonic() - cell_t0
             if not cellular_started:
                 # Give USB back and stop a late activation (#375), as ip_backlog does
                 users.request_teardown()
@@ -2414,6 +2433,17 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
             # for it locally rather than probing /health over cellular; the POST
             # below, with its retries, is the reachability check.
             reachable = cellular_started and tx.wait_tailnet(30)
+            try:
+                from tools.transmit_ip import modem_summary
+                print(f"📶 Cellular: {'up' if cellular_started else 'failed'} after {cell_connect_s:.0f} s"
+                      f"{', tailnet reachable' if reachable else ''}; modem: {modem_summary() or 'unknown'}")
+            except Exception as e:
+                print(f"⚠️ Cellular: modem state unreadable: {e}")
+            try:
+                from tools import cellular_health
+                cellular_health.record_attempt(bool(reachable), _time.monotonic() - cell_t0)
+            except Exception as e:
+                print(f"⚠️ Cellular health not recorded: {e}")
             if cellular_started and not reachable:
                 # No use to us, and Tailscale would keep using data: down at the
                 # end of this upload, or when another upload waiting on it is done
@@ -2555,6 +2585,11 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
             print(f"⚠️ IP uplink: cellular users check failed: {exc}")
         tx.close()
         power.release()
+        try:
+            from tools import cellular_health
+            cellular_health.note_brownout()     # for the next wake's cellular policy
+        except Exception as exc:
+            print(f"⚠️ Cellular health: brownout check failed: {exc}")
         # A modem powered at wake start (tools/cellular_warmup.py) stays on only
         # while cellular holds it: off now if this wake didn't need it
         cellular_warmup.finish()

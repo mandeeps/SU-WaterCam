@@ -230,6 +230,47 @@ class TestWiFiThenCellular:
         m["budget"].assert_called_once_with(90)
         m["up"].assert_called_once_with("Quectel", 300)
 
+    @staticmethod
+    def _failed_wakes(n):
+        from tools import cellular_health
+        for i in range(n):
+            with patch.object(cellular_health, "_boot", return_value=f"old-{i}"):
+                cellular_health.record_attempt(False, 90)
+
+    def test_after_failed_wakes_only_a_short_try(self):
+        self._failed_wakes(2)
+        tx = _tx(reachable=False)
+        m = _run(tx, budget=300)
+        m["budget"].assert_not_called()
+        m["up"].assert_called_once_with("Quectel", 90)
+
+    def test_cellular_skipped_every_other_wake_when_it_keeps_failing(self):
+        from tools import cellular_health
+        self._failed_wakes(cellular_health.SKIP_AFTER)
+        tx = _tx(reachable=False)
+        with patch.object(cellular_health, "_boot", return_value="this-wake"):
+            m = _run(tx, budget=300)
+        m["up"].assert_not_called()
+        assert m["result"]["status"] == "queued_cellular_backoff"
+        tx.keep_queued.assert_called_once()
+
+    def test_attempt_recorded(self):
+        from tools import cellular_health, config_io
+        tx = _tx(reachable=False)
+        tx.wait_tailnet.return_value = False
+        _run(tx)
+        assert config_io.read_json(cellular_health.STATE_PATH)["consecutive_failures"] == 1
+        tx2 = _tx(reachable=False)
+        _run(tx2)
+        assert config_io.read_json(cellular_health.STATE_PATH)["consecutive_failures"] == 0
+
+    def test_brownout_means_short_try(self):
+        from tools import cellular_health
+        tx = _tx(reachable=False)
+        with patch.object(cellular_health, "throttled_undervolt", return_value=True):
+            m = _run(tx, budget=300)
+        m["up"].assert_called_once_with("Quectel", 90)
+
     def test_lora_health_unknown_uses_the_configured_timeout(self):
         tx = _tx(reachable=False)
         m = _run(tx, budget=300, health_effect=RuntimeError("no state"))

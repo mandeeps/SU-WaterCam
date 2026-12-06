@@ -1,0 +1,208 @@
+"""How hard a cellular-only wake may try, given how cellular and power have been.
+
+A unit with no LoRa gateway and no site WiFi sends every reading over cellular,
+and when cellular is its only route a wake may keep trying for most of the wake
+(transmit_ip.cellular_wake_budget_s) and power the modem at wake start
+(tools/cellular_warmup.py). At a site with no usable signal, or in a carrier
+outage, that keeps the modem searching (0.6-0.9 W) and the Pi up (about 2 W)
+for most of every wake: about 0.4 Wh a wake instead of about 0.12 Wh. A modem
+transmitting hard on top of segmentation, or a pack near empty, also risks a
+brownout. There is no battery charge reading on the units (tools/battery_manager.py),
+so this uses what can be seen:
+
+1. Backoff. A wake whose cellular attempt failed (no connection, or no tailnet
+   over it) counts once; a delivered upload over cellular resets the count.
+   - After BACKOFF_AFTER failed wakes in a row: the normal connect timeout only
+     (no wake-long wait) and no warm-up.
+   - After SKIP_AFTER: cellular is tried only on every other wake. Readings wait
+     in the IP queue (max_queue_age_days, max_queue_depth), so nothing is lost
+     unless this goes on for days.
+2. Brownout guard. If the Pi flagged under-voltage this boot, or on the last
+   wake, no warm-up and no wake-long wait (get_throttled bits 0 and 16).
+3. Daily budget. Time spent bringing cellular up (cellular_up) and in the warm-up's
+   registration wait is added up per local day; past DAILY_BUDGET_S (default
+   20 min, ip_upload.cellular_daily_budget_min) only short tries are made.
+Emergency mode and a server-requested upload are never skipped (they keep the
+normal timeout, not the wake-long wait, once backoff, brownout or budget applies).
+
+State: data/cellular_health.json on the card, so it carries across wakes.
+"""
+import os
+import subprocess
+import time
+from typing import Dict, NamedTuple, Optional
+
+STATE_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                          "data", "cellular_health.json")
+BACKOFF_AFTER = 2
+SKIP_AFTER = 6
+DAILY_BUDGET_S = 20 * 60
+#: get_throttled: 0 = under-voltage now, 16 = under-voltage since boot
+UNDERVOLT_BITS = (1 << 0) | (1 << 16)
+
+
+class Policy(NamedTuple):
+    try_cellular: bool
+    long_wait: bool
+    warmup: bool
+    reason: str
+
+
+def _boot() -> str:
+    try:
+        from tools.config_io import current_boot_id
+        return current_boot_id() or ""
+    except Exception:   # noqa: BLE001
+        return ""
+
+
+def _today() -> str:
+    return time.strftime("%Y-%m-%d", time.localtime())
+
+
+def _load(path: str) -> Dict:
+    try:
+        from tools import config_io
+        d = config_io.read_json(path)
+        return d if isinstance(d, dict) else {}
+    except Exception:   # noqa: BLE001 - missing or unreadable: start clean
+        return {}
+
+
+def _save(path: str, st: Dict) -> None:
+    try:
+        from tools import config_io
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        config_io.write_json(path, st, mode=0o644)
+    except Exception as exc:   # noqa: BLE001
+        print(f"⚠️ Cellular health: state not saved: {exc}")
+
+
+def _update(fn, path: Optional[str] = None):
+    """Read-modify-write the state under its lock; returns fn's result."""
+    path = path or STATE_PATH
+    try:
+        from tools import config_io
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with config_io.locked(path):
+            st = _load(path)
+            out = fn(st)
+            _save(path, st)
+            return out
+    except Exception as exc:   # noqa: BLE001 - never stop the wake over bookkeeping
+        print(f"⚠️ Cellular health: {exc}")
+        st = {}
+        return fn(st)
+
+
+def throttled_undervolt() -> bool:
+    """Whether the Pi flagged under-voltage now or since boot. False if unreadable."""
+    try:
+        r = subprocess.run(["vcgencmd", "get_throttled"], capture_output=True, text=True, timeout=5)
+        return bool(int(r.stdout.strip().split("=")[-1], 16) & UNDERVOLT_BITS)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+
+
+def _daily_budget_s(get_param=None) -> float:
+    try:
+        from tools.transmit_ip import _load_ip_config
+        v = _load_ip_config(None).get("cellular_daily_budget_min")
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+            return float(v) * 60
+    except Exception:   # noqa: BLE001
+        pass
+    return DAILY_BUDGET_S
+
+
+def _roll_day(st: Dict) -> None:
+    if st.get("day") != _today():
+        st["day"] = _today()
+        st["cellular_s_today"] = 0.0
+
+
+def _note_boot(st: Dict, boot: str) -> None:
+    """Keep the previous boot's brownout flag when a new boot starts."""
+    if boot and st.get("boot") != boot:
+        st["prev_boot_brownout"] = bool(st.get("boot_brownout", False))
+        st["boot"] = boot
+        st["boot_brownout"] = False
+
+
+def policy(emergency: bool = False, requested: bool = False, path: Optional[str] = None,
+           undervolt: Optional[bool] = None) -> Policy:
+    """How this wake may use cellular. Never raises."""
+    boot = _boot()
+    uv = throttled_undervolt() if undervolt is None else undervolt
+    budget = _daily_budget_s()
+
+    def decide(st: Dict) -> Policy:
+        _roll_day(st)
+        _note_boot(st, boot)
+        if uv:
+            st["boot_brownout"] = True
+        fails = int(st.get("consecutive_failures", 0) or 0)
+        reasons = []
+        long_wait = warmup = True
+        if fails >= BACKOFF_AFTER:
+            long_wait = warmup = False
+            reasons.append(f"{fails} failed cellular wakes in a row")
+        if st.get("boot_brownout") or st.get("prev_boot_brownout"):
+            long_wait = warmup = False
+            reasons.append("under-voltage " + ("this boot" if st.get("boot_brownout") else "on the last wake"))
+        used = float(st.get("cellular_s_today", 0) or 0)
+        if used >= budget:
+            long_wait = warmup = False
+            reasons.append(f"daily cellular budget used ({used / 60:.0f} of {budget / 60:.0f} min)")
+        try_cell = True
+        if fails >= SKIP_AFTER and not (emergency or requested):
+            if st.get("skip_boot") != boot or not boot:
+                st["skip_boot"] = boot
+                st["skip"] = not st.get("skipped_last", False)
+                st["skipped_last"] = st["skip"]
+            if st.get("skip"):
+                try_cell = False
+                reasons.append("every other wake while cellular keeps failing")
+        return Policy(try_cell, long_wait, warmup, "; ".join(reasons))
+
+    return _update(decide, path)
+
+
+def record_attempt(ok: bool, seconds: float, path: Optional[str] = None) -> None:
+    """A cellular bring-up this wake: ok if the server was reached over it.
+    Failures count once per boot; a success resets the count."""
+    boot = _boot()
+
+    def rec(st: Dict) -> None:
+        _roll_day(st)
+        st["cellular_s_today"] = float(st.get("cellular_s_today", 0) or 0) + max(0.0, seconds)
+        if ok:
+            st["consecutive_failures"] = 0
+            st["last_ok"] = time.time()
+        elif st.get("last_fail_boot") != boot or not boot:
+            st["consecutive_failures"] = int(st.get("consecutive_failures", 0) or 0) + 1
+            st["last_fail_boot"] = boot
+            st["last_fail"] = time.time()
+
+    _update(rec, path)
+
+
+def record_searching(seconds: float, path: Optional[str] = None) -> None:
+    """Modem-on time outside cellular_up (the warm-up's registration wait)."""
+    def rec(st: Dict) -> None:
+        _roll_day(st)
+        st["cellular_s_today"] = float(st.get("cellular_s_today", 0) or 0) + max(0.0, seconds)
+    _update(rec, path)
+
+
+def note_brownout(path: Optional[str] = None, undervolt: Optional[bool] = None) -> None:
+    """Remember an under-voltage flag seen this boot, for the next wake's policy."""
+    uv = throttled_undervolt() if undervolt is None else undervolt
+    if not uv:
+        return
+    boot = _boot()
+
+    def rec(st: Dict) -> None:
+        _note_boot(st, boot)
+        st["boot_brownout"] = True
+    _update(rec, path)

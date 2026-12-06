@@ -1641,6 +1641,12 @@ def _modem_state() -> str:
     return ", ".join(keep)
 
 
+def modem_summary() -> str:
+    """The modem's state, access tech and signal quality, for the wake's log
+    (tools/cellular_health.py item 4: every wake, not only on failure)."""
+    return _modem_state()
+
+
 # nmcli errors that waiting won't fix: the connection itself is missing
 _CELLULAR_PERMANENT = ("unknown connection", "not found", "no such connection")
 

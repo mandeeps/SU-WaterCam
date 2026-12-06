@@ -368,6 +368,15 @@ def _gps_pose_usb_state(monkeypatch, tmp_path, request):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_cellular_health(monkeypatch, tmp_path):
+    """tools/cellular_health.py keeps its state in data/ and reads get_throttled:
+    a test file per test, and no under-voltage unless a test says so."""
+    from tools import cellular_health
+    monkeypatch.setattr(cellular_health, "STATE_PATH", str(tmp_path / "cellular_health.json"))
+    monkeypatch.setattr(cellular_health, "throttled_undervolt", lambda: False)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_backstop_alarms(monkeypatch, request):
     """Emergency off (99 99) replaces the backstop's alarms on the Witty Pi; tests
     other than its own must not reach the hardware (or wait for it to time out)."""

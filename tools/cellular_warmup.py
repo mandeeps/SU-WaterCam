@@ -13,8 +13,9 @@ Off by default. Turn it on only on a unit that is cellular-only: a modem that
 registers costs 0.6-0.9 W for the whole capture, and a wake that ends up using
 WiFi or LoRa pays for nothing (docs/POWER_ANALYSIS.md). It is skipped when WiFi
 is already connected at wake start, when the cellular connection autoconnects
-(it is then managed elsewhere) or doesn't exist, and after the first wake-start
-of a boot.
+(it is then managed elsewhere) or doesn't exist, after the first wake-start
+of a boot, and when tools/cellular_health.py says not to (cellular failing on
+recent wakes, under-voltage, or the daily cellular budget used).
 
 The modem's start-up current and its registration bursts are kept away from
 the heavy steps (coregistration, segmentation): USB goes on under the power
@@ -67,8 +68,20 @@ def _power_on() -> None:
                 print("📶 Cellular warm-up: modem powered at wake start to register during capture")
                 started = time.monotonic()
                 state = _wait_registered(REGISTER_WAIT_S)
-                print(f"📶 Cellular warm-up: modem {state or 'state unknown'} after "
-                      f"{time.monotonic() - started:.0f} s")
+                waited = time.monotonic() - started
+                summary = ""
+                try:
+                    from tools.transmit_ip import modem_summary
+                    summary = modem_summary()
+                except Exception:   # noqa: BLE001
+                    pass
+                print(f"📶 Cellular warm-up: modem {state or 'state unknown'} after {waited:.0f} s"
+                      + (f" ({summary})" if summary else ""))
+                try:
+                    from tools import cellular_health
+                    cellular_health.record_searching(waited)
+                except Exception:   # noqa: BLE001
+                    pass
                 return
             print("⚠️ Cellular warm-up: USB power could not be switched on")
     except Exception as e:   # noqa: BLE001 - never stop the wake
@@ -126,6 +139,15 @@ def start(config_path=None, wait=False) -> str:
             return "connection missing or autoconnects"
         if wifi_connected():
             return "wifi connected"
+        try:
+            from tools import cellular_health
+            from tools.lora_runtime_integration import get_parameter
+            pol = cellular_health.policy(emergency=bool(get_parameter("emergency_mode", False)))
+            if not (pol.try_cellular and pol.warmup):
+                print(f"📶 Cellular warm-up skipped: {pol.reason}")
+                return "policy: " + pol.reason
+        except Exception as e:   # noqa: BLE001 - unknown: warm up as configured
+            print(f"⚠️ Cellular warm-up: policy unavailable ({e})")
         try:
             with open(MARKER, "w") as f:
                 f.write(str(os.getpid()))
