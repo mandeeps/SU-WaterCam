@@ -38,6 +38,7 @@ import wait_for_wittypi_schedule as ws  # noqa: E402
 WITTYPI_DIR = "/home/pi/wittypi"
 RUNTIME_CONFIG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "runtime_config.json")
 WITTYPI_ADDR = "0x08"
+RTC_EARLIEST = datetime(2026, 1, 1)   # an RTC before this was reset (as rtc_early_clock.EARLIEST)
 
 DEFAULTS = {
     "enabled": True,
@@ -193,11 +194,18 @@ def rtc_now() -> float:
     it still reads whenever the Pi last saved it, often the last shutdown, hours
     before this boot. Deciding on it made a brownout at a scheduled wake look
     like an outage recovery.
+
+    Raises ValueError, as for an unreadable RTC, when it reads before 2026: an
+    RTC that lost its backup power restarts at 2000-01-01, and timing by it
+    made ensure_next_wake arm schedule.wpi's first slot (BEGIN's day of month).
     """
     regs = [i2c_get(r) for r in range(58, 65)]  # sec, min, hour, day, weekday, month, year (BCD)
     regs[0] &= 0x7F  # top bit of the seconds register is a status flag
     sec, mi, hr, day, _, mon, yr = ((v >> 4) * 10 + (v & 0x0F) for v in regs)
-    return datetime(2000 + yr, mon, day, hr, mi, sec).timestamp()
+    t = datetime(2000 + yr, mon, day, hr, mi, sec)
+    if t < RTC_EARLIEST:
+        raise ValueError(f"RTC reads {t:%Y-%m-%d %H:%M:%S}, before {RTC_EARLIEST:%Y}: it was reset")
+    return t.timestamp()
 
 
 def boot_time_from_rtc() -> float:

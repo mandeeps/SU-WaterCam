@@ -4,7 +4,8 @@ Before, the error escaped run_application_rtm: systemd restarted ticktalk, which
 failed the same way until the Witty Pi cut power at the end of the slot, every
 wake. Now it shuts down (the next wake is armed on the way down by
 wittypi-next-wake.service), and stays up only while held for bench work, in a
-remote debug session or in the installer's grace.
+remote debug session or in the installer's grace, or while the Witty Pi daemon
+has not reported ready (halting before its SYS_UP leaves the power on).
 """
 import json
 import os
@@ -35,7 +36,9 @@ def node(tmp_path, monkeypatch):
     from tools import config_io, wake_gate
     monkeypatch.setattr(config_io, "reset_iteration_count_once_per_boot", lambda path: None)
     monkeypatch.setattr(wake_gate, "reset", lambda *a, **k: None)
-    return {"dir": tmp_path, "cfg": cfg, "calls": calls}
+    ready = MagicMock(return_value=True)    # the Witty Pi daemon has sent SYS_UP
+    monkeypatch.setattr(runrtm, "_wittypi_daemon_ready", ready)
+    return {"dir": tmp_path, "cfg": cfg, "calls": calls, "ready": ready}
 
 
 def test_a_field_unit_powers_off(node):
@@ -100,3 +103,53 @@ def test_a_damaged_graph_file_still_raises_when_held(node, tmp_path, monkeypatch
     with pytest.raises(RuntimeError):
         runrtm.run_application_rtm("n", str(bad), "127.0.0.1", 0, None, "log", MagicMock(), 0, 0)
     node["calls"].assert_not_called()
+
+
+# --- the Witty Pi daemon must be ready (SYS_UP) before halting ---------------
+
+def test_no_power_off_before_the_wittypi_daemon_is_ready(node):
+    node["ready"].return_value = False
+    assert runrtm.shutdown_after_graph_load_failure(RuntimeError("x"), now=NOW) is False
+    node["calls"].assert_not_called()
+
+
+def test_a_held_unit_does_not_wait_for_the_daemon(node):
+    node["cfg"].write_text(json.dumps({"hold_awake": True}))
+    runrtm.shutdown_after_graph_load_failure(RuntimeError("x"), now=NOW)
+    node["ready"].assert_not_called()
+
+
+READY_LOG = ("[2026-12-06 08:00:05] Pending for incoming shutdown command...\n"
+             "[2026-12-06 08:00:06] Schedule next shutdown at: 2026-12-06 08:15:00\n"
+             "[2026-12-06 08:00:06] Schedule next startup at:  2026-12-06 09:00:00\n")
+
+
+@pytest.fixture
+def wittypi(tmp_path, monkeypatch):
+    from tools import recovery_boot as rb
+    log = tmp_path / "wittyPi.log"
+    earlier = "[2026-12-05 16:15:00] Pending for incoming shutdown command...\n"
+    log.write_text(earlier)
+    mark = tmp_path / "offset"
+    mark.write_text(str(len(earlier)))
+    monkeypatch.setattr(rb, "WITTYPI_DIR", str(tmp_path))
+    monkeypatch.setattr(rb.ws, "BOOT_OFFSET_FILE", str(mark))
+    monkeypatch.setattr(rb.ws.boot_offset, "__defaults__", (str(mark),))
+    return {"log": log, "mark": mark}
+
+
+def test_daemon_ready_after_this_boots_sys_up_and_alarms(wittypi):
+    with open(wittypi["log"], "a") as f:
+        f.write(READY_LOG)
+    assert runrtm._wittypi_daemon_ready(timeout_s=0) is True
+
+
+def test_daemon_not_ready_when_only_an_earlier_boot_logged_it(wittypi):
+    assert runrtm._wittypi_daemon_ready(timeout_s=0) is False
+
+
+def test_daemon_not_ready_without_the_boot_mark(wittypi):
+    with open(wittypi["log"], "a") as f:
+        f.write(READY_LOG)
+    wittypi["mark"].unlink()
+    assert runrtm._wittypi_daemon_ready(timeout_s=0) is False

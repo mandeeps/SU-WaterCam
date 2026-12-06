@@ -164,6 +164,19 @@ def test_rtc_now_decodes_the_wittypi_clock(monkeypatch):
     assert rb.rtc_now() == ts("2026-10-02 20:06:00")
 
 
+def test_rtc_now_reset_to_2000_counts_as_unreadable(monkeypatch):
+    # An RTC that lost its backup power restarts at 2000-01-01
+    regs = {58: 0x05, 59: 0x00, 60: 0x00, 61: 0x01, 62: 0x06, 63: 0x01, 64: 0x00}
+    monkeypatch.setattr(rb, "i2c_get", lambda reg: regs[reg])
+    with pytest.raises(ValueError, match="reset"):
+        rb.rtc_now()
+    regs.update({61: 0x31, 63: 0x12, 64: 0x25})            # 2025-12-31: still before 2026
+    with pytest.raises(ValueError):
+        rb.rtc_now()
+    regs.update({61: 0x01, 63: 0x01, 64: 0x26})            # 2026-01-01 00:00:05 is accepted
+    assert rb.rtc_now() == ts("2026-01-01 00:00:05")
+
+
 def test_bcd():
     assert [rb._bcd(n) for n in (0, 9, 10, 23, 31, 59)] == [0x00, 0x09, 0x10, 0x23, 0x31, 0x59]
 

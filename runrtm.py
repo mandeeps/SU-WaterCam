@@ -82,6 +82,25 @@ def unpack_graph(filename):
     return graph
 
 
+def _wittypi_daemon_ready(timeout_s=None) -> bool:
+    """The Witty Pi daemon has sent SYS_UP and armed its alarms this boot (waits up to
+    timeout_s, by default wait_for_wittypi_schedule's 120 s). False when it can't be
+    told: no boot mark, an unreadable log or an import failure."""
+    try:
+        from tools import recovery_boot as _rb
+        offset = _rb.ws.boot_offset()
+        if offset is None:
+            print(f"No {_rb.ws.BOOT_OFFSET_FILE}: can't tell whether the Witty Pi daemon is ready",
+                  flush=True)
+            return False
+        log_path = os.path.join(_rb.WITTYPI_DIR, "wittyPi.log")
+        return _rb.wait_until_daemon_ready(log_path, offset,
+                                           _rb.ws.TIMEOUT_S if timeout_s is None else timeout_s)
+    except Exception as e:      # noqa: BLE001 - can't tell: don't halt with the power on
+        print(f"Could not check the Witty Pi daemon ({e})", flush=True)
+        return False
+
+
 def shutdown_after_graph_load_failure(error, commands=None, now=None) -> bool:
     """The graph can't be loaded (checksum mismatch, damaged pickle): power off
     rather than exit for systemd to restart, which repeats the failure until the
@@ -90,7 +109,8 @@ def shutdown_after_graph_load_failure(error, commands=None, now=None) -> bool:
     (tools/ensure_next_wake.py, which arms a fallback wake if no slot fits).
 
     Stays up, as before, while the unit is held for bench work (hold_awake), in
-    a remote debug session or in the installer's grace after field setup.
+    a remote debug session or in the installer's grace after field setup, and
+    until the Witty Pi daemon has reported ready (SYS_UP) this boot.
     Returns True once a shutdown command succeeded."""
     import time as _time
     print(f"ERROR: the graph could not be loaded: {error}", flush=True)
@@ -111,6 +131,14 @@ def shutdown_after_graph_load_failure(error, commands=None, now=None) -> bool:
         why = "held (hold_awake)" if held else ("a remote debug session" if session
                                                  else "the installer's grace")
         print(f"Not powering off: {why}; exiting with the error", flush=True)
+        return False
+    if not _wittypi_daemon_ready():
+        # Halting before the daemon's SYS_UP leaves the Pi off with the power on: the
+        # Witty Pi never cuts it, so no wake comes and the battery drains. Exit with the
+        # error instead; Restart=on-failure tries again once wait_for_wittypi_schedule
+        # has waited for the daemon, and max_awake's backstop still applies.
+        print("Not powering off: the Witty Pi daemon has not reported ready this boot "
+              "(SYS_UP and its alarms); exiting with the error", flush=True)
         return False
     print("Powering off; the next wake is armed on the way down", flush=True)
     for cmd in commands:

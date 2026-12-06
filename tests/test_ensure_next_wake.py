@@ -12,6 +12,7 @@ import tools.ensure_next_wake as nw
 
 # The module ensure_next_wake imported (as plain `recovery_boot`), so patches reach it.
 rb = nw.rb
+REAL_RTC_NOW = rb.rtc_now     # the node fixture stubs it
 
 
 @pytest.fixture(autouse=True)
@@ -336,3 +337,16 @@ def test_main_still_arms_the_next_slot_while_held(node):
     node["regs"] = [0, 0, 0, 0]
     assert nw.main([]) == 0
     assert [stamp(w) for w in node["armed"]] == ["2026-10-12 17:00:00"]
+
+
+def test_main_with_an_rtc_reset_to_2000_arms_by_the_system_clock(node, monkeypatch):
+    # Timing by 2000-01-01 picked schedule.wpi's first slot (BEGIN's day of month);
+    # a reset RTC must count as unreadable: the fallback delay by the system clock
+    rtc = {58: 0x05, 59: 0x00, 60: 0x00, 61: 0x01, 62: 0x06, 63: 0x01, 64: 0x00}
+    monkeypatch.setattr(rb, "rtc_now", REAL_RTC_NOW)
+    monkeypatch.setattr(rb, "i2c_get", lambda reg: rtc[reg] if reg in rtc
+                        else node["regs"][rb.ALARM1_REGS.index(reg)])
+    monkeypatch.setattr(nw.time, "time", lambda: ts("2026-10-12 15:40:00"))
+    node["regs"] = [0, 0, 0, 0]
+    assert nw.main([]) == 0
+    assert node["armed"] == [ts("2026-10-12 17:40:00")]

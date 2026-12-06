@@ -266,7 +266,7 @@ def check_bench_leftovers(ctx: Context) -> List[Check]:
 def check_dns(ctx: Context) -> List[Check]:
     out = []
     state = ctx.unit_active("systemd-resolved")
-    out.append(Check("systemd-resolved", "pass" if state == "active" else "fail", state,
+    out.append(Check("systemd-resolved", "pass" if state == "active" else must(ctx), state,
                      "sudo systemctl enable --now systemd-resolved"))
     resolv = node_path(RESOLV_CONF)
     ok, how = False, "missing"
@@ -285,7 +285,7 @@ def check_dns(ctx: Context) -> List[Check]:
                 how = "no nameserver 127.0.0.53"
     except OSError as e:
         how = f"unreadable: {e}"
-    out.append(Check("resolv.conf", "pass" if ok else "fail", how if ok else f"not the resolved stub ({how})",
+    out.append(Check("resolv.conf", "pass" if ok else must(ctx), how if ok else f"not the resolved stub ({how})",
                      f"sudo ln -sf {RESOLVED_STUB} /etc/resolv.conf"))
     return out
 
@@ -303,14 +303,14 @@ def tailscale_json(ctx: Context, argv: List[str]) -> Optional[Dict[str, Any]]:
 def check_tailscale(ctx: Context) -> List[Check]:
     status = tailscale_json(ctx, ["tailscale", "status", "--json"])
     if status is None:
-        return [Check("tailscale", "fail", "not installed or not answering", "install and `sudo tailscale up --ssh`")]
+        return [Check("tailscale", must(ctx), "not installed or not answering", "install and `sudo tailscale up --ssh`")]
     out = []
     state = status.get("BackendState")
-    out.append(Check("tailscale", "pass" if state == "Running" else "fail", str(state),
+    out.append(Check("tailscale", "pass" if state == "Running" else must(ctx), str(state),
                      "sudo tailscale up --ssh"))
     prefs = tailscale_json(ctx, ["tailscale", "debug", "prefs"])
     ssh = prefs.get("RunSSH") if prefs else None
-    out.append(Check("tailscale SSH", "pass" if ssh is True else "fail",
+    out.append(Check("tailscale SSH", "pass" if ssh is True else must(ctx),
                      "on" if ssh is True else ("off" if prefs else "prefs unreadable"),
                      "sudo tailscale set --ssh"))
     me = status.get("Self")
@@ -326,10 +326,10 @@ def check_tailscale(ctx: Context) -> List[Check]:
                 when = when.replace(tzinfo=datetime.timezone.utc)
             days = (when - datetime.datetime.now(datetime.timezone.utc)).total_seconds() / 86400
             ok = days >= TAILSCALE_MIN_KEY_DAYS
-            out.append(Check("tailscale key expiry", "pass" if ok else "fail", f"{days:.0f} days left",
+            out.append(Check("tailscale key expiry", "pass" if ok else must(ctx), f"{days:.0f} days left",
                              f"disable key expiry or re-authenticate (need >= {TAILSCALE_MIN_KEY_DAYS} days)"))
         except ValueError:
-            out.append(Check("tailscale key expiry", "fail", f"unreadable timestamp {expiry!r}",
+            out.append(Check("tailscale key expiry", must(ctx), f"unreadable timestamp {expiry!r}",
                              "check `tailscale status --json`"))
     return out
 

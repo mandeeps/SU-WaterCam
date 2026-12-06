@@ -480,46 +480,53 @@ def test_no_shutdown_leftovers_pass_and_each_fail_case(unit):
         f.unlink()
 
 
-def test_resolved_must_be_active_and_resolv_conf_the_stub(unit):
+# DNS and Tailscale can still be fixed on the bench: WARN there, FAIL once deployed
+BAD = {"bench": "warn", "deployed": "fail"}
+
+
+@pytest.mark.parametrize("stage", rc.STAGES)
+def test_resolved_must_be_active_and_resolv_conf_the_stub(unit, stage):
     repo, root = unit
-    ok = rc.run_checks(make(unit))
+    ok = rc.run_checks(make(unit, stage=stage))
     assert by_name(ok, "systemd-resolved").status == "pass" and by_name(ok, "resolv.conf").status == "pass"
-    down = rc.run_checks(make(unit, active=("lora_daemon.service", "segformer_daemon.service")))
-    assert by_name(down, "systemd-resolved").status == "fail"
+    down = rc.run_checks(make(unit, stage=stage, active=("lora_daemon.service", "segformer_daemon.service")))
+    assert by_name(down, "systemd-resolved").status == BAD[stage]
     resolv = root / "etc/resolv.conf"
     resolv.unlink()
     resolv.write_text("nameserver 127.0.0.53\noptions edns0\n")           # a copy of the stub address is accepted
-    assert by_name(rc.run_checks(make(unit)), "resolv.conf").status == "pass"
+    assert by_name(rc.run_checks(make(unit, stage=stage)), "resolv.conf").status == "pass"
     resolv.write_text("nameserver 192.168.1.1\n")
-    assert by_name(rc.run_checks(make(unit)), "resolv.conf").status == "fail"
+    assert by_name(rc.run_checks(make(unit, stage=stage)), "resolv.conf").status == BAD[stage]
     resolv.unlink()
-    assert by_name(rc.run_checks(make(unit)), "resolv.conf").status == "fail"
+    assert by_name(rc.run_checks(make(unit, stage=stage)), "resolv.conf").status == BAD[stage]
     resolv.symlink_to("/run/NetworkManager/no-stub-resolv.conf")
-    assert by_name(rc.run_checks(make(unit)), "resolv.conf").status == "fail"
+    assert by_name(rc.run_checks(make(unit, stage=stage)), "resolv.conf").status == BAD[stage]
 
 
-def test_tailscale_running_ssh_and_key_expiry(unit):
-    ok = rc.run_checks(make(unit))
+@pytest.mark.parametrize("stage", rc.STAGES)
+def test_tailscale_running_ssh_and_key_expiry(unit, stage):
+    ok = rc.run_checks(make(unit, stage=stage))
     for n in ("tailscale", "tailscale SSH", "tailscale key expiry"):
         assert by_name(ok, n).status == "pass", n
-    stopped = rc.run_checks(make(unit, tailscale={"BackendState": "Stopped", "Self": {}}))
-    assert by_name(stopped, "tailscale").status == "fail"
-    no_ssh = rc.run_checks(make(unit, ts_prefs={"RunSSH": False}))
-    assert by_name(no_ssh, "tailscale SSH").status == "fail"
-    soon = rc.run_checks(make(unit, tailscale={"BackendState": "Running", "Self": {"KeyExpiry": _in_days(100)}}))
-    assert by_name(soon, "tailscale key expiry").status == "fail"
-    never = rc.run_checks(make(unit, tailscale={"BackendState": "Running", "Self": {"KeyExpiry": None}}))
+    stopped = rc.run_checks(make(unit, stage=stage, tailscale={"BackendState": "Stopped", "Self": {}}))
+    assert by_name(stopped, "tailscale").status == BAD[stage]
+    no_ssh = rc.run_checks(make(unit, stage=stage, ts_prefs={"RunSSH": False}))
+    assert by_name(no_ssh, "tailscale SSH").status == BAD[stage]
+    soon = rc.run_checks(make(unit, stage=stage, tailscale={"BackendState": "Running", "Self": {"KeyExpiry": _in_days(100)}}))
+    assert by_name(soon, "tailscale key expiry").status == BAD[stage]
+    never = rc.run_checks(make(unit, stage=stage, tailscale={"BackendState": "Running", "Self": {"KeyExpiry": None}}))
     assert by_name(never, "tailscale key expiry").status == "pass"
-    absent = rc.run_checks(make(unit, tailscale={"BackendState": "Running", "Self": {}}))
+    absent = rc.run_checks(make(unit, stage=stage, tailscale={"BackendState": "Running", "Self": {}}))
     assert by_name(absent, "tailscale key expiry").status == "pass"
 
 
-def test_tailscale_missing_or_hanging_fails_without_raising(unit):
-    missing = rc.run_checks(make(unit, tailscale="missing"))
-    assert by_name(missing, "tailscale").status == "fail"
-    ctx = make(unit)
+@pytest.mark.parametrize("stage", rc.STAGES)
+def test_tailscale_missing_or_hanging_fails_without_raising(unit, stage):
+    missing = rc.run_checks(make(unit, stage=stage, tailscale="missing"))
+    assert by_name(missing, "tailscale").status == BAD[stage]
+    ctx = make(unit, stage=stage)
 
     def hang(argv, timeout=30):
         raise subprocess.TimeoutExpired(argv, timeout)
     ctx.run = hang
-    assert by_name(rc.check_tailscale(ctx), "tailscale").status == "fail"
+    assert by_name(rc.check_tailscale(ctx), "tailscale").status == BAD[stage]
