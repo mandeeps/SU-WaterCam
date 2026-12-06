@@ -82,7 +82,7 @@ def test_daily_budget(boot, monkeypatch):
     assert ch.policy().long_wait               # a new day
 
 
-def test_unreadable_state_starts_clean(boot):
+def test_unreadable_state_still_tries_cellular(boot):
     with open(ch.STATE_PATH, "w") as f:
         f.write("{not json")
     assert ch.policy().try_cellular
@@ -202,3 +202,10 @@ def test_failure_after_success_marks_failed_recently(boot):
     assert ch.failed_recently()
     boot["id"] = "boot-2"
     assert "failed" not in ch.policy().reason        # not counted toward backoff
+
+
+def test_damaged_state_file_fails_safe(boot):
+    with open(ch.STATE_PATH, "w") as f:
+        f.write("{not json")
+    p = ch.policy()
+    assert p.try_cellular and not p.long_wait and not p.warmup and "unavailable" in p.reason

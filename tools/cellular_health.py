@@ -78,12 +78,16 @@ def _today() -> str:
 
 
 def _load(path: str) -> Dict:
+    """The state; {} on first use (no file and no backup). An unreadable file
+    raises, so _update's caller can fail safe (policy: short tries only)."""
+    from tools import config_io
     try:
-        from tools import config_io
         d = config_io.read_json(path)
-        return d if isinstance(d, dict) else {}
-    except Exception:   # noqa: BLE001 - missing or unreadable: start clean
+    except FileNotFoundError:
         return {}
+    if not isinstance(d, dict):
+        raise ValueError(f"{path}: not a JSON object")
+    return d
 
 
 def _save(path: str, st: Dict) -> None:

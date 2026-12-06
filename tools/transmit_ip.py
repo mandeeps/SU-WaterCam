@@ -1827,8 +1827,9 @@ def power_on_modem() -> None:
             return
         from tools.lock_utils import upload_power_turn
         with upload_power_turn("cellular modem power-on") as held:
-            if usb_power.acquire("cellular") and held:
-                time.sleep(MODEM_POWER_ON_SETTLE_S)     # only worth waiting while holding the lock
+            # Only under the lock; without it, cellular_up powers the modem as before
+            if held and usb_power.acquire("cellular"):
+                time.sleep(MODEM_POWER_ON_SETTLE_S)
     except Exception as exc:   # noqa: BLE001 - cellular_up powers it anyway
         logger.warning("modem power-on under the lock failed: %s", exc)
 

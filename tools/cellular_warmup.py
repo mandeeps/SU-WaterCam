@@ -134,7 +134,10 @@ def _wait_registered(timeout_s: float) -> str:
     state = ""
     while True:
         # Never past the deadline: a query may take seconds, and the lock is held meanwhile
-        state = _modem_state(min(10.0, end - time.monotonic())) or state
+        left = end - time.monotonic()
+        if left <= 0:
+            return state
+        state = _modem_state(min(10.0, left)) or state
         if state in DONE_STATES or time.monotonic() >= end:
             return state
         if os.path.exists(FINISHED):    # the upload is done (finish()): stop holding the lock
