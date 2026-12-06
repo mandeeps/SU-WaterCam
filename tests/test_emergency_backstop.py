@@ -140,9 +140,12 @@ def test_emergency_hours_rule_is_the_same_in_max_awake():
     cases = [(24, 24.0), (12.5, 12.5), ("48", 48.0), (" 6 ", 6.0), (0, 72.0), ("0", 72.0),
              (-5, 72.0), ("-5", 72.0), (float("nan"), 72.0), (float("inf"), 72.0),
              (True, 24.0), (False, 24.0), (None, 24.0), ("abc", 24.0), ("", 24.0), ([1], 24.0),
-             (10**400, 24.0), (-10**400, 24.0)]
+             ("1e400", 72.0), (10**400, 72.0), (-10**400, 72.0)]
     for value, hours in cases:
         assert wc.emergency_hours(value) == hours, value
         assert max_awake.emergency_hours(value) == hours, value
         limit = max_awake.emergency_limit_min({"emergency_max_hours": value, "emergency_frequency": 10})
         assert limit == hours * 60 + max_awake.EMERGENCY_MARGIN_MIN + 10, value
+        # never before the graph's end, and within one capture interval plus the margin of it
+        assert wc.emergency_hours(value) * 60 < limit <= wc.emergency_hours(value) * 60 + \
+            max_awake.EMERGENCY_MARGIN_MIN + max_awake.EMERGENCY_MAX_FREQUENCY_MIN, value

@@ -130,13 +130,15 @@ def emergency_hours(value) -> float:
     """emergency_max_hours as it applies, by the same rule as the graph's
     tools/wittypi_control.emergency_hours (not imported: this backstop keeps to
     the standard library): a bad value (not a number, or a bool) is the 24 h
-    default, a numeric string counts as its number, and 0 (or less, NaN or inf)
-    is EMERGENCY_NO_LIMIT_CAP_HOURS."""
+    default, a numeric string counts as its number, and 0 (or less), NaN, inf or
+    an int too large for a float is EMERGENCY_NO_LIMIT_CAP_HOURS."""
     if isinstance(value, bool):
         return float(EMERGENCY_DEFAULT_HOURS)
     try:
         hours = float(value)
-    except (TypeError, ValueError, OverflowError):     # OverflowError: an int past float's range
+    except OverflowError:       # an int past float's range: as inf (or -inf) would be
+        hours = math.inf
+    except (TypeError, ValueError):
         return float(EMERGENCY_DEFAULT_HOURS)
     if not math.isfinite(hours) or hours <= 0:
         return float(EMERGENCY_NO_LIMIT_CAP_HOURS)
