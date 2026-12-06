@@ -116,3 +116,17 @@ def test_each_emergency_iteration_rearms_the_backstop():
     body = src[src.index("    if emergency_mode:\n        # Keep the hardware backstop"):]
     body = body[:body.index("\"emergency_mode_active\")")]
     assert "arm_emergency_backstop(emergency_since, emergency_max_hours)" in body
+
+
+def test_infinite_hours_mean_72():
+    assert wc.emergency_hours(float("inf")) == wc.EMERGENCY_NO_LIMIT_CAP_HOURS
+
+
+def test_backstop_arms_the_startup_first_and_no_shutdown_without_it():
+    wc._backstop_armed_for['deadline'] = None
+    order = []
+    with patch.object(wc, "set_startup_at", side_effect=lambda t: order.append("startup") or False), \
+            patch.object(wc, "set_shutdown_at", side_effect=lambda t: order.append("shutdown") or True):
+        wc.arm_emergency_backstop(NOW, 0)
+    assert order == ["startup"]          # the startup failed: no shutdown alarm armed
+    wc._backstop_armed_for['deadline'] = None

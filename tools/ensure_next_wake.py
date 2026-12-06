@@ -26,6 +26,7 @@ future by the RTC's own clock; a failed arm or check is retried once.
 """
 
 import argparse
+import math
 import os
 import subprocess
 import sys
@@ -38,6 +39,10 @@ import recovery_boot as rb  # noqa: E402
 
 # Time the Pi needs to be off before the alarm, or the WittyPi ignores it.
 MARGIN_S = 120
+# With no slot to arm, an armed startup further away than this is not trusted:
+# the alarm holds only a day of the month, so one left from more than a day ago
+# reads as next month (armed_startup), and keeping it would sleep a month.
+KEEP_ARMED_MAX_S = 24 * 3600
 
 
 def _from_bcd(v: int) -> int:
@@ -73,8 +78,9 @@ def armed_startup(regs, now: float) -> Optional[float]:
 
 def _fallback(now: float, armed: Optional[float], fallback_s: float, margin_s: float,
               why: str) -> Tuple[Optional[float], str]:
-    """No slot to arm: keep a future armed startup, else arm now + fallback_s."""
-    if armed is not None and armed >= now + margin_s:
+    """No slot to arm: keep an armed startup in the next KEEP_ARMED_MAX_S (an
+    emergency or remote-debug wake), else arm now + fallback_s."""
+    if armed is not None and now + margin_s <= armed <= now + max(KEEP_ARMED_MAX_S, fallback_s):
         armed_text = f"{datetime.fromtimestamp(armed):%Y-%m-%d %H:%M:%S}"
         return None, f"{why}; armed startup {armed_text} left as it is"
     wake = now + fallback_s
@@ -155,6 +161,8 @@ def main(argv=None) -> int:
         schedule_text = None
     try:
         fallback_s = float(rb.load_settings()["fallback_delay_minutes"]) * 60
+        if not math.isfinite(fallback_s):
+            raise ValueError(fallback_s)
     except (TypeError, ValueError):
         fallback_s = rb.DEFAULTS["fallback_delay_minutes"] * 60
     fallback_s = max(fallback_s, 2 * MARGIN_S)      # never too soon for the WittyPi to take

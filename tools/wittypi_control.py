@@ -80,11 +80,12 @@ EMERGENCY_NO_LIMIT_CAP_HOURS = 72
 def emergency_hours(max_hours):
     """emergency_max_hours as it applies: a bad value is the 24 h default and
     0 (or less) is EMERGENCY_NO_LIMIT_CAP_HOURS."""
+    import math
     try:
         hours = float(max_hours)
     except (TypeError, ValueError):
         return 24.0
-    if hours != hours or hours <= 0:    # NaN, 0 or negative
+    if not math.isfinite(hours) or hours <= 0:     # NaN, inf, 0 or negative
         return float(EMERGENCY_NO_LIMIT_CAP_HOURS)
     return hours
 _backstop_armed_for = {'deadline': None}
@@ -124,7 +125,9 @@ def arm_emergency_backstop(since=None, max_hours=None):
     # within a minute counts as unchanged (each iteration recomputes it)
     last = _backstop_armed_for['deadline']
     if not (isinstance(last, float) and abs(last - deadline) < 60):
-        if set_shutdown_at(deadline) and set_startup_at(deadline + EMERGENCY_BACKSTOP_RESTART_S):
+        # Startup first: a shutdown alarm armed without its startup would cut
+        # power with no wake to follow
+        if set_startup_at(deadline + EMERGENCY_BACKSTOP_RESTART_S) and set_shutdown_at(deadline):
             _backstop_armed_for['deadline'] = deadline
     return deadline
 

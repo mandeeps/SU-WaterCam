@@ -275,7 +275,8 @@ class TestWittypiEmergencyControl:
         import ticktalk_main
         from tools import wittypi_control as wc
         wc._backstop_armed_for['deadline'] = None
-        with patch("tools.wittypi_control.set_shutdown_at",
+        # As on a unit without the Witty Pi module: every alarm call raises
+        with patch("tools.wittypi_control._require_wittypi",
                    side_effect=ImportError("no WittyPi")):
             result = ticktalk_main.wittypi_emergency_control.__wrapped__(True)
         assert result['status'] == 'wittypi_unavailable'

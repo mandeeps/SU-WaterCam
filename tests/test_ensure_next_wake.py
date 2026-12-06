@@ -289,3 +289,21 @@ def test_main_dry_run_without_a_schedule_changes_nothing(node):
     node["regs"] = [0, 0, 0, 0]
     assert nw.main(["--dry-run"]) == 0
     assert node["armed"] == []
+
+
+def test_a_stale_alarm_read_as_next_month_is_not_kept():
+    # The alarm holds only a day of the month: one left from two days ago reads as
+    # next month. With no slot to arm, keeping it would sleep a month.
+    now = ts("2026-12-06 12:00:00")
+    stale = nw.armed_startup(regs("2026-12-04 10:00:00"), now)
+    assert stamp(stale) == "2027-01-04 10:00:00"
+    wake, why = nw.decide(now, stale, None)
+    assert wake == now + 120 * 60 and "fallback" in why
+
+
+def test_main_ignores_a_nan_fallback_delay(node, monkeypatch):
+    (node["dir"] / "schedule.wpi").unlink()
+    node["regs"] = [0, 0, 0, 0]
+    monkeypatch.setattr(rb, "load_settings", lambda: dict(rb.DEFAULTS, fallback_delay_minutes=float("nan")))
+    assert nw.main([]) == 0
+    assert node["armed"] == [node["now"] + 120 * 60]
