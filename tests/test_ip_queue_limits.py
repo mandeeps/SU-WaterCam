@@ -229,3 +229,11 @@ class TestDrainDeadline:
         with patch("tools.schedule_control.current", return_value=SimpleNamespace(awake=10)):
             assert tip.drain_deadline(get_param=lambda n, d=True: n == "emergency_mode",
                                       uptime_s=150) is None
+
+    def test_held_awake_means_no_limit(self):
+        """Up far past the scheduled wake (bench, setup, remote session): no deadline."""
+        from types import SimpleNamespace
+        with patch("tools.schedule_control.current", return_value=SimpleNamespace(awake=10)):
+            assert tip.drain_deadline(get_param=lambda n, d=None: d, uptime_s=7200) is None
+            # a little past the end is still a scheduled wake that overran
+            assert tip.wake_seconds_left(get_param=lambda n, d=None: d, uptime_s=700) == -100

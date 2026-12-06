@@ -1727,11 +1727,17 @@ CELLULAR_WAKE_MAX_S = 600
 DRAIN_STOP_MARGIN_S = 120
 
 
+#: Up longer than the scheduled wake plus this, the unit isn't on a scheduled
+#: wake (bench, setup, a remote session keeping it up): no wake end applies
+WAKE_OVERRUN_SLACK_S = 300
+
+
 def wake_seconds_left(get_param=None, uptime_s: Optional[float] = None) -> Optional[float]:
     """Seconds until the scheduled end of this wake: the schedule's awake minutes
     (15 95) less the uptime. None when it isn't known: no schedule set, emergency
-    mode (its wakes follow their own timing), or uptime unreadable. May be
-    negative once the wake has overrun."""
+    mode (its wakes follow their own timing), uptime unreadable, or up more than
+    WAKE_OVERRUN_SLACK_S past the scheduled end (held awake, not a scheduled
+    wake). Negative within that slack."""
     try:
         from tools import schedule_control
         if get_param is None:
@@ -1744,7 +1750,8 @@ def wake_seconds_left(get_param=None, uptime_s: Optional[float] = None) -> Optio
         if uptime_s is None:
             with open("/proc/uptime") as f:
                 uptime_s = float(f.read().split()[0])
-        return sched.awake * 60 - uptime_s
+        left = sched.awake * 60 - uptime_s
+        return None if left < -WAKE_OVERRUN_SLACK_S else left
     except Exception as exc:   # noqa: BLE001 - unknown, callers use their defaults
         logger.info("time left in the wake unknown (%s)", exc)
         return None

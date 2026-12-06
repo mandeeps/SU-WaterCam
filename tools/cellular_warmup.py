@@ -39,6 +39,10 @@ HOLDER = "cellular-warmup"
 #: Once per boot (/tmp is cleared at boot): later iterations of the wake find
 #: the modem powered already, or cellular up
 MARKER = "/tmp/watercam-cellular-warmup"
+#: Written by finish(): an upload is already done, so a warm-up thread still
+#: waiting for the power lock must not power the modem after it (a file, as
+#: the upload may run in another process)
+FINISHED = "/tmp/watercam-cellular-warmup.done"
 #: The power lock is held after USB goes on until the modem is registered, at
 #: most this long
 REGISTER_WAIT_S = 60
@@ -56,6 +60,9 @@ def _power_on() -> None:
     from tools.usb_power import acquire
     try:
         with power_exclusive("cellular warm-up", LOCK_WAIT_S):
+            if os.path.exists(FINISHED):
+                print("📶 Cellular warm-up: the upload is already done — not powering the modem")
+                return
             if acquire(HOLDER):
                 print("📶 Cellular warm-up: modem powered at wake start to register during capture")
                 started = time.monotonic()
@@ -138,6 +145,12 @@ def finish() -> bool:
     """Give the warm-up's USB hold back; True if USB went off. Only when the
     hold exists, so this never switches off USB that others hold. Never raises."""
     try:
+        if os.path.exists(MARKER):
+            try:
+                with open(FINISHED, "w"):
+                    pass
+            except OSError:
+                pass
         from tools.usb_power import HOLDERS_DIR, release
         if not os.path.exists(os.path.join(HOLDERS_DIR, HOLDER)):
             return False

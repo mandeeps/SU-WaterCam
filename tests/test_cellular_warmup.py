@@ -11,6 +11,7 @@ from tools import cellular_warmup as cw
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     monkeypatch.setattr(cw, "MARKER", str(tmp_path / "marker"))
+    monkeypatch.setattr(cw, "FINISHED", str(tmp_path / "finished"))
     monkeypatch.setattr(cw, "REGISTER_WAIT_S", 0)
     monkeypatch.setattr(cw, "_modem_state", lambda: "")
     holders = tmp_path / "holders"
@@ -119,3 +120,13 @@ def test_modem_state_parsed(monkeypatch):
     out = "modem.generic.model : EC25\nmodem.generic.state                 : registered\n"
     monkeypatch.setattr("subprocess.run", lambda *a, **k: SimpleNamespace(stdout=out))
     assert cw._modem_state() == "registered"
+
+
+def test_no_power_on_after_the_upload_finished(env):
+    """A warm-up thread that got the power lock only after the upload ended stays off."""
+    path = env["write"]()
+    open(cw.MARKER, "w").close()        # start() ran; its thread waited for the lock
+    cw.finish()                         # the upload ended first
+    cw._power_on()
+    assert env["switched"] == []
+    assert not (env["holders"] / cw.HOLDER).exists()
