@@ -228,7 +228,7 @@ class Session:
     def start_step(self, step_id: str) -> None:
         """Saved before a step runs, so a run killed during it (a dropped SSH session,
         kill) leaves a note of which step was cut short."""
-        self.data["running"] = {"step": step_id, "at": _now(), "boot_id": boot_id()}
+        self.data["running"] = {"step": step_id, "at": _now()}
         self.save()
 
     def carry_over(self, old: "Session", steps: bool) -> List[str]:

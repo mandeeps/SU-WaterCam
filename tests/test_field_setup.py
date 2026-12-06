@@ -1103,3 +1103,19 @@ def test_two_sessions_in_one_second_get_their_own_folders(env, monkeypatch):
     monkeypatch.setattr(fs.time, "strftime", lambda fmt, *a: "20261206-150600")
     a, b = fs.Session.new(), fs.Session.new()
     assert a.path != b.path and os.path.basename(b.path) == "20261206-150600-2"
+
+
+def test_quitting_at_the_keep_question_leaves_the_old_session_offered(env):
+    old = _unfinished()
+    with pytest.raises(fs.Abort):
+        cli.pick_session(fs.ScriptedUI(["n", "q"]), Args())
+    assert fs.Session.latest_unfinished().path == old.path
+    assert len(list((env / "field_setup").iterdir())) == 1        # no empty session left behind
+
+
+def test_a_cut_short_step_that_already_has_a_result_isnt_said_to_run_again(env):
+    old = _unfinished(done=("start", "health"), running="health")    # e.g. r after a warn, then killed
+    ui = fs.ScriptedUI([""])
+    assert cli.pick_session(ui, Args()).path == old.path
+    text = "\n".join(ui.output)
+    assert "runs again" not in text and "--step health" in text

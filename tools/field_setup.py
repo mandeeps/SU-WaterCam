@@ -90,17 +90,20 @@ def pick_session(ui: fs.TerminalUI, args) -> fs.Session:
                + (f" ({', '.join(done)})" if done else "") + ".")
         cut = (last.data.get("running") or {}).get("step")
         if cut:
-            ui.say(f"  It stopped during '{cut}' (at {last.data['running'].get('at')}): that step runs again.")
+            ui.say(f"  It stopped during '{cut}' (at {last.data['running'].get('at')}): "
+                   + (f"its earlier result is kept (field_setup.py --step {cut} redoes it)." if cut in done
+                      else "that step runs again."))
         if nxt:
             ui.say(f"  Next step: {nxt}.")
         if not args.new and ui.yes_no("  Continue it? (Enter = yes)", default=True):
             return last
-        new = fs.Session.new()
         if done:
+            # Asked before the new session exists: q here leaves the old one as it was
             ui.say(f"  A new setup would do all {len(fs.STEPS)} steps again, including {', '.join(done)}.")
             steps = ui.yes_no(f"  Keep the {len(done)} finished steps in the new setup?", default=not args.new)
         else:
             steps = False
+        new = fs.Session.new()
         carried = new.carry_over(last, steps)
         new.log(f"new session; set aside {os.path.basename(last.path)}"
                 + (f", carried over {', '.join(carried)}" if carried else ""))
