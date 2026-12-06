@@ -27,6 +27,10 @@ so this uses what can be seen:
 3. Daily budget. Time spent bringing cellular up (cellular_up) and in the warm-up's
    registration wait is added up per local day; past DAILY_BUDGET_S (default
    20 min, ip_upload.cellular_daily_budget_min) only short tries are made.
+4. Data cap. Once the unit's lifetime cellular total (tools/cellular_usage.py,
+   data/cellular_usage.json) passes DATA_CAP_BYTES (450 MB of the SIM's 500 MB;
+   ip_upload.cellular_data_cap_mb), cellular is for emergency and server-requested
+   uploads only; everything else queues. A missing or unreadable counter counts as 0.
 Emergency mode and a server-requested upload are never skipped (they keep the
 normal timeout, not the wake-long wait, once backoff, brownout or budget applies).
 
@@ -42,6 +46,7 @@ STATE_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file
 BACKOFF_AFTER = 2
 SKIP_AFTER = 6
 DAILY_BUDGET_S = 20 * 60
+DATA_CAP_BYTES = 450_000_000
 #: get_throttled: 0 = under-voltage now, 16 = under-voltage since boot
 UNDERVOLT_BITS = (1 << 0) | (1 << 16)
 
@@ -145,6 +150,32 @@ def _daily_budget_s(get_param=None) -> float:
     return DAILY_BUDGET_S
 
 
+def _data_cap_bytes() -> int:
+    try:
+        from tools.transmit_ip import _load_ip_config
+        v = _load_ip_config(None).get("cellular_data_cap_mb")
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+            return int(v * 1_000_000)
+    except Exception:   # noqa: BLE001
+        pass
+    return DATA_CAP_BYTES
+
+
+def _cap_reason() -> str:
+    """Why the lifetime data cap stops routine cellular use; "" if under it or
+    the counter can't be read (the cap only limits cellular). Never raises."""
+    try:
+        from tools import cellular_usage
+        total = int(cellular_usage._read(cellular_usage.STATE_PATH).get("total_bytes", 0) or 0)
+        cap = _data_cap_bytes()
+        if total > cap:
+            return (f"cellular data cap reached ({total / 1e6:.0f} MB used of "
+                    f"{cap / 1e6:.0f} MB); emergency and requested uploads only")
+    except Exception:   # noqa: BLE001
+        pass
+    return ""
+
+
 def _roll_day(st: Dict) -> None:
     if st.get("day") != _today():
         st["day"] = _today()
@@ -169,6 +200,10 @@ def policy(emergency: bool = False, requested: bool = False, path: Optional[str]
     """How this wake may use cellular. Never raises. decide_skip=False (the
     warm-up) leaves the every-other-wake decision to the upload, which makes
     it once per boot."""
+    if not (emergency or requested):
+        capped = _cap_reason()
+        if capped:
+            return Policy(False, False, False, capped)
     boot = _boot()
     uv = throttled_undervolt() if undervolt is None else undervolt
     budget = _daily_budget_s()

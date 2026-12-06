@@ -231,3 +231,38 @@ def test_an_unlocked_read_never_moves_the_state_aside(boot):
     with pytest.raises(config_io.ConfigUnreadable):
         ch.failed_recently()
     assert open(ch.STATE_PATH).read() == "{not json"
+
+
+@pytest.fixture
+def usage_file(tmp_path, monkeypatch):
+    from tools import cellular_usage
+    p = tmp_path / "cellular_usage.json"
+    monkeypatch.setattr(cellular_usage, "STATE_PATH", str(p))
+    return p
+
+
+def test_under_data_cap_is_normal(boot, usage_file):
+    usage_file.write_text('{"total_bytes": 449000000}')
+    p = ch.policy()
+    assert p.try_cellular and p.long_wait and p.warmup and p.reason == ""
+
+
+def test_over_data_cap_blocks_routine_cellular(boot, usage_file):
+    usage_file.write_text('{"total_bytes": 451000000}')
+    p = ch.policy()
+    assert not p.try_cellular and not p.warmup and not p.long_wait
+    assert "cap" in p.reason and "451 MB" in p.reason
+    assert not ch.policy(decide_skip=False).try_cellular     # the warm-up's call
+
+
+def test_over_data_cap_allows_emergency_and_requested(boot, usage_file):
+    usage_file.write_text('{"total_bytes": 451000000}')
+    assert ch.policy(emergency=True).try_cellular
+    assert ch.policy(requested=True).try_cellular
+
+
+def test_missing_or_corrupt_counter_is_zero(boot, usage_file):
+    assert ch.policy().try_cellular                  # no file
+    usage_file.write_text("{not json")
+    p = ch.policy()
+    assert p.try_cellular and "cap" not in p.reason
