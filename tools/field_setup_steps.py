@@ -801,14 +801,17 @@ def _cellular_test_code(conn: str) -> str:
     restore and the teardown run even if the probe raises, so a session that
     fails to go down isn't left above the path's MTU (#377). The probe and the
     API check keep to CELLULAR_TEST_BUDGET_S, and every line is flushed, so a
-    timeout still leaves what was measured."""
+    timeout still leaves what was measured. Bringing the link up and the first
+    server check are inside the try too: the teardown runs whatever raises."""
     return ("import functools, sys, time; from tools import transmit_ip as t\n"
             "print = functools.partial(print, flush=True)\n"
             f"end = time.monotonic() + {CELLULAR_TEST_BUDGET_S}\n"
-            f"up = t.cellular_up({conn!r}, 90)\n"
-            "ok = up and t.IPTransmitter().is_reachable()\n"
-            "before = (up and t.link_mtu()) or 0\n"
+            "up = ok = False\n"
+            "before = 0\n"
             "try:\n"
+            f"    up = t.cellular_up({conn!r}, 90)\n"
+            "    ok = up and t.IPTransmitter().is_reachable()\n"
+            "    before = (up and t.link_mtu()) or 0\n"
             "    mtu, note = t.probe_tcp_mtu(deadline=end - 60) if up else (None, 'cellular did not come up')\n"
             "    print('mtu', mtu or 0)\n"
             "    print('mtu_note', note)\n"

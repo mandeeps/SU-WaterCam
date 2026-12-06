@@ -1131,6 +1131,23 @@ def test_cellular_test_tears_down_when_the_probe_raises(monkeypatch):
     assert fake.calls[-2:] == ["set 1420", "down at 1420"]
 
 
+def test_cellular_test_tears_down_when_the_first_server_check_raises(monkeypatch):
+    # cellular_up has brought the link up; anything that raises after it still
+    # takes cellular down (_run_cellular_test tells the operator the teardown ran)
+    import tools
+    fake = _FakeTransmitIp()
+
+    class Boom:
+        def is_reachable(self, timeout_s=None):
+            raise RuntimeError("server check crashed")
+    fake.IPTransmitter = Boom
+    monkeypatch.setattr(tools, "transmit_ip", fake, raising=False)
+    monkeypatch.setitem(sys.modules, "tools.transmit_ip", fake)
+    with pytest.raises(RuntimeError):
+        exec(fs._cellular_test_code("Quectel"), {})
+    assert fake.calls == ["up", "down at 1420"]
+
+
 def test_cellular_test_without_sudo_measures_nothing(monkeypatch, capsys):
     fake = _FakeTransmitIp(sudo_ok=False)
     out = _run_snippet(monkeypatch, capsys, fake)
