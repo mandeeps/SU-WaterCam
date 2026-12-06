@@ -45,9 +45,12 @@ HOLD_FLAG = "/etc/watercam/hold-awake"
 #: Marks a bench unit for the hardware tests (docs/BENCH_HARDWARE_TESTS.md): never
 #: on a deployed unit, so finish removes it
 BENCH_FLAG = "/etc/watercam/bench-unit"
-WITTYPI_DIR = os.path.expanduser("~/wittypi")
+#: pi's, as in tools/witty_pi_4.py and tools/powerlog.py: not "~", which is /root
+#: when this runs under sudo (007: finish found no schedule there and left the unit
+#: with no wake alarm)
+WITTYPI_DIR = "/home/pi/wittypi"
 WITTYPI_LOG = os.path.join(WITTYPI_DIR, "wittyPi.log")
-POWERLOG = os.path.expanduser("~/powerlog/powerlog.csv")
+POWERLOG = "/home/pi/powerlog/powerlog.csv"
 
 #: Witty Pi output voltage a healthy supply holds (docs/POWER_ANALYSIS.md, #228)
 MIN_VOUT = 4.7
@@ -191,11 +194,48 @@ class ScriptedUI(TerminalUI):
 
 # ── the session record ──────────────────────────────────────────────────────
 
-SESSIONS_DIR = os.path.expanduser(os.environ.get("FIELD_SETUP_DIR", "~/field_setup"))
+#: Under sudo, pi's home, not "~" (/root): a session started under sudo must be found
+#: by a plain run, and read by the site Wi-Fi test, which runs as pi. Any other user
+#: keeps their own ~/field_setup.
+PI_HOME = "/home/pi"
+SESSIONS_DIR = os.path.normpath(os.path.expanduser(os.environ.get("FIELD_SETUP_DIR") or "")
+                                or os.path.join(PI_HOME if os.geteuid() == 0 else os.path.expanduser("~"),
+                                                "field_setup"))
+
+
+def scp_path(path: str) -> str:
+    """path as scp from a laptop names it: relative to the home of the user who owns the
+    sessions (pi under sudo), or absolute when it isn't under that home."""
+    home = PI_HOME if os.geteuid() == 0 else os.path.expanduser("~")
+    rel = os.path.relpath(path, home)
+    return path if rel.startswith("..") else rel
+
+
+def hand_to_pi(path: str) -> None:
+    """Under sudo, give pi the session folder and everything in it (and the sessions
+    folder itself), so a later plain run can write it and pi's jobs can read it.
+    Nothing as any other user, or where there is no pi."""
+    if os.geteuid() != 0:
+        return
+    try:
+        import pwd
+        pi = pwd.getpwnam("pi")
+    except (ImportError, KeyError):
+        return
+    parent = os.path.dirname(os.path.normpath(path))
+    paths = [parent] if parent == SESSIONS_DIR else []
+    for root, dirs, files in os.walk(path):
+        paths.append(root)
+        paths.extend(os.path.join(root, n) for n in dirs + files)
+    for p in paths:
+        try:
+            os.chown(p, pi.pw_uid, pi.pw_gid, follow_symlinks=False)
+        except OSError:
+            pass
 
 
 class Session:
-    """~/field_setup/<YYYYmmdd-HHMMSS>/session.json: progress, recorded values and
+    """SESSIONS_DIR/<YYYYmmdd-HHMMSS>/session.json: progress, recorded values and
     every change, so a dropped connection or a Ctrl-C loses nothing."""
 
     def __init__(self, path: str, data: Optional[Dict[str, Any]] = None):
@@ -230,10 +270,23 @@ class Session:
         return None
 
     def save(self) -> None:
-        tmp = os.path.join(self.path, "session.json.tmp")
-        with open(tmp, "w") as f:
-            json.dump(self.data, f, indent=2, default=str)
-        os.replace(tmp, os.path.join(self.path, "session.json"))
+        # A temporary file of its own each time: one left by a killed run (perhaps
+        # root's, under sudo) is never written into, and two runs saving at once
+        # (an old one still alive after the connection dropped) don't share one
+        import tempfile
+        fd, tmp = tempfile.mkstemp(dir=self.path, prefix="session.json.", suffix=".tmp")
+        try:
+            os.fchmod(fd, 0o644)
+            with os.fdopen(fd, "w") as f:
+                json.dump(self.data, f, indent=2, default=str)
+            os.replace(tmp, os.path.join(self.path, "session.json"))
+        except BaseException:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
+        hand_to_pi(self.path)
 
     @property
     def values(self) -> Dict[str, Any]:
@@ -246,8 +299,14 @@ class Session:
         self.save()
 
     def log(self, text: str) -> None:
-        with open(os.path.join(self.path, "setup.log"), "a") as f:
+        # Never through a symlink (root appends here under sudo, in a folder pi owns)
+        fd = os.open(os.path.join(self.path, "setup.log"),
+                     os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o644)
+        with os.fdopen(fd, "a") as f:
             f.write(f"{_now()} {text}\n")
+        # Every command run is logged: under sudo, hand pi whatever was written since the
+        # last save, so a run killed now leaves nothing pi can't write (nothing as pi)
+        hand_to_pi(self.path)
 
 
 def _now() -> str:
@@ -430,13 +489,38 @@ def unit_config_args() -> List[str]:
     return ["-u", found[0]] if len(found) == 1 else []
 
 
-def lora_assess(ctx: Context) -> Dict[str, Any]:
-    r = ctx.py("import json; from tools import lora_health as h; print(json.dumps(h.assess(force=True)))",
-               timeout=120)
+def lora_assess(ctx: Context, probe_mdot: bool = False) -> Dict[str, Any]:
+    r = ctx.py("import json; from tools import lora_health as h; "
+               f"print(json.dumps(h.assess(force=True, probe_mdot={probe_mdot!r})))", timeout=120)
     try:
         return json.loads((r.stdout or "").strip().splitlines()[-1])
     except (ValueError, IndexError):
         return {"healthy": False, "reason": (r.stderr or r.stdout or "no answer").strip()[-200:]}
+
+
+def mdot_answers(ctx: Context) -> Optional[bool]:
+    """Whether the mDot answers on its serial port (tools/lora_health.mdot_answers):
+    False when it is silent (not connected, no power), None when that can't be told."""
+    r = ctx.py("import json; from tools import lora_health as h; "
+               "from tools.lora_handler_concurrent import get_lora_handler; "
+               "print(json.dumps(h.mdot_answers(get_lora_handler())))", timeout=120)
+    try:
+        v = json.loads((r.stdout or "").strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return None
+    return v if isinstance(v, bool) else None
+
+
+def cellular_profile(cfg: Dict[str, Any]) -> str:
+    """The cellular connection the unit uses, read as tools/transmit_ip.py reads it
+    (missing: "Quectel"); "" for a Wi-Fi-only unit."""
+    ip = cfg.get("ip_upload")
+    cell = ip.get("cellular_connection", "Quectel") if isinstance(ip, dict) else "Quectel"
+    return cell if isinstance(cell, str) else ""
+
+
+MDOT_SILENT_HELP = ("check the mDot's power and serial wiring (readiness_check.py reads it too). "
+                    "LoRa won't work until it answers")
 
 
 def nm(ctx: Context, *args: str, timeout: float = 30) -> subprocess.CompletedProcess:
@@ -768,7 +852,7 @@ def step_coverage(ctx: Context) -> StepResult:
     ui.say("  Hold the unit where it will be mounted, about as high, so you don't mount it")
     ui.say("  somewhere without a signal.")
     ui.pause("  Press Enter when you are there.")
-    lora = lora_assess(ctx)
+    lora = lora_assess(ctx, probe_mdot=True)
     ui.say(f"  LoRa: {'healthy' if lora.get('healthy') else 'not healthy'}"
            f"  margin {lora.get('margin_db', '?')} dB, gateways {lora.get('gateways', '?')}"
            + (f" ({lora.get('reason')})" if not lora.get("healthy") and lora.get("reason") else ""))
@@ -779,13 +863,21 @@ def step_coverage(ctx: Context) -> StepResult:
         wifi[p] = seen.get(ssid)
         ui.say(f"  Site Wi-Fi '{p}': " + (f"seen, signal {seen[ssid]}%" if ssid in seen else "not seen"))
     vals = {"coverage_lora": lora, "coverage_wifi": wifi}
+    fallback = ("the unit will rely on cellular" if cellular_profile(read_config()) else
+                "this unit is Wi-Fi only (no cellular), so it would have no way to send data from here")
     if lora.get("healthy"):
         return StepResult("pass", "LoRa reaches a gateway from here.", vals)
+    if lora.get("mdot_answers") is False:
+        return StepResult("warn", "Can't reach the LoRa transceiver (mDot), so LoRa wasn't tested here: "
+                                  + MDOT_SILENT_HELP + "."
+                                  + (" The site Wi-Fi is seen." if any(v for v in wifi.values()) else
+                                     f" No known Wi-Fi is good here either: {fallback}."),
+                          vals)
     if any(v for v in wifi.values()):
         return StepResult("warn", "LoRa is weak here; the unit will send over the site Wi-Fi instead. "
                                   "A higher or more open spot may help LoRa.", vals)
-    return StepResult("warn", "Neither LoRa nor a known Wi-Fi network is good here. Try another spot, "
-                              "or the unit will rely on cellular.", vals)
+    return StepResult("warn", "Neither LoRa nor a known Wi-Fi network is good here. Try another spot; "
+                              f"otherwise {fallback}.", vals)
 
 
 # ── B. mounting ─────────────────────────────────────────────────────────────
@@ -841,16 +933,17 @@ def _set_cellular_mtu(ctx: "Context", ui, conn: str, out: str) -> None:
                before=current or None, privilege_hint=True)
 
 
-def step_connectivity(ctx: Context) -> StepResult:
-    ui, cfg = ctx.ui, read_config()
-    results: Dict[str, Any] = {}
-
-    ui.say("  LoRa: the right sub-band and a fresh join from the final position.")
+def _lora_rejoin_and_check(ctx: Context, results: Dict[str, Any]) -> None:
+    """The rejoin, if wanted, then three link checks 15 s apart (results: lora_healthy,
+    lora_checks)."""
+    ui = ctx.ui
     # A rerun after the Wi-Fi test dropped the session: the rejoin was already done
     rejoined = ctx.session.values.get("lora_rejoined")
     if rejoined:
         ui.say("  LoRa was already rejoined in this session.")
-    if ui.yes_no("  Rejoin the LoRa network now? (recommended after a move)", default=not rejoined):
+    if not ui.yes_no("  Rejoin the LoRa network now? (recommended after a move)", default=not rejoined):
+        ui.say("  Not rejoining: checking the link as it is now.")
+    else:
         ctx.change("stop the LoRa service for the rejoin", ["sudo", "systemctl", "stop", "lora_daemon"])
         ctx.change("check the mDot's sub-band and rejoin", [VENV_PY, "tools/mdot_subband.py", "--rejoin"],
                    timeout=240)
@@ -872,10 +965,28 @@ def step_connectivity(ctx: Context) -> StepResult:
     results["lora_healthy"] = len(good) >= 2
     results["lora_checks"] = checks
 
+
+def step_connectivity(ctx: Context) -> StepResult:
+    ui, cfg = ctx.ui, read_config()
+    results: Dict[str, Any] = {}
+
+    ui.say("  LoRa: the right sub-band and a fresh join from the final position.")
+    mdot = mdot_answers(ctx)
+    results["mdot_answers"] = mdot
+    if mdot is False:
+        # Neither a rejoin nor a link check can work: don't ask, and don't spend 45 s on checks
+        ui.say("  LoRa: can't reach the LoRa transceiver (mDot): it doesn't answer. Skipping the")
+        ui.say("  rejoin and the LoRa checks; " + MDOT_SILENT_HELP + ".")
+        results["lora_healthy"], results["lora_checks"] = False, []
+    else:
+        _lora_rejoin_and_check(ctx, results)
+
     results["wifi"] = _site_wifi_test(ctx)
 
-    conn = (cfg.get("ip_upload") or {}).get("cellular_connection") or "Quectel"
-    if ui.yes_no("  Test cellular? It uses a few hundred KB of the SIM's data.", default=True):
+    conn = cellular_profile(cfg)
+    if not conn:
+        ui.say("  Cellular: this unit is set to Wi-Fi only (ip_upload.cellular_connection is empty); skipped.")
+    elif ui.yes_no("  Test cellular? It uses a few hundred KB of the SIM's data.", default=True):
         if ctx.dry_run:
             ui.say(f"  (dry run) would bring up '{conn}', check the server, and take it down again")
             results["cellular"] = None
@@ -899,8 +1010,14 @@ def step_connectivity(ctx: Context) -> StepResult:
     paths = [n for n, ok in (("LoRa", results["lora_healthy"]), ("site Wi-Fi", (results["wifi"] or {}).get("ok")),
                              ("cellular", results.get("cellular"))) if ok]
     vals = {"connectivity": results}
+    silent = mdot is False
     if not paths and not ctx.dry_run:
-        return StepResult("fail", "No way to send data from here works. Check the antennas and the spot.", vals)
+        return StepResult("fail", "No way to send data from here works. "
+                          + ("The LoRa transceiver (mDot) doesn't answer: " + MDOT_SILENT_HELP + "."
+                             if silent else "Check the antennas and the spot."), vals)
+    if silent and not ctx.dry_run:
+        return StepResult("warn", f"Can't reach the LoRa transceiver (mDot): {MDOT_SILENT_HELP}. "
+                                  f"Until then the unit sends over {', '.join(paths)}.", vals)
     if not results["lora_healthy"] and not ctx.dry_run:
         return StepResult("warn", f"LoRa is weak here; the unit will mostly use {', '.join(paths)}.", vals)
     return StepResult("pass", "Working: " + (", ".join(paths) or "(dry run)") + ".", vals)
@@ -951,6 +1068,7 @@ def _site_wifi_test(ctx: Context) -> Optional[Dict[str, Any]]:
             pass
     with open(os.path.join(job, "job.json"), "w") as f:
         json.dump({"setup": setup, "site": site}, f)
+    hand_to_pi(ctx.session.path)            # the job runs as pi
     unit = f"field-setup-wifi-{time.strftime('%H%M%S')}"
     ctx.change(f"start the background Wi-Fi test ({unit})",
                ["sudo", "systemd-run", f"--unit={unit}", "-p", "User=pi", "-p", f"RuntimeMaxSec={WIFI_TEST_KILL_S}",
@@ -1129,7 +1247,7 @@ def step_reference_photo(ctx: Context) -> StepResult:
         problems.append("it looks blurred (fogged window, or out of focus)")
     host = os.uname().nodename
     ui.say(f"  Saved as {path}")
-    ui.say(f"  To look at it on your laptop: scp {host}:{os.path.relpath(path, os.path.expanduser('~'))} .")
+    ui.say(f"  To look at it on your laptop: scp {host}:{scp_path(path)} .")
     if problems:
         return StepResult("warn", "Check the photo: " + "; ".join(problems) + ". Fix it and repeat this step.", vals)
 
@@ -1456,7 +1574,7 @@ def step_finish(ctx: Context) -> StepResult:
     alarms = ctx.run(["bash", "-c", 'PATH="$PATH:/usr/sbin:/sbin"; '
                                     f"cd {shlex.quote(WITTYPI_DIR)} && . ./utilities.sh >/dev/null 2>&1 && "
                                     "echo startup $(get_startup_time) && echo shutdown $(get_shutdown_time)"],
-                     timeout=30, cwd=os.path.expanduser("~"))
+                     timeout=30, cwd=PI_HOME)
     held = read_config().get("hold_awake") is True or os.path.exists(HOLD_FLAG)
     for unit, state in checks.items():
         ui.say(f"  {unit}: {state}")
