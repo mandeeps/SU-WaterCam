@@ -108,7 +108,7 @@ SETTINGS: List[Setting] = [
       range=(0, 168), in_defaults=True, readers=("ip_fallback",), in_template=True),
 
     # --- top level, ranged but not in _DEFAULT_PARAMS ---
-    S("emergency_max_hours", 24, "Emergency mode ends after this many hours; 0 = no expiry",
+    S("emergency_max_hours", 24, "Emergency mode ends after this many hours; 0 = 72 h",
       range=(0, 168), integer=True, remote="21 91", readers=("wittypi_control", "max_awake", "emergency_sleep")),
     S("flood_baseline_water_pct", None, "The unit's normal water %, set by tools/flood_baseline.py",
       range=(0, 100), integer=True, readers=("flood_baseline",)),

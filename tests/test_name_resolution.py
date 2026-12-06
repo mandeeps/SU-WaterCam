@@ -218,18 +218,21 @@ class TestWittypiEmergencyControl:
         mock_clear.assert_not_called()
         assert result['action'] == 'shutdown_backstop_set'
 
-    def test_emergency_on_without_a_time_limit_clears_the_schedule(self):
-        """emergency_max_hours 0 (never expires): the shutdown alarm is cleared, as before."""
+    def test_emergency_on_without_a_time_limit_still_sets_a_backstop(self):
+        """emergency_max_hours 0 now ends after 72 h: the backstop is set, not cleared."""
         import ticktalk_main
         from tools import wittypi_control as wc
         wc._backstop_armed_for['deadline'] = None
-        mock_clear = MagicMock()
+        mock_clear, mock_down = MagicMock(), MagicMock(return_value=True)
         with patch("tools.wittypi_control.clear_shutdown_time", mock_clear), \
+             patch("tools.wittypi_control.set_shutdown_at", mock_down), \
+             patch("tools.wittypi_control.set_startup_at", return_value=True), \
              patch("tools.lora_runtime_integration.get_parameter",
                    side_effect=lambda k, d=None: 0 if k == 'emergency_max_hours' else d):
             result = ticktalk_main.wittypi_emergency_control.__wrapped__(True)
-        mock_clear.assert_called_once()
-        assert result['action'] == 'shutdown_schedule_cleared'
+        mock_down.assert_called_once()
+        mock_clear.assert_not_called()
+        assert result['action'] == 'shutdown_backstop_set'
 
     def test_emergency_off_reads_params_from_get_parameter(self):
         """Emergency OFF reads schedule config via get_parameter, not a global fn."""
