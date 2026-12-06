@@ -342,6 +342,22 @@ def record_attempt(ok: bool, seconds: float, path: Optional[str] = None,
     _update(rec, path)
 
 
+def capped_day_spent(path: Optional[str] = None) -> str:
+    """Past the data cap, why no routine bring-up is left today ("" if one is, or
+    under the cap). Read only, for a check made after waiting on the connect lock."""
+    capped = _cap_reason()
+    if not capped:
+        return ""
+    st = _load(path or STATE_PATH)
+    if st.get("cap_day") != _today():
+        return ""
+    if st.get("cap_done"):
+        return "past the data cap, today's connection was made"
+    if int(st.get("cap_tries", 0) or 0) >= CAP_TRIES_PER_DAY:
+        return f"past the data cap, today's {CAP_TRIES_PER_DAY} tries failed"
+    return ""
+
+
 #: A bring-up that failed this recently in this boot isn't repeated by an
 #: upload that was waiting for it (tools/lock_utils.py cellular_connect_lock)
 RECENT_FAILURE_S = 300

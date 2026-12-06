@@ -39,6 +39,19 @@ def _record_cellular_failure() -> None:
         print(f"⚠️ IP backlog: could not record the failed attempt: {exc}")
 
 
+def _bring_up_spent() -> str:
+    """Why this wake shouldn't bring up cellular again, "" if it may: an upload's
+    bring-up failed this wake, or past the data cap the day's connection was
+    made or its tries are used (tools/cellular_health.py). "" if unknown."""
+    try:
+        from tools import cellular_health
+        if cellular_health.failed_recently():
+            return "a cellular bring-up failed this wake"
+        return cellular_health.capped_day_spent()
+    except Exception:   # noqa: BLE001
+        return ""
+
+
 def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
     """Send the IP queue on a wake where LoRa is healthy and no live IP upload runs.
 
@@ -99,11 +112,6 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
                     from tools import cellular_health
                     # decide_skip: on a LoRa-healthy wake nothing else makes the every-other-wake call
                     pol = cellular_health.policy()
-                    if pol.try_cellular and cellular_health.failed_recently():
-                        # An upload's bring-up already failed this wake: don't spend
-                        # another (past the data cap, another of the day's tries)
-                        pol = pol._replace(try_cellular=False,
-                                           reason="a cellular bring-up failed this wake")
                 except Exception:
                     pol = None
             if cellular_active:
@@ -130,6 +138,11 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
                         reachable = False
                     elif cellular_status(cell)["active"]:
                         reachable = tx.wait_tailnet(30)     # another upload brought it up
+                    elif (why := _bring_up_spent()):
+                        # Checked under the connect lock: an upload's bring-up may have
+                        # ended while this waited for it
+                        print(f"📶 IP backlog: not bringing up {cell} ({why}) — sending later")
+                        reachable = False
                     else:
                         print(f"📶 IP backlog ages out in {max(0, left_s) / 3600:.0f} h — bringing up {cell} to send it")
                         t0 = time.monotonic()
