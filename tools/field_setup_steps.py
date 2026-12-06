@@ -412,13 +412,30 @@ def unit_config_args() -> List[str]:
     return ["-u", found[0]] if len(found) == 1 else []
 
 
-def lora_assess(ctx: Context) -> Dict[str, Any]:
-    r = ctx.py("import json; from tools import lora_health as h; print(json.dumps(h.assess(force=True)))",
-               timeout=120)
+def lora_assess(ctx: Context, probe_mdot: bool = False) -> Dict[str, Any]:
+    r = ctx.py("import json; from tools import lora_health as h; "
+               f"print(json.dumps(h.assess(force=True, probe_mdot={probe_mdot!r})))", timeout=120)
     try:
         return json.loads((r.stdout or "").strip().splitlines()[-1])
     except (ValueError, IndexError):
         return {"healthy": False, "reason": (r.stderr or r.stdout or "no answer").strip()[-200:]}
+
+
+def mdot_answers(ctx: Context) -> Optional[bool]:
+    """Whether the mDot answers on its serial port (tools/lora_health.mdot_answers):
+    False when it is silent (not connected, no power), None when that can't be told."""
+    r = ctx.py("import json; from tools import lora_health as h; "
+               "from tools.lora_handler_concurrent import get_lora_handler; "
+               "print(json.dumps(h.mdot_answers(get_lora_handler())))", timeout=120)
+    try:
+        v = json.loads((r.stdout or "").strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return None
+    return v if isinstance(v, bool) else None
+
+
+MDOT_SILENT_HELP = ("check the mDot's power and serial wiring (readiness_check.py reads it too). "
+                    "LoRa won't work until it answers")
 
 
 def nm(ctx: Context, *args: str, timeout: float = 30) -> subprocess.CompletedProcess:
@@ -740,7 +757,7 @@ def step_coverage(ctx: Context) -> StepResult:
     ui.say("  Hold the unit where it will be mounted, about as high, so you don't mount it")
     ui.say("  somewhere without a signal.")
     ui.pause("  Press Enter when you are there.")
-    lora = lora_assess(ctx)
+    lora = lora_assess(ctx, probe_mdot=True)
     ui.say(f"  LoRa: {'healthy' if lora.get('healthy') else 'not healthy'}"
            f"  margin {lora.get('margin_db', '?')} dB, gateways {lora.get('gateways', '?')}"
            + (f" ({lora.get('reason')})" if not lora.get("healthy") and lora.get("reason") else ""))
@@ -753,6 +770,10 @@ def step_coverage(ctx: Context) -> StepResult:
     vals = {"coverage_lora": lora, "coverage_wifi": wifi}
     if lora.get("healthy"):
         return StepResult("pass", "LoRa reaches a gateway from here.", vals)
+    if lora.get("mdot_answers") is False:
+        return StepResult("warn", "Can't reach the LoRa transceiver (mDot), so LoRa wasn't tested here: "
+                                  + MDOT_SILENT_HELP + "."
+                                  + (" The site Wi-Fi is seen." if any(v for v in wifi.values()) else ""), vals)
     if any(v for v in wifi.values()):
         return StepResult("warn", "LoRa is weak here; the unit will send over the site Wi-Fi instead. "
                                   "A higher or more open spot may help LoRa.", vals)
@@ -806,16 +827,17 @@ def _set_cellular_mtu(ctx: "Context", ui, conn: str, out: str) -> None:
                before=current or None, privilege_hint=True)
 
 
-def step_connectivity(ctx: Context) -> StepResult:
-    ui, cfg = ctx.ui, read_config()
-    results: Dict[str, Any] = {}
-
-    ui.say("  LoRa: the right sub-band and a fresh join from the final position.")
+def _lora_rejoin_and_check(ctx: Context, results: Dict[str, Any]) -> None:
+    """The rejoin, if wanted, then three link checks 15 s apart (results: lora_healthy,
+    lora_checks)."""
+    ui = ctx.ui
     # A rerun after the Wi-Fi test dropped the session: the rejoin was already done
     rejoined = ctx.session.values.get("lora_rejoined")
     if rejoined:
         ui.say("  LoRa was already rejoined in this session.")
-    if ui.yes_no("  Rejoin the LoRa network now? (recommended after a move)", default=not rejoined):
+    if not ui.yes_no("  Rejoin the LoRa network now? (recommended after a move)", default=not rejoined):
+        ui.say("  Not rejoining: checking the link as it is now.")
+    else:
         ctx.change("stop the LoRa service for the rejoin", ["sudo", "systemctl", "stop", "lora_daemon"])
         ctx.change("check the mDot's sub-band and rejoin", [VENV_PY, "tools/mdot_subband.py", "--rejoin"],
                    timeout=240)
@@ -837,10 +859,30 @@ def step_connectivity(ctx: Context) -> StepResult:
     results["lora_healthy"] = len(good) >= 2
     results["lora_checks"] = checks
 
+
+def step_connectivity(ctx: Context) -> StepResult:
+    ui, cfg = ctx.ui, read_config()
+    results: Dict[str, Any] = {}
+
+    ui.say("  LoRa: the right sub-band and a fresh join from the final position.")
+    mdot = mdot_answers(ctx)
+    results["mdot_answers"] = mdot
+    if mdot is False:
+        # Neither a rejoin nor a link check can work: don't ask, and don't spend 45 s on checks
+        ui.say("  LoRa: can't reach the LoRa transceiver (mDot): it doesn't answer. Skipping the")
+        ui.say("  rejoin and the LoRa checks; " + MDOT_SILENT_HELP + ".")
+        results["lora_healthy"], results["lora_checks"] = False, []
+    else:
+        _lora_rejoin_and_check(ctx, results)
+
     results["wifi"] = _site_wifi_test(ctx)
 
-    conn = (cfg.get("ip_upload") or {}).get("cellular_connection") or "Quectel"
-    if ui.yes_no("  Test cellular? It uses a few hundred KB of the SIM's data.", default=True):
+    ip = cfg.get("ip_upload") or {}
+    cell = ip.get("cellular_connection", "Quectel")     # as tools/transmit_ip.py reads it
+    conn = cell if isinstance(cell, str) else ""
+    if not conn:
+        ui.say("  Cellular: this unit is set to Wi-Fi only (ip_upload.cellular_connection is empty); skipped.")
+    elif ui.yes_no("  Test cellular? It uses a few hundred KB of the SIM's data.", default=True):
         if ctx.dry_run:
             ui.say(f"  (dry run) would bring up '{conn}', check the server, and take it down again")
             results["cellular"] = None
@@ -864,8 +906,14 @@ def step_connectivity(ctx: Context) -> StepResult:
     paths = [n for n, ok in (("LoRa", results["lora_healthy"]), ("site Wi-Fi", (results["wifi"] or {}).get("ok")),
                              ("cellular", results.get("cellular"))) if ok]
     vals = {"connectivity": results}
+    silent = mdot is False
     if not paths and not ctx.dry_run:
-        return StepResult("fail", "No way to send data from here works. Check the antennas and the spot.", vals)
+        return StepResult("fail", "No way to send data from here works. "
+                          + ("The LoRa transceiver (mDot) doesn't answer: " + MDOT_SILENT_HELP + "."
+                             if silent else "Check the antennas and the spot."), vals)
+    if silent and not ctx.dry_run:
+        return StepResult("warn", f"Can't reach the LoRa transceiver (mDot): {MDOT_SILENT_HELP}. "
+                                  f"Until then the unit sends over {', '.join(paths)}.", vals)
     if not results["lora_healthy"] and not ctx.dry_run:
         return StepResult("warn", f"LoRa is weak here; the unit will mostly use {', '.join(paths)}.", vals)
     return StepResult("pass", "Working: " + (", ".join(paths) or "(dry run)") + ".", vals)

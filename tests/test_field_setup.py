@@ -1024,3 +1024,64 @@ def test_cellular_mtu_left_alone_at_1500_already_set_or_unmeasured(env):
         ctx, ui = ctx_for([], runner)
         fs._set_cellular_mtu(ctx, ui, "Quectel", out)
         assert not runner.ran("gsm.mtu 1"), (setting, out)
+
+
+# ── connectivity: no mDot, no rejoin, Wi-Fi-only units (007, 2026-12-06) ────
+
+MDOT_SILENT = [("mdot_answers(get_lora_handler", "false\n", 0)]
+
+
+def _asked(ui):
+    asked = []
+    ui.yes_no = lambda prompt, default=None: (asked.append(prompt), False)[1]
+    return asked
+
+
+def test_connectivity_skips_the_rejoin_and_checks_when_the_mdot_is_silent(env):
+    runner = FakeRunner(MDOT_SILENT + NODE)
+    ctx, ui = ctx_for([], runner)
+    asked = _asked(ui)
+    res = fs.step_connectivity(ctx)
+    assert not [p for p in asked if "Rejoin" in p]
+    assert not runner.ran("h.assess(") and not runner.ran("--rejoin")
+    assert res.values["connectivity"]["mdot_answers"] is False
+    assert "LoRa transceiver (mDot)" in res.message and "weak" not in res.message
+
+
+def test_coverage_names_a_silent_mdot_instead_of_weak_lora(env):
+    silent = json.dumps({"healthy": False, "reason": "can't reach the LoRa transceiver (mDot): it doesn't answer",
+                         "mdot_answers": False, "gateways": 0}) + "\n"
+    runner = FakeRunner([("probe_mdot=True", silent, 0)] + NODE)
+    ctx, _ = ctx_for([""], runner)
+    res = fs.step_coverage(ctx)
+    assert res.status == "warn"
+    assert "LoRa transceiver (mDot)" in res.message and "weak" not in res.message
+
+
+def test_declining_the_rejoin_says_the_checks_are_of_the_current_link(env):
+    runner = FakeRunner([("mdot_answers(get_lora_handler", "true\n", 0)] + NODE)
+    ctx, ui = ctx_for([], runner)
+    _asked(ui)
+    fs.step_connectivity(ctx)
+    assert not runner.ran("--rejoin")
+    assert any("Not rejoining: checking the link as it is now" in line for line in ui.output)
+
+
+def test_a_wifi_only_unit_isnt_offered_a_cellular_test(env):
+    (env / "repo" / "runtime_config.json").write_text(json.dumps({"ip_upload": {"cellular_connection": ""}}))
+    runner = FakeRunner(NODE)
+    ctx, ui = ctx_for([], runner)
+    asked = _asked(ui)
+    res = fs.step_connectivity(ctx)
+    assert not [p for p in asked if "cellular" in p.lower()]
+    assert not runner.ran("cellular_up")
+    assert "cellular" not in res.values["connectivity"]
+    assert any("Wi-Fi only" in line for line in ui.output)
+
+
+def test_a_unit_with_the_default_cellular_profile_is_still_offered_the_test(env):
+    runner = FakeRunner(NODE)
+    ctx, ui = ctx_for([], runner)
+    asked = _asked(ui)
+    fs.step_connectivity(ctx)
+    assert [p for p in asked if "Test cellular" in p]
