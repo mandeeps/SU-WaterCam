@@ -41,9 +41,12 @@ VENV_PY = os.path.join(REPO, "venv", "bin", "python")
 CONFIG = os.path.join(REPO, "runtime_config.json")
 CALIBRATION = os.path.join(REPO, "config", "camera_calibration.json")
 HOLD_FLAG = "/etc/watercam/hold-awake"
-WITTYPI_DIR = os.path.expanduser("~/wittypi")
+#: pi's, as in tools/witty_pi_4.py and tools/powerlog.py: not "~", which is /root
+#: when this runs under sudo (007: finish found no schedule there and left the unit
+#: with no wake alarm)
+WITTYPI_DIR = "/home/pi/wittypi"
 WITTYPI_LOG = os.path.join(WITTYPI_DIR, "wittyPi.log")
-POWERLOG = os.path.expanduser("~/powerlog/powerlog.csv")
+POWERLOG = "/home/pi/powerlog/powerlog.csv"
 
 #: Witty Pi output voltage a healthy supply holds (docs/POWER_ANALYSIS.md, #228)
 MIN_VOUT = 4.7
@@ -173,11 +176,48 @@ class ScriptedUI(TerminalUI):
 
 # ── the session record ──────────────────────────────────────────────────────
 
-SESSIONS_DIR = os.path.expanduser(os.environ.get("FIELD_SETUP_DIR", "~/field_setup"))
+#: Under sudo, pi's home, not "~" (/root): a session started under sudo must be found
+#: by a plain run, and read by the site Wi-Fi test, which runs as pi. Any other user
+#: keeps their own ~/field_setup.
+PI_HOME = "/home/pi"
+SESSIONS_DIR = os.path.normpath(os.path.expanduser(os.environ.get("FIELD_SETUP_DIR") or "")
+                                or os.path.join(PI_HOME if os.geteuid() == 0 else os.path.expanduser("~"),
+                                                "field_setup"))
+
+
+def scp_path(path: str) -> str:
+    """path as scp from a laptop names it: relative to the home of the user who owns the
+    sessions (pi under sudo), or absolute when it isn't under that home."""
+    home = PI_HOME if os.geteuid() == 0 else os.path.expanduser("~")
+    rel = os.path.relpath(path, home)
+    return path if rel.startswith("..") else rel
+
+
+def hand_to_pi(path: str) -> None:
+    """Under sudo, give pi the session folder and everything in it (and the sessions
+    folder itself), so a later plain run can write it and pi's jobs can read it.
+    Nothing as any other user, or where there is no pi."""
+    if os.geteuid() != 0:
+        return
+    try:
+        import pwd
+        pi = pwd.getpwnam("pi")
+    except (ImportError, KeyError):
+        return
+    parent = os.path.dirname(os.path.normpath(path))
+    paths = [parent] if parent == SESSIONS_DIR else []
+    for root, dirs, files in os.walk(path):
+        paths.append(root)
+        paths.extend(os.path.join(root, n) for n in dirs + files)
+    for p in paths:
+        try:
+            os.chown(p, pi.pw_uid, pi.pw_gid, follow_symlinks=False)
+        except OSError:
+            pass
 
 
 class Session:
-    """~/field_setup/<YYYYmmdd-HHMMSS>/session.json: progress, recorded values and
+    """SESSIONS_DIR/<YYYYmmdd-HHMMSS>/session.json: progress, recorded values and
     every change, so a dropped connection or a Ctrl-C loses nothing."""
 
     def __init__(self, path: str, data: Optional[Dict[str, Any]] = None):
@@ -212,10 +252,23 @@ class Session:
         return None
 
     def save(self) -> None:
-        tmp = os.path.join(self.path, "session.json.tmp")
-        with open(tmp, "w") as f:
-            json.dump(self.data, f, indent=2, default=str)
-        os.replace(tmp, os.path.join(self.path, "session.json"))
+        # A temporary file of its own each time: one left by a killed run (perhaps
+        # root's, under sudo) is never written into, and two runs saving at once
+        # (an old one still alive after the connection dropped) don't share one
+        import tempfile
+        fd, tmp = tempfile.mkstemp(dir=self.path, prefix="session.json.", suffix=".tmp")
+        try:
+            os.fchmod(fd, 0o644)
+            with os.fdopen(fd, "w") as f:
+                json.dump(self.data, f, indent=2, default=str)
+            os.replace(tmp, os.path.join(self.path, "session.json"))
+        except BaseException:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
+        hand_to_pi(self.path)
 
     @property
     def values(self) -> Dict[str, Any]:
@@ -228,8 +281,14 @@ class Session:
         self.save()
 
     def log(self, text: str) -> None:
-        with open(os.path.join(self.path, "setup.log"), "a") as f:
+        # Never through a symlink (root appends here under sudo, in a folder pi owns)
+        fd = os.open(os.path.join(self.path, "setup.log"),
+                     os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o644)
+        with os.fdopen(fd, "a") as f:
             f.write(f"{_now()} {text}\n")
+        # Every command run is logged: under sudo, hand pi whatever was written since the
+        # last save, so a run killed now leaves nothing pi can't write (nothing as pi)
+        hand_to_pi(self.path)
 
 
 def _now() -> str:
@@ -916,6 +975,7 @@ def _site_wifi_test(ctx: Context) -> Optional[Dict[str, Any]]:
             pass
     with open(os.path.join(job, "job.json"), "w") as f:
         json.dump({"setup": setup, "site": site}, f)
+    hand_to_pi(ctx.session.path)            # the job runs as pi
     unit = f"field-setup-wifi-{time.strftime('%H%M%S')}"
     ctx.change(f"start the background Wi-Fi test ({unit})",
                ["sudo", "systemd-run", f"--unit={unit}", "-p", "User=pi", "-p", f"RuntimeMaxSec={WIFI_TEST_KILL_S}",
@@ -1080,7 +1140,7 @@ def step_reference_photo(ctx: Context) -> StepResult:
         problems.append("it looks blurred (fogged window, or out of focus)")
     host = os.uname().nodename
     ui.say(f"  Saved as {path}")
-    ui.say(f"  To look at it on your laptop: scp {host}:{os.path.relpath(path, os.path.expanduser('~'))} .")
+    ui.say(f"  To look at it on your laptop: scp {host}:{scp_path(path)} .")
     if problems:
         return StepResult("warn", "Check the photo: " + "; ".join(problems) + ". Fix it and repeat this step.", vals)
 
@@ -1399,7 +1459,7 @@ def step_finish(ctx: Context) -> StepResult:
     alarms = ctx.run(["bash", "-c", 'PATH="$PATH:/usr/sbin:/sbin"; '
                                     f"cd {shlex.quote(WITTYPI_DIR)} && . ./utilities.sh >/dev/null 2>&1 && "
                                     "echo startup $(get_startup_time) && echo shutdown $(get_shutdown_time)"],
-                     timeout=30, cwd=os.path.expanduser("~"))
+                     timeout=30, cwd=PI_HOME)
     held = read_config().get("hold_awake") is True or os.path.exists(HOLD_FLAG)
     for unit, state in checks.items():
         ui.say(f"  {unit}: {state}")

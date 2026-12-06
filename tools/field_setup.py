@@ -13,7 +13,7 @@ B. mounting, C. at the final position (connectivity, reference photo, first
 capture, back on the schedule). Each step checks something or changes
 something, says plainly whether it passed, and what to do if not.
 
-Progress is saved in ~/field_setup/<date-time>/ (session.json, setup.log, the
+Progress is saved in ~/field_setup/<date-time>/ (pi's, also under sudo) (session.json, setup.log, the
 reference photo, the first capture's logs). Run it again to continue where it
 stopped: a dropped connection or Ctrl-C loses nothing. Type q at any prompt to
 stop; it then offers to put the unit back on its schedule.
@@ -82,6 +82,7 @@ def pick_session(ui: fs.TerminalUI, args) -> fs.Session:
         done = [s for s in fs.STEP_IDS if (last.data["steps"].get(s) or {}).get("status") in ("pass", "skip", "warn")]
         ui.say(f"An unfinished setup from {last.data['started']} is saved ({len(done)} of {len(fs.STEPS)} steps done).")
         if ui.yes_no("Continue it?", default=True):
+            fs.hand_to_pi(last.path)        # under sudo: anything a killed run left as root's
             return last
     return fs.Session.new()
 
@@ -164,6 +165,7 @@ def main(argv=None) -> int:
     ui.say(summary(session))
     with open(os.path.join(session.path, "summary.txt"), "w") as f:
         f.write(summary(session) + "\n")
+    fs.hand_to_pi(session.path)
     return 0
 
 
