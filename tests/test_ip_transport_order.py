@@ -1443,9 +1443,10 @@ class TestProbeTcpMtu:
     """#377: the largest link MTU at which TCP gets through, smallest size first,
     stopping at the first failure."""
 
-    def _run(self, monkeypatch, path, sudo_from=None, first_target_dead=False):
+    def _run(self, monkeypatch, path, sudo_from=None, first_target_dead=False, blip_at=None, deadline=None):
         link = {"mtu": 1420}
         sets, tries = [], []
+        blips = {"left": 2 if blip_at else 0}
 
         def set_link(iface, mtu):
             sets.append(mtu)
@@ -1456,18 +1457,32 @@ class TestProbeTcpMtu:
 
         def handshake(name, ip, iface="wwan0"):
             tries.append((link["mtu"], name))
+            if link["mtu"] == blip_at and blips["left"]:        # signal lost for one round
+                blips["left"] -= 1
+                return False
             return not (first_target_dead and name == "derp") and link["mtu"] <= path
         monkeypatch.setattr(transmit_ip, "set_link_mtu", set_link)
         monkeypatch.setattr(transmit_ip, "link_mtu", lambda iface="wwan0": link["mtu"])
         monkeypatch.setattr(transmit_ip, "tls_handshake_ok", handshake)
-        res = transmit_ip.probe_tcp_mtu(targets=[("derp", "192.0.2.1"), ("one", "1.1.1.1")])
+        res = transmit_ip.probe_tcp_mtu(targets=[("derp", "192.0.2.1"), ("one", "1.1.1.1")], deadline=deadline)
         return res, sets, tries
 
     def test_stops_at_the_first_size_that_fails(self, monkeypatch):
         (mtu, note), sets, tries = self._run(monkeypatch, path=1430)
         assert (mtu, note) == (1430, "TCP stalls at 1440")
         assert sets == [1280, 1380, 1400, 1420, 1430, 1440]        # never 1460 or 1500
-        assert tries[-2:] == [(1440, "derp"), (1440, "one")]       # every target before calling it a stall
+        # every target, twice, before calling it a stall
+        assert tries[-4:] == [(1440, "derp"), (1440, "one"), (1440, "derp"), (1440, "one")]
+
+    def test_one_lost_round_does_not_lower_the_mtu(self, monkeypatch):
+        (mtu, _), sets, _ = self._run(monkeypatch, path=1430, blip_at=1380)
+        assert mtu == 1430 and sets == [1280, 1380, 1400, 1420, 1430, 1440]
+
+    def test_stops_when_out_of_time_keeping_what_passed(self, monkeypatch):
+        clock = iter([0, 0, 100, 100])      # checked once per size: 1280 and 1380 in time
+        monkeypatch.setattr(transmit_ip.time, "monotonic", lambda: next(clock))
+        (mtu, note), sets, _ = self._run(monkeypatch, path=1500, deadline=50)
+        assert (mtu, note) == (1380, "out of time before trying 1400") and sets == [1280, 1380]
 
     def test_full_path_and_nothing_at_all(self, monkeypatch):
         assert self._run(monkeypatch, path=1500)[0] == (1500, "TCP passes at every size tried")
@@ -1493,6 +1508,17 @@ class TestProbeTcpMtu:
                                                        transmit_ip.MTU_PROBE_FALLBACK]
         with patch("tools.transmit_ip.subprocess.run", side_effect=OSError("no tailscale")):
             assert transmit_ip.mtu_probe_targets() == [transmit_ip.MTU_PROBE_FALLBACK]
+        # STUN-only and IPv4-less nodes are skipped; no home relay or bad JSON: the fallback only
+        nodes = json.dumps({"Regions": {"1": {"RegionCode": "nyc", "Nodes": [
+            {"HostName": "stun1.tailscale.com", "IPv4": "192.0.2.5", "STUNOnly": True},
+            {"HostName": "derp1a.tailscale.com", "IPv4": "none"},
+            {"HostName": "derp1b.tailscale.com"},
+            {"HostName": "derp1c.tailscale.com", "IPv4": "192.0.2.7"}]}}})
+        with patch("tools.transmit_ip.subprocess.run", side_effect=[_proc(out=status), _proc(out=nodes)]):
+            assert transmit_ip.mtu_probe_targets()[0] == ("derp1c.tailscale.com", "192.0.2.7")
+        for st, dm in ((json.dumps({"Self": {}}), nodes), ("not json", nodes)):
+            with patch("tools.transmit_ip.subprocess.run", side_effect=[_proc(out=st), _proc(out=dm)]):
+                assert transmit_ip.mtu_probe_targets() == [transmit_ip.MTU_PROBE_FALLBACK]
 
     def test_handshake_is_bound_to_the_interface_and_fails_on_a_stall(self):
         import socket
@@ -1503,6 +1529,16 @@ class TestProbeTcpMtu:
             assert transmit_ip.tls_handshake_ok("derp1i.tailscale.com", "199.38.181.103") is False
         sock.setsockopt.assert_called_with(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b"wwan0")
         sock.settimeout.assert_called_with(transmit_ip.MTU_PROBE_TIMEOUT_S)
+        # a completed handshake: True, with the relay's name for SNI and no certificate check
+        sock = MagicMock()
+        sock.__enter__.return_value = sock
+        ctx = MagicMock()
+        with patch("tools.transmit_ip.socket.socket", return_value=sock), \
+                patch("ssl.create_default_context", return_value=ctx):
+            assert transmit_ip.tls_handshake_ok("derp1i.tailscale.com", "199.38.181.103") is True
+        sock.connect.assert_called_with(("199.38.181.103", 443))
+        assert ctx.wrap_socket.call_args.kwargs["server_hostname"] == "derp1i.tailscale.com"
+        assert ctx.check_hostname is False
 
     def test_default_route_iface(self):
         with patch("tools.transmit_ip.subprocess.run",
@@ -1523,16 +1559,6 @@ class TestLinkMtu:
         assert run.call_args[0][0] == ["sudo", "-n", "ip", "link", "set", "wwan0", "mtu", "1430"]
         with patch("tools.transmit_ip.subprocess.run", return_value=_proc(1)):
             assert transmit_ip.set_link_mtu("wwan0", 1430) is False
-
-
-def test_is_reachable_pads_the_request_only_when_asked():
-    tx = IPTransmitter(override_url="http://server.example.ts.net:8000")
-    tx._session = MagicMock()
-    tx._session.get.return_value = MagicMock(status_code=200, json=lambda: {"status": "ok"})
-    assert tx.is_reachable(pad_bytes=6000)
-    assert len(tx._session.get.call_args.kwargs["headers"]["X-Pad"]) == 6000
-    tx.is_reachable()
-    assert tx._session.get.call_args.kwargs["headers"] is None
 
 
 # ── power_on_modem: USB only under the power lock (#382) ─────────────────────

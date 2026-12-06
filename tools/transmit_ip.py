@@ -501,7 +501,7 @@ class IPTransmitter:
         return {"success": True, "commands": commands if isinstance(commands, list) else [],
                 "status_code": resp.status_code, "error": None}
 
-    def is_reachable(self, timeout_s: Optional[float] = None, pad_bytes: int = 0) -> bool:
+    def is_reachable(self, timeout_s: Optional[float] = None) -> bool:
         """Quick check — returns True if the server /health endpoint responds.
 
         Parameters
@@ -510,14 +510,10 @@ class IPTransmitter:
             Override the instance timeout for this call only.  Pass a small
             value (e.g. 3) in CI/test contexts to fail fast when the server
             is not running.
-        pad_bytes:
-            Send a header this long, so the request needs full-size packets
-            (field setup's MTU check, #377). The server ignores it.
         """
         t = timeout_s if timeout_s is not None else self.timeout_s
-        headers = {"X-Pad": "x" * pad_bytes} if pad_bytes > 0 else None
         try:
-            resp = self._session.get(f"{self.server_url}/health", timeout=t, headers=headers)  # no key needed
+            resp = self._session.get(f"{self.server_url}/health", timeout=t)  # no key needed
             if resp.status_code != 200:
                 return False
             body = resp.json()          # a captive portal's 200 page is not our server
@@ -1761,9 +1757,14 @@ def mtu_probe_targets() -> List[Tuple[str, str]]:
         for reg in (derp.get("Regions") or {}).values():
             if region and reg.get("RegionCode") == region:
                 for node in reg.get("Nodes") or []:
-                    if node.get("HostName") and node.get("IPv4"):
-                        targets.append((node["HostName"], node["IPv4"]))
-                        break
+                    if node.get("STUNOnly") or not node.get("HostName"):
+                        continue
+                    try:
+                        ip = str(ipaddress.IPv4Address(node.get("IPv4") or ""))
+                    except ValueError:      # missing, or "none" (IPv4 switched off)
+                        continue
+                    targets.append((node["HostName"], ip))
+                    break
     except (OSError, subprocess.SubprocessError, ValueError, AttributeError, TypeError):
         pass
     return targets + [MTU_PROBE_FALLBACK]
@@ -1789,21 +1790,25 @@ def tls_handshake_ok(name: str, ip: str, iface: str = "wwan0", timeout_s: float 
         return False
 
 
-def probe_tcp_mtu(iface: str = "wwan0", targets: Optional[List[Tuple[str, str]]] = None
-                  ) -> Tuple[Optional[int], str]:
+def probe_tcp_mtu(iface: str = "wwan0", targets: Optional[List[Tuple[str, str]]] = None,
+                  deadline: Optional[float] = None) -> Tuple[Optional[int], str]:
     """The largest link MTU at which TCP gets through `iface` (#377), and a note.
 
     Sets the running link to each of MTU_PROBE_SIZES, smallest first, and tries a
-    TLS handshake with each target in turn; stops at the first size where none
-    completes, so at most one size stalls. Leaves the link at the last size tried:
-    the caller puts it back. None if even the smallest fails or the link's MTU
-    can't be set (needs sudo)."""
+    TLS handshake with each target in turn. A size where none completes gets one
+    more round (a brief loss of signal shouldn't lower the MTU for good); if it
+    fails again the probe stops there, so no larger size is tried. Stops early,
+    keeping what passed, once time.monotonic() passes `deadline`. Leaves the link
+    at the last size tried: the caller puts it back. None if even the smallest
+    fails or the link's MTU can't be set."""
     targets = targets or mtu_probe_targets()
     best: Optional[int] = None
     for mtu in MTU_PROBE_SIZES:
+        if deadline is not None and time.monotonic() > deadline:
+            return best, f"out of time before trying {mtu}"
         if not set_link_mtu(iface, mtu) or link_mtu(iface) != mtu:
-            return best, f"could not set the link's MTU to {mtu} (needs sudo)"
-        if not any(tls_handshake_ok(name, ip, iface) for name, ip in targets):
+            return best, f"could not set the link's MTU to {mtu} (needs sudo, or above the device's maximum)"
+        if not any(tls_handshake_ok(name, ip, iface) for _ in range(2) for name, ip in targets):
             return best, f"TCP stalls at {mtu}" if best else f"TCP fails even at {mtu}"
         best = mtu
     return best, "TCP passes at every size tried"

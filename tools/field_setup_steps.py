@@ -787,32 +787,55 @@ def step_mount(ctx: Context) -> StepResult:
 
 # ── C. at the final position ────────────────────────────────────────────────
 
+#: The cellular test on the unit: its own deadline, and the timeout of the process
+#: that runs it (a margin for the teardown and the interpreter's start)
+CELLULAR_TEST_BUDGET_S = 240
+CELLULAR_TEST_TIMEOUT_S = 320
+
+
 def _cellular_test_code(conn: str) -> str:
     """What the cellular test runs on the unit (in the venv, as pi): bring the link
     up, check the server, measure the largest MTU at which TCP gets through
     (transmit_ip.probe_tcp_mtu, which changes the running link's MTU), check the
-    API with a large request at that MTU, then put the link back and take it
-    down. The restore and the teardown run even if the probe raises, so a session
-    that fails to go down isn't left above the path's MTU (#377)."""
-    return ("import sys; from tools import transmit_ip as t\n"
+    API over Tailscale at that MTU, then put the link back and take it down. The
+    restore and the teardown run even if the probe raises, so a session that
+    fails to go down isn't left above the path's MTU (#377). The probe and the
+    API check keep to CELLULAR_TEST_BUDGET_S, and every line is flushed, so a
+    timeout still leaves what was measured."""
+    return ("import functools, sys, time; from tools import transmit_ip as t\n"
+            "print = functools.partial(print, flush=True)\n"
+            f"end = time.monotonic() + {CELLULAR_TEST_BUDGET_S}\n"
             f"up = t.cellular_up({conn!r}, 90)\n"
             "ok = up and t.IPTransmitter().is_reachable()\n"
             "before = (up and t.link_mtu()) or 0\n"
             "try:\n"
-            "    mtu, note = t.probe_tcp_mtu() if up else (None, 'cellular did not come up')\n"
+            "    mtu, note = t.probe_tcp_mtu(deadline=end - 30) if up else (None, 'cellular did not come up')\n"
             "    print('mtu', mtu or 0)\n"
             "    print('mtu_note', note)\n"
-            "    if mtu and t.set_link_mtu('wwan0', mtu):\n"
-            "        big = t.IPTransmitter().is_reachable(timeout_s=40, pad_bytes=6000)\n"
-            "        print('api_check', 'ok' if big else 'fail', 'via', t.default_route_iface() or '?')\n"
+            "    if mtu and time.monotonic() < end - 15 and t.set_link_mtu('wwan0', mtu):\n"
+            "        api = t.IPTransmitter().is_reachable(timeout_s=10)\n"
+            "        print('api_check', 'ok' if api else 'fail', 'via', t.default_route_iface() or '?')\n"
             "finally:\n"
-            "    if before and t.link_mtu() != before and not t.set_link_mtu('wwan0', before):\n"
+            "    if before and t.link_mtu() not in (0, before) and not t.set_link_mtu('wwan0', before):\n"
             "        print('link MTU not restored:', t.link_mtu())\n"
             "    try:\n"
             f"        t.cellular_down({conn!r})\n"
             "    except Exception as e:\n"
             "        print('cellular may still be up:', e)\n"
             "print('reachable' if ok else ('up' if up else 'down'))")
+
+
+def _run_cellular_test(ctx: "Context", ui, conn: str) -> str:
+    """Run the cellular test on the unit; its output. If it runs out of time, the
+    process is killed before its teardown: take cellular down here and say so."""
+    r = ctx.py(_cellular_test_code(conn), timeout=CELLULAR_TEST_TIMEOUT_S)
+    out = r.stdout or ""
+    if r.returncode == 124:
+        d = ctx.py(f"from tools import transmit_ip as t\nt.cellular_down({conn!r})", timeout=60)
+        ui.say(f"  Warning: the cellular test ran out of time ({CELLULAR_TEST_TIMEOUT_S} s); "
+               + (f"'{conn}' was taken down." if d.returncode == 0 else
+                  f"'{conn}' may still be up: sudo nmcli connection down {conn}"))
+    return out
 
 
 def _warn_cellular_left_up(ui, conn: str, out: str) -> None:
@@ -827,7 +850,9 @@ def _warn_cellular_left_up(ui, conn: str, out: str) -> None:
 
 
 def _report_api_check(ui, out: str) -> None:
-    """The large request to the API at the measured MTU (_cellular_test_code)."""
+    """The API check at the measured MTU (_cellular_test_code). It shows the API is
+    reachable over cellular; it doesn't prove the MTU (a direct Tailscale path
+    sends packets of ~1360 bytes, which fit any size measured)."""
     m = re.search(r"^api_check (ok|fail) via (\S+)$", out, re.M)
     if not m:
         return
@@ -836,10 +861,10 @@ def _report_api_check(ui, out: str) -> None:
         ui.say(f"  API check: it went over {dev}, not cellular (that connection has the default route), so "
                "the API over cellular wasn't tested here.")
     elif ok:
-        ui.say("  API check: a large request over cellular got through at this MTU.")
+        ui.say("  API check: the API answers over cellular.")
     else:
-        ui.say("  Warning: the API did not answer a large request over cellular at this MTU. Check Tailscale "
-               "(tailscale status) before leaving the site.")
+        ui.say("  Warning: the API did not answer over cellular. Check Tailscale (tailscale status) "
+               "before leaving the site.")
 
 
 def _set_cellular_mtu(ctx: "Context", ui, conn: str, out: str) -> None:
@@ -848,7 +873,8 @@ def _set_cellular_mtu(ctx: "Context", ui, conn: str, out: str) -> None:
     above 1430 on 005), and "don't fragment" pings overstate the limit. Kept in
     the profile, so it applies at every bring-up. It replaces any value already
     set (the installer's 1420 default included), except automatic when TCP got
-    through at the full 1500. Nothing is changed when nothing was measured."""
+    through at the full 1500, or a lower value when the probe stopped early.
+    Nothing is changed when nothing was measured."""
     m = re.search(r"^mtu (\d+)$", out, re.M)
     mtu = int(m.group(1)) if m else 0
     m = re.search(r"^mtu_note (.+)$", out, re.M)
@@ -860,6 +886,10 @@ def _set_cellular_mtu(ctx: "Context", ui, conn: str, out: str) -> None:
     ui.say(f"  Largest MTU for TCP over cellular: {mtu}{f' ({note})' if note else ''}; "
            f"profile setting: {current or 'unknown'}.")
     if current == str(mtu) or (mtu >= 1500 and current in ("auto", "0")):
+        return
+    # a sweep cut short (out of time, or a size the link can't take) only shows a lower bound
+    if note.startswith(("out of time", "could not set")) and current.isdigit() and mtu < int(current):
+        ui.say(f"  The probe stopped early, so {mtu} is only a lower bound: the profile stays at {current}.")
         return
     ctx.change(f"set '{conn}' MTU to {mtu}",
                ["sudo", "-n", "nmcli", "connection", "modify", conn, "gsm.mtu", str(mtu)],
@@ -905,13 +935,13 @@ def step_connectivity(ctx: Context) -> StepResult:
             ui.say(f"  (dry run) would bring up '{conn}', check the server, and take it down again")
             results["cellular"] = None
         else:
-            r = ctx.py(_cellular_test_code(conn), timeout=320)
-            state = ((r.stdout or "").strip().splitlines() or ["down"])[-1]
+            out = _run_cellular_test(ctx, ui, conn)
+            state = (out.strip().splitlines() or ["down"])[-1]
             results["cellular"] = state == "reachable"
             ui.say(f"  Cellular: {'reaches the server' if results['cellular'] else 'did not reach the server'} ({state})")
-            _warn_cellular_left_up(ui, conn, r.stdout or "")
-            _set_cellular_mtu(ctx, ui, conn, r.stdout or "")
-            _report_api_check(ui, r.stdout or "")
+            _warn_cellular_left_up(ui, conn, out)
+            _set_cellular_mtu(ctx, ui, conn, out)
+            _report_api_check(ui, out)
 
     paths = [n for n, ok in (("LoRa", results["lora_healthy"]), ("site Wi-Fi", (results["wifi"] or {}).get("ok")),
                              ("cellular", results.get("cellular"))) if ok]

@@ -141,12 +141,17 @@ breaks connections. So:
 - **Field setup's cellular test** measures with TCP
   (`transmit_ip.probe_tcp_mtu`). It sets the running link to 1280, 1380, 1400,
   1420, 1430, 1440, 1460 and 1500 in turn and tries a TLS handshake with the
-  unit's home DERP relay (1.1.1.1 if that fails or is unknown) at each. It stops
-  at the first size that fails, so only one size stalls, and sets `gsm.mtu` to
-  the largest that passed, replacing the installer's 1420. It then sends the API
-  a request with a 6 KB header at that MTU, and says whether it went over
-  cellular or another connection with the default route. Setting the link's MTU
-  needs `sudo -n`; without it nothing is measured or changed.
+  unit's home DERP relay (1.1.1.1 if that fails or is unknown) at each. A size
+  that fails gets one more round; if it fails again the test stops there and
+  tries no larger size, so only one size stalls. It sets `gsm.mtu` to the
+  largest that passed, replacing the installer's 1420 (a test cut short by its
+  time limit never lowers a value already set). It then checks that the API
+  answers over Tailscale, and says whether that went over cellular or another
+  connection with the default route. That check shows the API is reachable; it
+  can't prove the MTU, because a direct Tailscale path sends packets of about
+  1360 bytes. Setting the link's MTU needs `sudo -n`; without it nothing is
+  measured or changed. If the test runs out of time, field setup takes cellular
+  down itself and says so.
 - **The readiness check** warns when a cellular unit's profile is still on
   automatic (#377).
 
