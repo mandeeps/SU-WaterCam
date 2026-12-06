@@ -93,7 +93,8 @@ class Step:
     phase: str
     title: str
     fn: Callable[["Context"], StepResult]
-    #: Can the person skip it ('s')? Not start and finish: they hold and release the unit
+    #: Can the person skip it ('s')? Not start and finish (they hold and release the unit),
+    #: nor mount (later steps use what it records)
     skippable: bool = True
 
 
@@ -663,6 +664,11 @@ def step_wiggle(ctx: Context) -> StepResult:
     """A bench check before the trip (field_setup.py --step wiggle): the power wiring
     holds while the box is handled. Not part of the site sequence."""
     ui = ctx.ui
+    # It doesn't run start, which holds the unit: one on its schedule could power off
+    # in the middle of the 60 s and be taken for a wiring fault
+    if read_config().get("hold_awake") is not True and not os.path.exists(HOLD_FLAG):
+        return StepResult("fail", "The unit isn't held awake, so it may power off during the test. Hold it "
+                                  "first (hold_awake true, as in bench mode), then repeat.", {})
     ui.say("  This checks the power wiring while you can still handle the box.")
     ui.say(f"  For {WIGGLE_S} seconds: gently tug the power cable at the Witty Pi, nudge the")
     ui.say("  mDot wiring, and tilt the box a few times. The unit must not restart or dip.")
@@ -1030,9 +1036,12 @@ def step_power_mount(ctx: Context) -> StepResult:
     started = ctx.session.values.get("mount_boot_id") or ctx.session.values.get("wiggle_boot_id")
     if restarted or started not in (None, boot_id()):
         stop = ctx.session.values.get("stopped_after_mount") or {}
-        if (started is not None and stop.get("boot") == started and stop.get("restarts") is not None
+        # Only stops after mounting are recorded: in the mount's boot, or chained from an
+        # earlier one across the single restart it allowed (field_setup.py's stop path)
+        if (started is not None and stop.get("boot") not in (None, "", boot_id())
+                and stop.get("restarts") is not None
                 and restarts_logged() - stop["restarts"] == 1):     # 0 or less: the log was reset
-            # Setup was stopped (q) after mounting, in the mount's boot, and the unit has
+            # Setup was stopped (q) after mounting, and the unit has
             # started once since: that may be the power-off the stop message suggests,
             # which can't be told from a wiring fault
             return StepResult("warn", "The unit restarted once since setup was stopped after mounting. If you "
@@ -1494,7 +1503,9 @@ STEPS: List[Step] = [
     Step("new_site", "A", "New site or new angle", step_new_site),
     Step("magnetometer", "A", "Compass (magnetometer) calibration, before tightening", step_magnetometer),
     Step("coverage", "A", "Signal at the chosen spot", step_coverage),
-    Step("mount", "B", "Mount and record", step_mount),
+    # Not skippable: it records the site and resets the pose reference, which heading
+    # and power at the mount rely on
+    Step("mount", "B", "Mount and record", step_mount, skippable=False),
     Step("connectivity", "C", "Connectivity from the final position", step_connectivity),
     Step("power_mount", "C", "Power at the mount", step_power_mount),
     Step("heading", "C", "Mount heading (with RTK)", step_heading),

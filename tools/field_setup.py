@@ -71,7 +71,7 @@ def run_step(ctx: fs.Context, step: fs.Step, number: Optional[int]) -> str:
         choice = ui.ask("  r = repeat this step, c = carry on"
                         + (", s = skip it (not offered again)" if step.skippable else "")
                         + ", q = stop here.", default=default).lower()
-        if choice.startswith("s") and step.skippable:
+        if choice in fs.SKIP_ANSWERS and step.skippable:
             skipped = fs.StepResult("skip", f"Skipped after: {result.message}")
             ctx.session.record(step.id, skipped)
             ctx.session.log(f"{step.id}: skip: {skipped.message}")
@@ -184,8 +184,13 @@ def main(argv=None) -> int:
         else:
             ui.say("Stopped. Progress is saved; run field_setup.py again to continue.")
             # Power at the mount then knows one restart after this may be a deliberate
-            # power-off (only for a stop after mounting, in the mount's boot)
-            if session.values.get("mount_boot_id") == fs.boot_id():
+            # power-off: for a stop after mounting in the mount's boot, or in the boot
+            # after the one restart an earlier such stop allowed (stopped again on a
+            # later visit), so each restart is matched by a stop before it
+            prev = session.values.get("stopped_after_mount") or {}
+            chained = (prev.get("boot") not in (None, "", fs.boot_id()) and prev.get("restarts") is not None
+                       and fs.restarts_logged() - prev["restarts"] == 1)
+            if session.values.get("mount_boot_id") == fs.boot_id() or chained:
                 session.values["stopped_after_mount"] = {"boot": fs.boot_id(), "restarts": fs.restarts_logged()}
                 session.save()
         held = fs.read_config().get("hold_awake") is True

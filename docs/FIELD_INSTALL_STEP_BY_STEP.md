@@ -212,7 +212,7 @@ setup.
   fixed in place), type `s` at any of its questions, or at the
   `r / c / s / q` question after it. A skipped step isn't offered again when you
   continue later; `c` after a `[FAIL]` keeps the failure, and the step is offered
-  again next time. Steps 0 and 11 can't be skipped.
+  again next time. Steps 0 (start), 5 (mount) and 11 (finish) can't be skipped.
 
 Now follow the steps below. They match the program's step numbers.
 
