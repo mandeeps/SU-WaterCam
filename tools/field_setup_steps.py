@@ -793,6 +793,7 @@ def step_mount(ctx: Context) -> StepResult:
     # between visits (a session resumed another day) isn't taken for one.
     ctx.session.values["mount_boot_id"] = boot_id()
     ctx.session.values["restarts_before_mount"] = restarts_logged()
+    ctx.session.values.pop("stopped_after_mount", None)     # a stop before this doesn't count
     ctx.session.save()
     ui.pause("  Press Enter when it is fixed in place.")
     site: Dict[str, Any] = {}
@@ -1028,12 +1029,16 @@ def step_power_mount(ctx: Context) -> StepResult:
     vals = {"vout_at_mount": v, "throttled_at_mount": t}
     started = ctx.session.values.get("mount_boot_id") or ctx.session.values.get("wiggle_boot_id")
     if restarted or started not in (None, boot_id()):
-        if started is not None and ctx.session.values.get("stopped_in_boot") == started:
-            # Setup was stopped (q) in the boot the mount was in, so the restart may be the
-            # power-off the stop message suggests: can't tell it from a wiring fault
-            return StepResult("warn", "The unit restarted since it was mounted, after setup was stopped, so "
-                                      "this can't tell a power-off from a loose connection. Tug the power "
-                                      "cable gently and watch for a restart before sealing the case.", vals)
+        stop = ctx.session.values.get("stopped_after_mount") or {}
+        if (started is not None and stop.get("boot") == started and stop.get("restarts") is not None
+                and restarts_logged() - stop["restarts"] <= 1):
+            # Setup was stopped (q) after mounting, in the mount's boot, and the unit has
+            # started once since: that may be the power-off the stop message suggests,
+            # which can't be told from a wiring fault
+            return StepResult("warn", "The unit restarted once since setup was stopped after mounting. If you "
+                                      "switched it off, that was it. If you didn't, treat this as a loose power "
+                                      "connection. Either way, tug the power cable gently and watch for a "
+                                      "restart before sealing the case.", vals)
         return StepResult("fail", "The unit restarted while it was being mounted: check the power wiring "
                                   "before sealing the case.", vals)
     if t and t & 0x1:

@@ -177,9 +177,11 @@ def main(argv=None) -> int:
             ui.say("Stopped the bench check (nothing to continue: run it again with --step).")
         else:
             ui.say("Stopped. Progress is saved; run field_setup.py again to continue.")
-            # Power at the mount then knows a restart after this may be a deliberate power-off
-            session.values["stopped_in_boot"] = fs.boot_id()
-            session.save()
+            # Power at the mount then knows one restart after this may be a deliberate
+            # power-off (only for a stop after mounting, in the mount's boot)
+            if session.values.get("mount_boot_id") == fs.boot_id():
+                session.values["stopped_after_mount"] = {"boot": fs.boot_id(), "restarts": fs.restarts_logged()}
+                session.save()
         held = fs.read_config().get("hold_awake") is True
         initial = session.values.get("initial") or {}
         shipped_held = ((initial.get("hold_awake") is True or initial.get("hold_flag"))
