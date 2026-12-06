@@ -101,6 +101,7 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
         started = False
         opened = False      # record_start ran and no record_attempt closed it yet
         skipped = False     # chose not to connect (a limit): not a failed attempt
+        judged = False      # the attempt's failure was recorded, or found not to be one
         try:
             # Connecting runs without the power lock (captures don't wait behind it,
             # #381), under the connect lock (one bring-up at a time); each request
@@ -190,6 +191,7 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
             # A skip isn't a failed attempt: it doesn't start the CELLULAR_RETRY_S wait
             if not skipped and (not drain or drain["failed"]):
                 _record_cellular_failure()
+            judged = True
             # The link worked if anything was delivered or nothing failed (a drain
             # stopped by the time limit before sending); also over a session already up
             link_ok = bool(drain and (drain.get("drained") or not drain["failed"]))
@@ -205,6 +207,10 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
                     pass
 
         finally:
+            if not judged and not skipped:
+                # An exception (cellular_up, wait_tailnet, the drain) is a failed
+                # attempt too: start the CELLULAR_RETRY_S wait
+                _record_cellular_failure()
             if opened:      # an exception skipped the outcome: close the attempt as failed
                 try:
                     from tools import cellular_health

@@ -1509,7 +1509,7 @@ def test_backlog_bring_up_that_raises_still_takes_cellular_down(tmp_path, monkey
 
 
 def _backlog_cellular(tmp_path, monkeypatch, drain=None, failed_recently=None, while_waiting=None,
-                      used_bytes=0, policy=None, up=True):
+                      used_bytes=0, policy=None, up=True, up_effect=None, drain_effect=None):
     """drain_on_lora_wake over cellular with the real cellular_health state;
     returns (cellular_up mock, the state file's path)."""
     import json
@@ -1546,7 +1546,7 @@ def _backlog_cellular(tmp_path, monkeypatch, drain=None, failed_recently=None, w
     monkeypatch.setattr(tip, "cellular_status", status)
     monkeypatch.setattr(tip, "power_on_modem", lambda: None)
     monkeypatch.setattr(tip, "cellular_down", MagicMock())
-    up = MagicMock(return_value=up)
+    up = MagicMock(return_value=up, side_effect=up_effect)
     monkeypatch.setattr(tip, "cellular_up", up)
     tx = MagicMock()
     tx.backlog_oldest.return_value = _t.time() - 7 * 86400 + 3600     # ages out in an hour
@@ -1554,6 +1554,7 @@ def _backlog_cellular(tmp_path, monkeypatch, drain=None, failed_recently=None, w
     tx.cellular_connect_timeout_s = 90
     tx.wait_tailnet.return_value = True
     tx._drain_queue.return_value = drain
+    tx._drain_queue.side_effect = drain_effect
     ip_backlog.drain_on_lora_wake(tx, "Quectel", on_demand=True, cellular_active=False)
     return up, state
 
@@ -1635,4 +1636,17 @@ def test_backlog_skip_under_the_lock_is_not_recorded_as_a_failure(tmp_path, monk
 def test_backlog_failed_bring_up_is_still_recorded(tmp_path, monkeypatch):
     up, _ = _backlog_cellular(tmp_path, monkeypatch, up=False)
     up.assert_called_once()
+    assert _backlog_failure_recorded(tmp_path)
+
+
+def test_backlog_bring_up_that_raises_is_recorded_as_a_failure(tmp_path, monkeypatch):
+    # An exception is a failed attempt too: the CELLULAR_RETRY_S wait starts
+    with pytest.raises(RuntimeError):
+        _backlog_cellular(tmp_path, monkeypatch, up_effect=RuntimeError("nmcli crashed"))
+    assert _backlog_failure_recorded(tmp_path)
+
+
+def test_backlog_drain_that_raises_is_recorded_as_a_failure(tmp_path, monkeypatch):
+    with pytest.raises(RuntimeError):
+        _backlog_cellular(tmp_path, monkeypatch, drain_effect=RuntimeError("disk error"))
     assert _backlog_failure_recorded(tmp_path)
