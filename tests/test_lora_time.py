@@ -388,6 +388,12 @@ def test_the_gps_window_corrects_a_lora_clock_that_is_off(lt, monkeypatch, tmp_p
     assert ev["applied"] and ran[0][-1] == "gps"
 
 
+def test_the_gps_window_sets_the_clock_without_doas_when_root(lt, monkeypatch, tmp_path):
+    monkeypatch.setattr(gps_window.os, "geteuid", lambda: 0)
+    ran, ev = gps_fix(lt, monkeypatch, tmp_path, "lora", 5.0)
+    assert ev["applied"] and ran[0][0] == gps_window.SET_CLOCK
+
+
 def test_the_gps_window_leaves_network_time(lt, monkeypatch, tmp_path):
     ran, ev = gps_fix(lt, monkeypatch, tmp_path, "network", 5.0)
     assert not ev["applied"] and not ran

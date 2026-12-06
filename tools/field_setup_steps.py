@@ -41,9 +41,12 @@ VENV_PY = os.path.join(REPO, "venv", "bin", "python")
 CONFIG = os.path.join(REPO, "runtime_config.json")
 CALIBRATION = os.path.join(REPO, "config", "camera_calibration.json")
 HOLD_FLAG = "/etc/watercam/hold-awake"
-WITTYPI_DIR = os.path.expanduser("~/wittypi")
+#: pi's, as in tools/witty_pi_4.py and tools/powerlog.py: not "~", which is /root
+#: when this runs under sudo (007: finish found no schedule there and left the unit
+#: with no wake alarm)
+WITTYPI_DIR = "/home/pi/wittypi"
 WITTYPI_LOG = os.path.join(WITTYPI_DIR, "wittyPi.log")
-POWERLOG = os.path.expanduser("~/powerlog/powerlog.csv")
+POWERLOG = "/home/pi/powerlog/powerlog.csv"
 
 #: Witty Pi output voltage a healthy supply holds (docs/POWER_ANALYSIS.md, #228)
 MIN_VOUT = 4.7
