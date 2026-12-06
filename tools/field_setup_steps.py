@@ -1031,7 +1031,7 @@ def step_power_mount(ctx: Context) -> StepResult:
     if restarted or started not in (None, boot_id()):
         stop = ctx.session.values.get("stopped_after_mount") or {}
         if (started is not None and stop.get("boot") == started and stop.get("restarts") is not None
-                and restarts_logged() - stop["restarts"] <= 1):
+                and restarts_logged() - stop["restarts"] == 1):     # 0 or less: the log was reset
             # Setup was stopped (q) after mounting, in the mount's boot, and the unit has
             # started once since: that may be the power-off the stop message suggests,
             # which can't be told from a wiring fault

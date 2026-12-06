@@ -1186,6 +1186,14 @@ def test_two_restarts_after_a_stop_fail(env, monkeypatch):
     assert fs.step_power_mount(ctx).status == "fail"
 
 
+def test_a_reset_wittypi_log_doesnt_excuse_a_restart(env, monkeypatch):
+    """The log missing or rotated since the stop: the count can't show one restart."""
+    ctx = _mounted(env)
+    ctx.session.values["stopped_after_mount"] = {"boot": fs.boot_id(), "restarts": 5}
+    _restart(env, monkeypatch)                      # the log now holds 2 lines
+    assert fs.step_power_mount(ctx).status == "fail"
+
+
 def test_stopping_after_mounting_records_the_boot_and_restarts(env, monkeypatch):
     runner = FakeRunner(NODE)
     real_init = fs.Context.__init__
