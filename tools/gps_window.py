@@ -39,6 +39,7 @@ if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
 
 from tools import config_io   # noqa: E402
+from tools.privileged import as_root   # noqa: E402
 
 DEFAULT_INTERVAL_H = 24
 #: The most a window lasts. With USB off between wakes every try is a cold start:
@@ -278,7 +279,7 @@ def _set_clock_from(packet) -> None:
     try:
         if source in ("network", "gps", "server") or abs(offset) < 2:
             return
-        r = subprocess.run(["doas", SET_CLOCK, str(int(ts)), "gps"], capture_output=True, text=True, timeout=15)
+        r = subprocess.run(as_root(SET_CLOCK, str(int(ts)), "gps"), capture_output=True, text=True, timeout=15)
         if r.returncode == 0:
             event["applied"] = True
             print(f"🕒 Clock set from GPS ({int(offset):+d} s)")

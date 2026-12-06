@@ -517,11 +517,18 @@ def hold_accel_pose(imu, clock=time.monotonic, sleep=time.sleep, out=print) -> d
     return {"accel": status, "counted": counted, "axis": axis, "share": share}
 
 
+#: The magnetometer stage gives up after this long without mag=3: near metal, or
+#: with the unit already secured, it may never get there (007, 2026-12-06: the
+#: stage ran until it was killed by hand)
+MAG_MAX_S = 180
+
+
 def run_calibration_procedure(imu: BNO055,
                                save_path: str = CALIB_FILE,
                                node_id: str = "node_1",
                                magnetic_declination_deg: float = 0.0,
-                               stages: tuple = STAGES):
+                               stages: tuple = STAGES,
+                               mag_max_s: float = MAG_MAX_S):
     """
     Guided step-by-step calibration procedure, for the given stages (default
     all three). Parts not run keep their saved offsets (see merge_offsets).
@@ -529,7 +536,8 @@ def run_calibration_procedure(imu: BNO055,
 
     Each stage waits for explicit user confirmation before starting.
     The accelerometer stage walks through all 6 positions with a countdown.
-    The gyroscope and magnetometer stages wait for status = 3.
+    The gyroscope stage waits for status = 3; the magnetometer stage too, for at
+    most mag_max_s, then carries on with what it reached (saved if mag >= 2).
 
     BEFORE STARTING:
         - BNO055 must already be mounted rigidly inside the enclosure.
@@ -638,6 +646,7 @@ def run_calibration_procedure(imu: BNO055,
             print("    - Stay at least 30 cm away from metal objects and cables")
             print("    - Do this outdoors, away from buildings and cars, not at a workbench")
             print("    - Keep rotating for at least 30 seconds even if status hits 3 early")
+            print(f"    - It stops after {mag_max_s / 60:g} minutes if mag doesn't reach 3")
             print()
             input("  Press Enter when you are ready to begin rotating > ")
             print()
@@ -653,9 +662,15 @@ def run_calibration_procedure(imu: BNO055,
                       f"  elapsed = {elapsed:.0f}s  (min {remaining:.0f}s left)  ",
                       end="", flush=True)
                 if s["mag"] == 3 and elapsed >= MIN_ROTATE_S:
+                    print("\n  Magnetometer calibrated.\n")
+                    break
+                if elapsed >= mag_max_s:
+                    print(f"\n  Can't reach mag=3/3 here: still {s['mag']}/3 after {elapsed:.0f} s.")
+                    print("  Carrying on" + (" (mag 2 is kept)." if s["mag"] >= 2 else
+                                             " (the earlier magnetometer offsets are kept)."))
+                    print("  Try again farther from metal, with the box not yet fixed in place.\n")
                     break
                 time.sleep(0.2)
-            print("\n  Magnetometer calibrated.\n")
 
         # ── COMPLETE ──────────────────────────────────────────────────────────
         print("─"*60)

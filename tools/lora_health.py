@@ -132,9 +132,32 @@ def invalidate() -> None:
         pass
 
 
-def assess(handler=None, force: bool = False) -> Dict[str, Any]:
+#: assess(probe_mdot=True)'s reason when the mDot doesn't answer at all
+MDOT_SILENT = "can't reach the LoRa transceiver (mDot): it doesn't answer"
+
+
+def mdot_answers(handler) -> Optional[bool]:
+    """Does the mDot answer on its serial port? True; False when it answers none of
+    the read-only queries (not connected, no power); None when that can't be told
+    (no daemon, the daemon didn't reply, or a handler without mdot_info).
+    tools/readiness_check.py reads the same queries."""
+    if handler is None:
+        return None
+    try:
+        info = handler.mdot_info()
+    except Exception:  # noqa: BLE001 - can't tell
+        return None
+    if not isinstance(info, dict) or str(info.get("error") or "").startswith("LoRa daemon"):
+        return None
+    return any(v is not None for k, v in info.items() if k != "error")
+
+
+def assess(handler=None, force: bool = False, probe_mdot: bool = False) -> Dict[str, Any]:
     """{'healthy': bool, 'reason': str, 'joined', 'margin_db', 'gateways'}; reused for 30 min if
-    healthy, 10 min if a link check found it unhealthy."""
+    healthy, 10 min if a link check found it unhealthy. probe_mdot: when not joined, ask
+    the mDot whether it answers at all, and say so (reason MDOT_SILENT, mdot_answers
+    False) rather than "not joined" (tools/field_setup.py; up to about 20 s when it is
+    silent, so the wake path leaves it off)."""
     if not force:
         c = cached()
         if c is not None:
@@ -149,6 +172,8 @@ def assess(handler=None, force: bool = False) -> Dict[str, Any]:
             result["reason"] = "LoRa daemon not running"
         elif not handler.is_joined():
             result["reason"] = "not joined"
+            if probe_mdot and mdot_answers(handler) is False:
+                result.update(reason=MDOT_SILENT, mdot_answers=False)
         else:
             result["joined"] = True
             lc = {"ok": False, "error": "not run"}

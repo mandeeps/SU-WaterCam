@@ -96,8 +96,9 @@ captures a wake. Its counter (`cellular_kib_total`, in KiB) showed:
 ## Path MTU on 1NCE (2026-12-05)
 
 The modem's interface (`wwan0`) comes up with MTU 1500, but the path through
-1NCE (T-Mobile LTE) carries at most 1460 bytes. Packets with "don't fragment"
-set are dropped above that, and no error comes back:
+1NCE (T-Mobile LTE) carries less. On 009, pings with "don't fragment" set got
+through at 1460 and not at 1500, and no error comes back (but see below: TCP
+can fail at a smaller size than pings):
 
 ```bash
 ping -I wwan0 -M do -s 1432 -c 3 1.1.1.1   # 1432 + 28 header bytes = 1460: replies
@@ -119,13 +120,40 @@ sudo ip link set wwan0 mtu 1460                     # the running link, if it is
 Undo with `gsm.mtu 0` (automatic). Its effect on daily data use is still being
 measured.
 
-The limit comes from the carrier's network path, not from signal strength, so
-it should hold for every unit on the same SIM and breakout. So far it has been
-measured on one unit only. A lower MTU than the path needs costs almost nothing,
-but one higher than the path breaks connections. Field setup's cellular test now
-measures the path MTU (`transmit_ip.probe_path_mtu`: "don't fragment" pings at
-1500, 1460, 1420 and 1280) and sets the profile's `gsm.mtu` to it. The readiness
-check warns when a cellular unit's profile is still on automatic (#377).
+**Pings overstate the limit (2026-12-06, #377).** On the bench unit (005), "don't
+fragment" pings got through at 1460, to 1.1.1.1 and to the home DERP relay alike.
+Real TCP over `wwan0` gave a smaller limit: a 30 KB HTTPS download and a TLS
+handshake with the relay stalled at link MTU 1500, 1460 and 1440 (0 bytes in
+15 s) and worked at 1430, 1420 and 1400. With the link at 1460 and WiFi down,
+Tailscale's relay and control connections timed out for 4 minutes and the API
+was unreachable. Why ICMP and TCP differ is not confirmed. The likely reason is
+that the echo reply can be fragmented on its way in, while TCP is sent with
+"don't fragment". So 005's TCP limit is 1430-1439. 009 and 010 run at 1460 and
+deliver every wake, probably because Tailscale reaches the server directly over
+WireGuard (packets of about 1360 bytes); their TCP limit is not measured. A lower
+MTU than the path needs costs almost nothing, but one higher than the path
+breaks connections. So:
+
+- **The installer** (`tools/install_system.py`) sets the profile's `gsm.mtu` to
+  1420 while it is still automatic (0), and never changes a value already set.
+  It changes only the stored profile; a link that is up keeps its MTU until the
+  next bring-up.
+- **Field setup's cellular test** measures with TCP
+  (`transmit_ip.probe_tcp_mtu`). It sets the running link to 1280, 1380, 1400,
+  1420, 1430, 1440, 1460 and 1500 in turn and tries a TLS handshake with the
+  unit's home DERP relay (1.1.1.1 if that fails or is unknown) at each. A size
+  that fails gets one more round; if it fails again the test stops there and
+  tries no larger size, so only one size stalls. It sets `gsm.mtu` to the
+  largest that passed, replacing the installer's 1420 (a test cut short by its
+  time limit never lowers a value already set). It then checks that the API
+  answers over Tailscale, and says whether that went over cellular or another
+  connection with the default route. That check shows the API is reachable; it
+  can't prove the MTU, because a direct Tailscale path sends packets of about
+  1360 bytes. Setting the link's MTU needs `sudo -n`; without it nothing is
+  measured or changed. If the test runs out of time, field setup takes cellular
+  down itself and says so.
+- **The readiness check** warns when a cellular unit's profile is still on
+  automatic (#377).
 
 ## Options not yet tried (Tailscale stays, for remote access)
 

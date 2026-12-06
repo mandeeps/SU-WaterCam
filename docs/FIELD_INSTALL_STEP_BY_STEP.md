@@ -32,7 +32,7 @@ all need light. Start no later than **2 hours before local sunset** (the unit
 sheet gives the latest start time).
 
 This guide's own sections are lettered (A to J). The setup program's steps are
-numbered (Step 0 to Step 12), and the headings for them use the same numbers.
+numbered (Step 0 to Step 11), and the headings for them use the same numbers.
 
 ---
 
@@ -59,6 +59,9 @@ You don't do these steps, but before you leave, ask the team to confirm each one
 - [ ] The **hardware work and calibrations** planned for the unit are done at the
       bench (radio board power and firmware, compass, camera), or the team has
       decided to skip them for now. There is no time for them at the site.
+- [ ] The **power wiggle test** passed at the bench (`tools/field_setup.py --step
+      wiggle`: 60 s of tugging the power cable and tilting the box with no restart
+      or dip). It is no longer a step at the site.
 - [ ] The unit uses the **water detection model** the team chose for it (ask
       which one).
 - [ ] Someone with a **dashboard account that can change settings** will be
@@ -187,7 +190,7 @@ setup.
 
 **How the program talks to you:**
 
-- Each step starts with `Step N of 13` and a title, then tells you what it is
+- Each step starts with `Step N of 12` and a title, then tells you what it is
   doing or what to do.
 - Questions that need yes or no: type `y` or `n` and press Enter. Just pressing
   Enter picks the answer shown in capitals (for example `[Y/n]` means yes).
@@ -198,13 +201,21 @@ setup.
   |---|---|---|
   | `[ OK ]` | Passed | Nothing; it moves on by itself. |
   | `[SKIP]` | Not needed here | Nothing. |
-  | `[WARN]` | Works, but not ideal | Read the message. It asks `r = repeat, c = carry on, q = stop`. Pressing Enter carries on. |
+  | `[WARN]` | Works, but not ideal | Read the message. It asks `r = repeat, c = carry on, s = skip, q = stop`. Pressing Enter carries on. |
   | `[FAIL]` | Must be fixed | Read the message, fix what it says, then press Enter to repeat the step. If you can't fix it, call the team. |
 
-- **If the connection drops** (laptop sleeps, hotspot hiccups), nothing is lost.
-  Reconnect (section F, item 4) and paste the same command again. It asks "Continue it?":
-  press Enter (yes), and it carries on from where it stopped.
+- **If the connection drops** (laptop sleeps, hotspot hiccups), the finished
+  steps are kept; the step that was running starts again. Reconnect (section F, item 4) and paste the same command again. It shows
+  "AN UNFINISHED SETUP IS SAVED" with the steps already done, and asks
+  "Continue it?": press Enter (yes), and it carries on from where it stopped.
+  If you answer `n`, it asks whether to keep the finished steps in the new
+  setup: answer `y` unless the team told you to start over.
 - To stop on purpose, type `q`.
+- To skip a step (for example the compass calibration when the unit is already
+  fixed in place), type `s` at any of its questions, or at the
+  `r / c / s / q` question after it. A skipped step isn't offered again when you
+  continue later; `c` after a `[FAIL]` keeps the failure, and the step is offered
+  again next time. Steps 0 (start), 5 (mount) and 11 (finish) can't be skipped.
 
 Now follow the steps below. They match the program's step numbers.
 
@@ -227,7 +238,7 @@ charged and its cable is pushed in firmly, then repeat.
 
 A `[WARN]` that says only the GPS has no position yet is normal, especially
 indoors or right after the unit was switched on: press Enter to carry on. The GPS
-gets its position outdoors within a few minutes, and the first capture (Step 11)
+gets its position outdoors within a few minutes, and the first capture (Step 10)
 waits for it.
 
 ### Step 2: New site or new angle
@@ -236,15 +247,14 @@ waits for it.
 installation. The unit then forgets where it was before (its old position and
 water level are kept in a backup).
 
-### Step 3: Power wiggle test (60 seconds)
+### Step 3: Compass calibration (before tightening)
 
-While the countdown runs: gently tug the power cable where it plugs into the
-Witty Pi board, nudge the wiring on the small radio board, and tilt the box in
-every direction, including the angle it will be mounted at. The unit must not
-restart. If this fails, a power connection is loose: call the team before you
-mount the unit, because it's much harder to fix up a pole.
-
-### Step 4: Compass calibration
+Do this **before the unit is fixed in place**: once it is tightened on the
+pole, the metal nearby spoils the compass and you can't turn the box. The
+program first asks "Is the unit still loose?". If it is already fixed, answer
+`n`: the step is skipped, the unit keeps its earlier compass calibration, and
+you tell the team so it is redone at the next visit. If the compass can't
+reach 3 within 3 minutes, the calibration stops by itself and says so.
 
 1. With the lid on (not yet sealed), carry the box **at least 10 meters (30 feet) away** from cars, the
    pole, fences and cables.
@@ -262,7 +272,7 @@ farther from metal.
 If it fails with "This unit's IMU has never been calibrated", the indoor
 calibration from Part 0 wasn't done. Call the team; you can't fix this on site.
 
-### Step 5: Signal at the chosen spot
+### Step 4: Signal at the chosen spot
 
 Hold the unit where it will be mounted, at about the same height, then press
 Enter. It checks the LoRa radio and any site Wi-Fi.
@@ -277,7 +287,7 @@ Enter. It checks the LoRa radio and any site Wi-Fi.
 
 ## Part 3: Mounting and at the final position
 
-### Step 6: Mount and record
+### Step 5: Mount and record
 
 1. Mount the unit firmly and aim the camera at the area to watch.
    **How to aim it:**
@@ -336,7 +346,7 @@ Enter. It checks the LoRa radio and any site Wi-Fi.
      the ground);
    - record a point at the foot of the pole or tree, and one at the water's edge.
 
-### Step 7: Connectivity from the final position
+### Step 6: Connectivity from the final position
 
 This step tests each way the unit can send data. It takes a few minutes.
 
@@ -356,19 +366,19 @@ cellular": that is expected. `[FAIL]` "No way to send data from here works":
 check that the antennas are screwed on, then repeat; if it still fails, call the
 team.
 
-### Step 8: Power at the mount
+### Step 7: Power at the mount
 
-Checks that the unit hasn't restarted since the wiggle test and that the voltage
+Checks that the unit hasn't restarted since setup started (a restart means a loose power connection) and that the voltage
 is good. If it fails, a cable was disturbed while mounting: call the team
 before touching the wiring. Keep the case open for now; you close it in
 section J.
 
-### Step 9: Mount heading (with RTK)
+### Step 8: Mount heading (with RTK)
 
-Skipped unless you entered an RTK position in Step 6. Then it asks for the
+Skipped unless you entered an RTK position in Step 5. Then it asks for the
 position of a surveyed point near the middle of the camera's view.
 
-### Step 10: Reference photo
+### Step 9: Reference photo
 
 The unit takes one full-size photo, the same way it takes its normal photos
 (about 3 seconds for the camera to settle first). The dashboard draws its water
@@ -383,7 +393,7 @@ capture instead. A good photo is sent to the dashboard automatically;
 you can look at it there on the unit's page under "Water Projection on Reference
 Photo".
 
-### Step 11: First capture and flood baseline
+### Step 10: First capture and flood baseline
 
 The unit runs one normal capture: photos, water detection, and sending. This
 usually takes 2 to 4 minutes, and up to 10 minutes the first time outdoors while
@@ -405,9 +415,9 @@ mask. (Refresh the page.) **Look at it before you close the case:**
   its water masks are not usable. Don't leave the unit: call the team.
 - Nothing close to the camera should cross the view: a branch, leaves or grass
   near the lens sway in the wind and spoil the readings. Trim it or aim the
-  camera slightly away, then repeat steps 10 and 11.
+  camera slightly away, then repeat steps 9 and 10.
 
-### Step 12: Finish: back on the schedule
+### Step 11: Finish: back on the schedule
 
 1. **Set the wake schedule first.** On the dashboard, open the unit's page and
    find **Wake Schedule**. Choose the schedule named on the unit sheet and save

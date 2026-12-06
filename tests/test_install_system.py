@@ -15,14 +15,15 @@ from tools import install_system as ins  # noqa: E402
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 MUTATING = ("enable", "disable", "restart", "daemon-reload", "systemd-run", "udevadm", "runuser",
-            "fetch", "checkout", "pip")
+            "fetch", "checkout", "pip", "modify")
 
 
 class FakeRunner:
     """Answers systemctl/dpkg/ip like a node; remembers what was enabled."""
 
-    def __init__(self, enabled=(), doas_ok=True, route="default via 10.0.0.1 dev wlan0"):
+    def __init__(self, enabled=(), doas_ok=True, route="default via 10.0.0.1 dev wlan0", gsm_mtu="auto"):
         self.calls = []
+        self.gsm_mtu = gsm_mtu  # the Quectel profile's gsm.mtu; None: no such profile
         self.enabled = set(enabled)
         self.doas_ok = doas_ok
         self.route = route
@@ -55,6 +56,15 @@ class FakeRunner:
             out = self.route
         elif argv[:2] == ["systemctl", "is-active"]:
             out = "inactive" if argv[2] in self.inactive else "active"
+        elif argv[0] == "nmcli" and "gsm.mtu" in argv:
+            if self.gsm_mtu is None:
+                return subprocess.CompletedProcess(argv, 10, "", "Error: no such connection profile.")
+            if self.gsm_mtu == "NM down":
+                return subprocess.CompletedProcess(argv, 8, "", "Error: NetworkManager is not running.")
+            if argv[1:3] == ["connection", "modify"]:
+                self.gsm_mtu = argv[-1]
+            else:
+                out = self.gsm_mtu + "\n"
         return subprocess.CompletedProcess(argv, rc, out, "" if rc == 0 else "syntax error")
 
     def mutating(self):
@@ -366,3 +376,63 @@ def test_release_checked_out_when_the_signed_tag_name_matches(monkeypatch, tmp_p
     ins.update_release("v2026.12.0", apply=True, allow_cellular=False, run=run, out=out)
     assert ["checkout", "-q", "refs/tags/v2026.12.0^{commit}"] in [c[3:] for c in run.calls]
     assert out[-1].status == "done"
+
+
+# ── cellular MTU default (#377, stage 2) ────────────────────────────────────
+
+MTU_TARGET = "NetworkManager connection 'Quectel'"
+SET_1420 = ["nmcli", "connection", "modify", "Quectel", "gsm.mtu", "1420"]
+
+
+@pytest.fixture(autouse=True)
+def _default_connection(monkeypatch, request):
+    """These tests use the real repo, whose local runtime_config.json may name another connection."""
+    if "configured_connection" not in request.node.name:
+        monkeypatch.setattr(ins.Installer, "cellular_connection", lambda self: "Quectel")
+
+
+@pytest.mark.parametrize("auto", ["auto", "0"])
+def test_cellular_mtu_automatic_gets_1420(root, auto):
+    run = FakeRunner(gsm_mtu=auto)
+    inst = plan(run)
+    act = by_target(inst, MTU_TARGET)[0]
+    assert act.pending and "1420" in act.detail
+    assert SET_1420 not in run.calls           # dry run: read only
+    assert inst.apply()
+    assert SET_1420 in run.calls and run.gsm_mtu == "1420"
+    assert not by_target(plan(run), MTU_TARGET)[0].pending   # a second run finds it set
+
+
+@pytest.mark.parametrize("set_value", ["1460", "1430", "1500", "1280"])
+def test_cellular_mtu_already_set_is_never_changed(root, set_value):
+    run = FakeRunner(gsm_mtu=set_value)
+    inst = plan(run)
+    act = by_target(inst, MTU_TARGET)[0]
+    assert not act.pending and set_value in act.detail
+    assert inst.apply()
+    assert not [c for c in run.calls if c[:3] == ["nmcli", "connection", "modify"]]
+    assert run.gsm_mtu == set_value
+
+
+def test_cellular_mtu_no_profile_or_unreadable_left_alone(root):
+    # only nmcli's "no such connection" (exit 10) is info: NetworkManager down is a warning
+    for value, kind in ((None, "info"), ("NM down", "warn"), ("garbage", "warn"), ("", "warn")):
+        run = FakeRunner(gsm_mtu=value)
+        inst = plan(run)
+        act = by_target(inst, MTU_TARGET)[0]
+        assert act.kind == kind and not act.pending, value
+        assert inst.apply()
+        assert not [c for c in run.calls if c[:3] == ["nmcli", "connection", "modify"]]
+
+
+def test_cellular_mtu_uses_the_configured_connection(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    cfg = repo / "runtime_config.json"
+    cfg.write_text(json.dumps({"ip_upload": {"cellular_connection": "Cell2"}}))
+    assert ins.Installer(repo=str(repo), run=FakeRunner()).cellular_connection() == "Cell2"
+    assert ins.Installer(repo=str(tmp_path / "none"), run=FakeRunner()).cellular_connection() == "Quectel"
+    # not a usable name: the default, not a crash in subprocess (Runner doesn't catch TypeError)
+    for bad in (5, "", "  ", None, ["Quectel"]):
+        cfg.write_text(json.dumps({"ip_upload": {"cellular_connection": bad}}))
+        assert ins.Installer(repo=str(repo), run=FakeRunner()).cellular_connection() == "Quectel", bad

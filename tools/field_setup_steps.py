@@ -11,8 +11,9 @@ The order is by what the person is doing with the unit (phases):
   A. before mounting, unit in hand near the site
   B. mounting
   C. at the final position
-Everything that needs the box in hand (the power wiggle test, the magnetometer)
-comes before it is fixed in place.
+The compass (magnetometer) calibration needs the box in hand, so it comes
+before it is fixed in place. The power wiggle test is a bench check
+(BENCH_STEPS: field_setup.py --step wiggle), done before the trip.
 
 Text is plain ASCII: it must read on a serial console as well as over SSH.
 """
@@ -41,9 +42,15 @@ VENV_PY = os.path.join(REPO, "venv", "bin", "python")
 CONFIG = os.path.join(REPO, "runtime_config.json")
 CALIBRATION = os.path.join(REPO, "config", "camera_calibration.json")
 HOLD_FLAG = "/etc/watercam/hold-awake"
-WITTYPI_DIR = os.path.expanduser("~/wittypi")
+#: Marks a bench unit for the hardware tests (docs/BENCH_HARDWARE_TESTS.md): never
+#: on a deployed unit, so finish removes it
+BENCH_FLAG = "/etc/watercam/bench-unit"
+#: pi's, as in tools/witty_pi_4.py and tools/powerlog.py: not "~", which is /root
+#: when this runs under sudo (007: finish found no schedule there and left the unit
+#: with no wake alarm)
+WITTYPI_DIR = "/home/pi/wittypi"
 WITTYPI_LOG = os.path.join(WITTYPI_DIR, "wittyPi.log")
-POWERLOG = os.path.expanduser("~/powerlog/powerlog.csv")
+POWERLOG = "/home/pi/powerlog/powerlog.csv"
 
 #: Witty Pi output voltage a healthy supply holds (docs/POWER_ANALYSIS.md, #228)
 MIN_VOUT = 4.7
@@ -69,6 +76,38 @@ class Abort(Exception):
     """The person quit (end of input, or 'q' at a prompt)."""
 
 
+class Skip(Exception):
+    """The person skipped the current step ('s' at a prompt, where the step allows it)."""
+
+class Hangup(BaseException):
+    """The run is ending: its terminal went away (SIGHUP, a dropped SSH session) or it
+    was told to stop (SIGTERM). A BaseException, so a step's own "except Exception"
+    doesn't take it for a failure and carry on with nobody there; the step's finally
+    blocks still run (tools/field_setup.py saves the session and exits)."""
+
+    def __init__(self, signame: str = "SIGHUP"):
+        super().__init__(signame)
+        self.signame = signame
+
+
+#: saving: saves in progress; pending: a hangup held until they end; signalled: the
+#: signal that ended the run, so a later prompt (in a step's clean-up) is a hangup too
+_HANGUP: Dict[str, Any] = {"saving": 0, "pending": None, "signalled": None}
+
+
+def hangup(signame: str) -> None:
+    """Raise Hangup for a signal now, or, in the middle of a save, as soon as it ends."""
+    _HANGUP["signalled"] = signame
+    if _HANGUP["saving"]:
+        _HANGUP["pending"] = signame
+        return
+    raise Hangup(signame)
+
+
+#: Answers that skip the current step
+SKIP_ANSWERS = ("s", "skip")
+
+
 @dataclass
 class StepResult:
     status: str                       # pass | warn | fail | skip
@@ -82,6 +121,9 @@ class Step:
     phase: str
     title: str
     fn: Callable[["Context"], StepResult]
+    #: Can the person skip it ('s')? Not start and finish (they hold and release the unit),
+    #: nor mount (later steps use what it records)
+    skippable: bool = True
 
 
 # ── the person ──────────────────────────────────────────────────────────────
@@ -93,6 +135,11 @@ class TerminalUI:
         # Flushed every line: over SSH stdout is a pipe, and a command run in
         # between (the health check) writes straight to it
         self._input, self._print = inp, out or (lambda text: print(text, flush=True))
+        #: Set by field_setup.run_step: 's' at a prompt skips the step
+        self.can_skip = False
+
+    #: How long end of input waits for a SIGHUP that may follow it
+    hangup_grace_s = 0.5
 
     def say(self, text: str = "") -> None:
         self._print(text)
@@ -105,11 +152,21 @@ class TerminalUI:
     def _ask(self, prompt: str) -> str:
         try:
             answer = self._input(prompt + " ")
-        except EOFError:
+        except (EOFError, OSError) as e:
+            # A dropped SSH session can show as end of input (or EIO) just before its
+            # SIGHUP: give the signal a moment, so the run ends as a hangup and not as
+            # a stop on purpose (q), which power at the mount reads as a planned power-off
+            if not _HANGUP["signalled"] and self.hangup_grace_s:
+                time.sleep(self.hangup_grace_s)     # the handler raises Hangup in here
+            if _HANGUP["signalled"] or isinstance(e, OSError):
+                _HANGUP["signalled"] = _HANGUP["signalled"] or "SIGHUP"   # EIO: the terminal is gone
+                raise Hangup(_HANGUP["signalled"]) from None
             raise Abort() from None
         answer = (answer or "").strip()
         if answer.lower() in ("q", "quit"):
             raise Abort()
+        if self.can_skip and answer.lower() in SKIP_ANSWERS:
+            raise Skip()
         return answer
 
     def ask(self, prompt: str, default: str = "") -> str:
@@ -153,6 +210,8 @@ class ScriptedUI(TerminalUI):
     to the answer, where a prompt that matches nothing gets Enter (its default),
     which doesn't depend on how many warnings a unit happens to give."""
 
+    hangup_grace_s = 0      # running out of answers is a stop (q), with no signal to wait for
+
     def __init__(self, answers):
         self.answers = answers if isinstance(answers, dict) else list(answers)
         self.output: List[str] = []
@@ -173,11 +232,48 @@ class ScriptedUI(TerminalUI):
 
 # ── the session record ──────────────────────────────────────────────────────
 
-SESSIONS_DIR = os.path.expanduser(os.environ.get("FIELD_SETUP_DIR", "~/field_setup"))
+#: Under sudo, pi's home, not "~" (/root): a session started under sudo must be found
+#: by a plain run, and read by the site Wi-Fi test, which runs as pi. Any other user
+#: keeps their own ~/field_setup.
+PI_HOME = "/home/pi"
+SESSIONS_DIR = os.path.normpath(os.path.expanduser(os.environ.get("FIELD_SETUP_DIR") or "")
+                                or os.path.join(PI_HOME if os.geteuid() == 0 else os.path.expanduser("~"),
+                                                "field_setup"))
+
+
+def scp_path(path: str) -> str:
+    """path as scp from a laptop names it: relative to the home of the user who owns the
+    sessions (pi under sudo), or absolute when it isn't under that home."""
+    home = PI_HOME if os.geteuid() == 0 else os.path.expanduser("~")
+    rel = os.path.relpath(path, home)
+    return path if rel.startswith("..") else rel
+
+
+def hand_to_pi(path: str) -> None:
+    """Under sudo, give pi the session folder and everything in it (and the sessions
+    folder itself), so a later plain run can write it and pi's jobs can read it.
+    Nothing as any other user, or where there is no pi."""
+    if os.geteuid() != 0:
+        return
+    try:
+        import pwd
+        pi = pwd.getpwnam("pi")
+    except (ImportError, KeyError):
+        return
+    parent = os.path.dirname(os.path.normpath(path))
+    paths = [parent] if parent == SESSIONS_DIR else []
+    for root, dirs, files in os.walk(path):
+        paths.append(root)
+        paths.extend(os.path.join(root, n) for n in dirs + files)
+    for p in paths:
+        try:
+            os.chown(p, pi.pw_uid, pi.pw_gid, follow_symlinks=False)
+        except OSError:
+            pass
 
 
 class Session:
-    """~/field_setup/<YYYYmmdd-HHMMSS>/session.json: progress, recorded values and
+    """SESSIONS_DIR/<YYYYmmdd-HHMMSS>/session.json: progress, recorded values and
     every change, so a dropped connection or a Ctrl-C loses nothing."""
 
     def __init__(self, path: str, data: Optional[Dict[str, Any]] = None):
@@ -188,8 +284,15 @@ class Session:
     @classmethod
     def new(cls, dry_run: bool = False) -> "Session":
         name = time.strftime("%Y%m%d-%H%M%S") + ("-dry-run" if dry_run else "")
-        path = os.path.join(SESSIONS_DIR, name)
-        os.makedirs(path, exist_ok=True)
+        os.makedirs(SESSIONS_DIR, exist_ok=True)
+        path, n = os.path.join(SESSIONS_DIR, name), 1
+        while True:
+            try:
+                os.mkdir(path)          # never an existing session's folder (two in one second)
+                break
+            except FileExistsError:
+                n += 1
+                path = os.path.join(SESSIONS_DIR, f"{name}-{n}")
         s = cls(path)
         s.data["dry_run"] = dry_run
         s.save()
@@ -207,15 +310,84 @@ class Session:
                 s = cls.load(d)
             except (OSError, ValueError):
                 continue
-            if not s.data.get("finished") and not s.data.get("dry_run"):
+            if (not s.data.get("finished") and not s.data.get("dry_run") and not s.data.get("bench")
+                    and not s.data.get("set_aside")):
                 return s
         return None
 
+    def done_steps(self) -> List[str]:
+        """The steps finished in this session (pass, skip or warn), in order."""
+        return [i for i in STEP_IDS if (self.data["steps"].get(i) or {}).get("status") in ("pass", "skip", "warn")]
+
+    def next_step(self) -> Optional[str]:
+        return next((i for i in STEP_IDS if i not in self.done_steps()), None)
+
+    def start_step(self, step_id: str) -> None:
+        """Saved before a step runs, so a run killed during it (a dropped SSH session,
+        kill) leaves a note of which step was cut short."""
+        self.data["running"] = {"step": step_id, "at": _now()}
+        self.save()
+
+    def carry_over(self, old: "Session", steps: bool) -> List[str]:
+        """Start from an unfinished session: always its values (what the unit was like
+        before setup, "initial", which putting it back depends on); with steps, its
+        finished steps too. The old one is set aside (kept, never offered again).
+        The steps carried."""
+        carried = old.done_steps() if steps else []
+        for i in carried:
+            self.data["steps"][i] = dict(old.data["steps"][i], carried_from=os.path.basename(old.path))
+        self.values.update({k: v for k, v in old.values.items() if steps or k == "initial"})
+        if steps:       # what those steps changed on the unit, for the summary's count
+            self.data["changes"] = [dict(c, carried_from=os.path.basename(old.path))
+                                    for c in old.data.get("changes", [])] + self.data["changes"]
+        self.data["carried_from"] = os.path.basename(old.path)
+        self.save()
+        # Every unfinished session before this one is set aside, not only the one carried
+        # over: an older one must not be offered once this one is finished
+        aside = {"at": _now(), "for": os.path.basename(self.path)}
+        for d in glob.glob(os.path.join(SESSIONS_DIR, "2*")):
+            if os.path.normpath(d) == os.path.normpath(self.path):
+                continue
+            try:
+                s = Session.load(d)
+            except (OSError, ValueError):
+                continue
+            if not s.data.get("finished") and not s.data.get("dry_run") and not s.data.get("set_aside"):
+                s.data["set_aside"] = aside
+                s.save()
+        return carried
+
     def save(self) -> None:
-        tmp = os.path.join(self.path, "session.json.tmp")
-        with open(tmp, "w") as f:
-            json.dump(self.data, f, indent=2, default=str)
-        os.replace(tmp, os.path.join(self.path, "session.json"))
+        # A temporary file of its own each time: one left by a killed run (perhaps
+        # root's, under sudo) is never written into, and two runs saving at once
+        # (an old one still alive after the connection dropped) don't share one
+        # A hangup arriving mid-save (tools/field_setup.py's handler calls hangup()) is
+        # raised once the file is in place, so it never leaves the save half done
+        _HANGUP["saving"] += 1
+        try:
+            self._save()
+        finally:
+            _HANGUP["saving"] -= 1
+            pending = _HANGUP["pending"]
+            if pending and not _HANGUP["saving"]:
+                _HANGUP["pending"] = None
+                raise Hangup(pending)
+
+    def _save(self) -> None:
+        import tempfile
+        fd, tmp = tempfile.mkstemp(dir=self.path, prefix="session.json.", suffix=".tmp")
+        try:
+            os.fchmod(fd, 0o644)
+            with os.fdopen(fd, "w") as f:
+                json.dump(self.data, f, indent=2, default=str)
+            os.replace(tmp, os.path.join(self.path, "session.json"))
+        except BaseException:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
+        hand_to_pi(self.path)
 
     @property
     def values(self) -> Dict[str, Any]:
@@ -225,11 +397,18 @@ class Session:
         self.data["steps"][step_id] = {"status": result.status, "message": result.message,
                                        "at": _now(), "boot_id": boot_id()}
         self.values.update(result.values)
+        self.data.pop("running", None)
         self.save()
 
     def log(self, text: str) -> None:
-        with open(os.path.join(self.path, "setup.log"), "a") as f:
+        # Never through a symlink (root appends here under sudo, in a folder pi owns)
+        fd = os.open(os.path.join(self.path, "setup.log"),
+                     os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o644)
+        with os.fdopen(fd, "a") as f:
             f.write(f"{_now()} {text}\n")
+        # Every command run is logged: under sudo, hand pi whatever was written since the
+        # last save, so a run killed now leaves nothing pi can't write (nothing as pi)
+        hand_to_pi(self.path)
 
 
 def _now() -> str:
@@ -412,13 +591,38 @@ def unit_config_args() -> List[str]:
     return ["-u", found[0]] if len(found) == 1 else []
 
 
-def lora_assess(ctx: Context) -> Dict[str, Any]:
-    r = ctx.py("import json; from tools import lora_health as h; print(json.dumps(h.assess(force=True)))",
-               timeout=120)
+def lora_assess(ctx: Context, probe_mdot: bool = False) -> Dict[str, Any]:
+    r = ctx.py("import json; from tools import lora_health as h; "
+               f"print(json.dumps(h.assess(force=True, probe_mdot={probe_mdot!r})))", timeout=120)
     try:
         return json.loads((r.stdout or "").strip().splitlines()[-1])
     except (ValueError, IndexError):
         return {"healthy": False, "reason": (r.stderr or r.stdout or "no answer").strip()[-200:]}
+
+
+def mdot_answers(ctx: Context) -> Optional[bool]:
+    """Whether the mDot answers on its serial port (tools/lora_health.mdot_answers):
+    False when it is silent (not connected, no power), None when that can't be told."""
+    r = ctx.py("import json; from tools import lora_health as h; "
+               "from tools.lora_handler_concurrent import get_lora_handler; "
+               "print(json.dumps(h.mdot_answers(get_lora_handler())))", timeout=120)
+    try:
+        v = json.loads((r.stdout or "").strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return None
+    return v if isinstance(v, bool) else None
+
+
+def cellular_profile(cfg: Dict[str, Any]) -> str:
+    """The cellular connection the unit uses, read as tools/transmit_ip.py reads it
+    (missing: "Quectel"); "" for a Wi-Fi-only unit."""
+    ip = cfg.get("ip_upload")
+    cell = ip.get("cellular_connection", "Quectel") if isinstance(ip, dict) else "Quectel"
+    return cell if isinstance(cell, str) else ""
+
+
+MDOT_SILENT_HELP = ("check the mDot's power and serial wiring (readiness_check.py reads it too). "
+                    "LoRa won't work until it answers")
 
 
 def nm(ctx: Context, *args: str, timeout: float = 30) -> subprocess.CompletedProcess:
@@ -608,7 +812,7 @@ def step_health(ctx: Context) -> StepResult:
     if r.returncode == HEALTH_GPS_ONLY:
         return StepResult("warn", "Everything is fine except the GPS, which has no position yet. That is "
                                   "normal indoors and for a few minutes after a cold start outdoors; the "
-                                  "first capture (step 11) waits for it. Carry on.", vals)
+                                  "first capture waits for it. Carry on.", vals)
     if r.returncode != 0:
         return StepResult("fail", "The health check found a problem (see above). Fix it before mounting.", vals)
     return StepResult("pass", "The unit is healthy.", vals)
@@ -643,15 +847,19 @@ def step_new_site(ctx: Context) -> StepResult:
 
 
 def step_wiggle(ctx: Context) -> StepResult:
+    """A bench check before the trip (field_setup.py --step wiggle): the power wiring
+    holds while the box is handled. Not part of the site sequence."""
     ui = ctx.ui
+    # It doesn't run start, which holds the unit: one on its schedule could power off
+    # in the middle of the 60 s and be taken for a wiring fault
+    if read_config().get("hold_awake") is not True and not os.path.exists(HOLD_FLAG):
+        return StepResult("fail", "The unit isn't held awake, so it may power off during the test. Hold it "
+                                  "first (hold_awake true, as in bench mode), then repeat.", {})
     ui.say("  This checks the power wiring while you can still handle the box.")
     ui.say(f"  For {WIGGLE_S} seconds: gently tug the power cable at the Witty Pi, nudge the")
     ui.say("  mDot wiring, and tilt the box a few times. The unit must not restart or dip.")
     ui.pause("  Press Enter, then start.")
     start_restarts, start_t = restarts_logged(), throttled(ctx)
-    ctx.session.values["wiggle_boot_id"] = boot_id()
-    ctx.session.values["restarts_before_mount"] = start_restarts
-    ctx.session.save()
     low, readings = None, 0
     end = time.monotonic() + WIGGLE_S
     while time.monotonic() < end:
@@ -708,7 +916,13 @@ def step_magnetometer(ctx: Context) -> StepResult:
                                   "are calibrated at the bench before the trip (FIELD_DEPLOYMENT_GUIDE.md 1.7, "
                                   f"tools/bno055_calibration.py), and {os.path.basename(calib)} is missing. "
                                   "Without it the compass calibration can't be kept.", {})
-    ui.say("  Calibrate the compass (magnetometer) before mounting: metal nearby spoils it.")
+    ui.say("  Calibrate the compass (magnetometer) before the unit is fixed in place: the")
+    ui.say("  pole, brackets and screws spoil it, and the box must turn freely.")
+    if not ui.yes_no("  Is the unit still loose (not yet tightened or fixed on its mount)?", default=True):
+        return StepResult("skip", "Skipped: the unit is already fixed in place, where the compass can't be "
+                                  "calibrated. It keeps its earlier compass calibration; calibrate it at the "
+                                  "next visit, before tightening the mount.", {"magnetometer": "secured"})
+    ui.say("  Calibrate it now, before tightening anything.")
     ui.say("  Stand at least 10 m from vehicles, the pole, fences and cables, with the box")
     ui.say("  closed as it will be deployed. The tool will ask you to move it in a slow")
     ui.say("  figure-eight; keep going for 30 s after it shows mag=3.")
@@ -740,7 +954,7 @@ def step_coverage(ctx: Context) -> StepResult:
     ui.say("  Hold the unit where it will be mounted, about as high, so you don't mount it")
     ui.say("  somewhere without a signal.")
     ui.pause("  Press Enter when you are there.")
-    lora = lora_assess(ctx)
+    lora = lora_assess(ctx, probe_mdot=True)
     ui.say(f"  LoRa: {'healthy' if lora.get('healthy') else 'not healthy'}"
            f"  margin {lora.get('margin_db', '?')} dB, gateways {lora.get('gateways', '?')}"
            + (f" ({lora.get('reason')})" if not lora.get("healthy") and lora.get("reason") else ""))
@@ -751,13 +965,21 @@ def step_coverage(ctx: Context) -> StepResult:
         wifi[p] = seen.get(ssid)
         ui.say(f"  Site Wi-Fi '{p}': " + (f"seen, signal {seen[ssid]}%" if ssid in seen else "not seen"))
     vals = {"coverage_lora": lora, "coverage_wifi": wifi}
+    fallback = ("the unit will rely on cellular" if cellular_profile(read_config()) else
+                "this unit is Wi-Fi only (no cellular), so it would have no way to send data from here")
     if lora.get("healthy"):
         return StepResult("pass", "LoRa reaches a gateway from here.", vals)
+    if lora.get("mdot_answers") is False:
+        return StepResult("warn", "Can't reach the LoRa transceiver (mDot), so LoRa wasn't tested here: "
+                                  + MDOT_SILENT_HELP + "."
+                                  + (" The site Wi-Fi is seen." if any(v for v in wifi.values()) else
+                                     f" No known Wi-Fi is good here either: {fallback}."),
+                          vals)
     if any(v for v in wifi.values()):
         return StepResult("warn", "LoRa is weak here; the unit will send over the site Wi-Fi instead. "
                                   "A higher or more open spot may help LoRa.", vals)
-    return StepResult("warn", "Neither LoRa nor a known Wi-Fi network is good here. Try another spot, "
-                              "or the unit will rely on cellular.", vals)
+    return StepResult("warn", "Neither LoRa nor a known Wi-Fi network is good here. Try another spot; "
+                              f"otherwise {fallback}.", vals)
 
 
 # ── B. mounting ─────────────────────────────────────────────────────────────
@@ -766,6 +988,13 @@ def step_mount(ctx: Context) -> StepResult:
     ui = ctx.ui
     ui.say("  Mount the unit rigidly: it must not sway or turn. Aim the camera at the area")
     ui.say("  to monitor. Don't seal the case yet.")
+    # Power at the mount checks against this: a restart while the unit is handled and
+    # mounted is a power fault. Taken here, not at start, so a deliberate power-off
+    # between visits (a session resumed another day) isn't taken for one.
+    ctx.session.values["mount_boot_id"] = boot_id()
+    ctx.session.values["restarts_before_mount"] = restarts_logged()
+    ctx.session.values.pop("stopped_after_mount", None)     # a stop before this doesn't count
+    ctx.session.save()
     ui.pause("  Press Enter when it is fixed in place.")
     site: Dict[str, Any] = {}
     site["mount_height_m"] = ui.number("  Mount height above the water or ground, in meters:", 0.1, 50)
@@ -787,35 +1016,138 @@ def step_mount(ctx: Context) -> StepResult:
 
 # ── C. at the final position ────────────────────────────────────────────────
 
+#: The cellular test on the unit: its own deadline, and the timeout of the process
+#: that runs it (a margin for the teardown and the interpreter's start)
+CELLULAR_TEST_BUDGET_S = 240
+CELLULAR_TEST_TIMEOUT_S = 320
+
+
+def _cellular_test_code(conn: str) -> str:
+    """What the cellular test runs on the unit (in the venv, as pi): bring the link
+    up, check the server, measure the largest MTU at which TCP gets through
+    (transmit_ip.probe_tcp_mtu, which changes the running link's MTU), check the
+    API over Tailscale at that MTU, then put the link back and take it down. The
+    restore and the teardown run even if the probe raises, so a session that
+    fails to go down isn't left above the path's MTU (#377). The probe and the
+    API check keep to CELLULAR_TEST_BUDGET_S, and every line is flushed, so a
+    timeout still leaves what was measured. Bringing the link up and the first
+    server check are inside the try too: the teardown runs whatever raises."""
+    return ("import functools, sys, time; from tools import transmit_ip as t\n"
+            "print = functools.partial(print, flush=True)\n"
+            f"end = time.monotonic() + {CELLULAR_TEST_BUDGET_S}\n"
+            "up = ok = False\n"
+            "before = 0\n"
+            "try:\n"
+            f"    up = t.cellular_up({conn!r}, 90)\n"
+            "    ok = up and t.IPTransmitter().is_reachable()\n"
+            "    before = (up and t.link_mtu()) or 0\n"
+            "    mtu, note = t.probe_tcp_mtu(deadline=end - 60) if up else (None, 'cellular did not come up')\n"
+            "    print('mtu', mtu or 0)\n"
+            "    print('mtu_note', note)\n"
+            "    if mtu and time.monotonic() < end - 15 and t.set_link_mtu('wwan0', mtu):\n"
+            "        api = t.IPTransmitter().is_reachable(timeout_s=10)\n"
+            "        print('api_check', 'ok' if api else 'fail', 'via', t.default_route_iface() or '?')\n"
+            "finally:\n"
+            "    if before and t.link_mtu() not in (0, before) and not t.set_link_mtu('wwan0', before):\n"
+            "        print('link MTU not restored:', t.link_mtu())\n"
+            "    try:\n"
+            f"        t.cellular_down({conn!r})\n"
+            "    except Exception as e:\n"
+            "        print('cellular may still be up:', e)\n"
+            "print('reachable' if ok else ('up' if up else 'down'))")
+
+
+def _run_cellular_test(ctx: "Context", ui, conn: str) -> str:
+    """Run the cellular test on the unit; its output. If it runs out of time, the
+    process is killed before its teardown: take cellular down here and say so."""
+    r = ctx.py(_cellular_test_code(conn), timeout=CELLULAR_TEST_TIMEOUT_S)
+    out = r.stdout or ""
+    if r.returncode == 124:
+        d = ctx.py(f"from tools import transmit_ip as t\nt.cellular_down({conn!r})", timeout=60)
+        ui.say(f"  Warning: the cellular test ran out of time ({CELLULAR_TEST_TIMEOUT_S} s); "
+               + (f"'{conn}' was taken down." if d.returncode == 0 else
+                  f"'{conn}' may still be up, with its link at a size the probe was trying, which may be "
+                  f"above the path's (TLS and SSH over it may stall): sudo nmcli connection down {conn}"))
+    elif r.returncode != 0:
+        err = (r.stderr or "").strip().splitlines()
+        ui.say(f"  Warning: the cellular test failed (exit {r.returncode}"
+               + (f": {err[-1][:200]}" if err else "") + "). Its teardown still ran; check "
+               f"'{conn}' is down (nmcli connection show --active).")
+    return out
+
+
+def _warn_cellular_left_up(ui, conn: str, out: str) -> None:
+    """Warnings from the cellular test's output (_cellular_test_code)."""
+    if "cellular may still be up" not in out:
+        return
+    ui.say(f"  Warning: '{conn}' could not be taken down and may still be using data.")
+    m = re.search(r"^link MTU not restored: (\d+)$", out, re.M)
+    if m:
+        ui.say(f"  Warning: its link is still at the probe's MTU of {m.group(1)}, which may be above the path's: "
+               f"TLS and SSH over it may stall until it is taken down (sudo nmcli connection down {conn}).")
+
+
+def _report_api_check(ui, out: str) -> None:
+    """The API check at the measured MTU (_cellular_test_code). It shows the API is
+    reachable over cellular; it doesn't prove the MTU (a direct Tailscale path
+    sends packets of ~1360 bytes, which fit any size measured)."""
+    m = re.search(r"^api_check (ok|fail) via (\S+)$", out, re.M)
+    if not m:
+        return
+    ok, dev = m.group(1) == "ok", m.group(2)
+    if dev == "?":
+        ui.say("  API check: " + ("the API answers" if ok else "the API did not answer") + ", but which "
+               "connection it went over couldn't be read.")
+    elif dev != "wwan0":
+        ui.say(f"  API check: it went over {dev}, not cellular (that connection has the default route), so "
+               "the API over cellular wasn't tested here.")
+    elif ok:
+        ui.say("  API check: the API answers over cellular.")
+    else:
+        ui.say("  Warning: the API did not answer over cellular. Check Tailscale (tailscale status) "
+               "before leaving the site.")
+
+
 def _set_cellular_mtu(ctx: "Context", ui, conn: str, out: str) -> None:
-    """Set the cellular profile's MTU to the path MTU the test measured (#377):
-    the path through 1NCE carries 1460, not the link's 1500, and larger packets
-    are dropped without an error. Kept in the profile, so it applies at every
-    bring-up. Nothing is changed when the probe found nothing or the full 1500."""
+    """Set the cellular profile's MTU to the largest at which the test's TCP got
+    through (#377): 1NCE paths drop larger packets without an error (TCP stalls
+    above 1430 on 005), and "don't fragment" pings overstate the limit. Kept in
+    the profile, so it applies at every bring-up. It replaces any value already
+    set (the installer's 1420 default included), except automatic when TCP got
+    through at the full 1500, or a lower value when the probe stopped early.
+    Nothing is changed when nothing was measured."""
     m = re.search(r"^mtu (\d+)$", out, re.M)
     mtu = int(m.group(1)) if m else 0
+    m = re.search(r"^mtu_note (.+)$", out, re.M)
+    note = m.group(1).strip() if m else ""
     if not mtu:
-        ui.say("  Path MTU: not measured (cellular didn't come up, or pings are blocked).")
+        ui.say(f"  Path MTU: not measured ({note or 'cellular did not come up'}). Profile left as it is.")
         return
     current = (ctx.run(["nmcli", "-g", "gsm.mtu", "connection", "show", conn], timeout=15).stdout or "").strip()
-    ui.say(f"  Path MTU over cellular: {mtu} (profile setting: {current or 'unknown'}).")
-    if mtu >= 1500 or current == str(mtu):
+    ui.say(f"  Largest MTU for TCP over cellular: {mtu}{f' ({note})' if note else ''}; "
+           f"profile setting: {current or 'unknown'}.")
+    if current == str(mtu) or (mtu >= 1500 and current in ("auto", "0")):
+        return
+    # a sweep cut short (out of time, or a size the link can't take) only shows a lower bound
+    if note.startswith(("out of time", "could not set")) and current.isdigit() and mtu < int(current):
+        ui.say(f"  The probe stopped early, so {mtu} is only a lower bound: the profile stays at {current}.")
         return
     ctx.change(f"set '{conn}' MTU to {mtu}",
                ["sudo", "-n", "nmcli", "connection", "modify", conn, "gsm.mtu", str(mtu)],
                before=current or None, privilege_hint=True)
 
 
-def step_connectivity(ctx: Context) -> StepResult:
-    ui, cfg = ctx.ui, read_config()
-    results: Dict[str, Any] = {}
-
-    ui.say("  LoRa: the right sub-band and a fresh join from the final position.")
+def _lora_rejoin_and_check(ctx: Context, results: Dict[str, Any]) -> None:
+    """The rejoin, if wanted, then three link checks 15 s apart (results: lora_healthy,
+    lora_checks)."""
+    ui = ctx.ui
     # A rerun after the Wi-Fi test dropped the session: the rejoin was already done
     rejoined = ctx.session.values.get("lora_rejoined")
     if rejoined:
         ui.say("  LoRa was already rejoined in this session.")
-    if ui.yes_no("  Rejoin the LoRa network now? (recommended after a move)", default=not rejoined):
+    if not ui.yes_no("  Rejoin the LoRa network now? (recommended after a move)", default=not rejoined):
+        ui.say("  Not rejoining: checking the link as it is now.")
+    else:
         ctx.change("stop the LoRa service for the rejoin", ["sudo", "systemctl", "stop", "lora_daemon"])
         ctx.change("check the mDot's sub-band and rejoin", [VENV_PY, "tools/mdot_subband.py", "--rejoin"],
                    timeout=240)
@@ -837,35 +1169,51 @@ def step_connectivity(ctx: Context) -> StepResult:
     results["lora_healthy"] = len(good) >= 2
     results["lora_checks"] = checks
 
+
+def step_connectivity(ctx: Context) -> StepResult:
+    ui, cfg = ctx.ui, read_config()
+    results: Dict[str, Any] = {}
+
+    ui.say("  LoRa: the right sub-band and a fresh join from the final position.")
+    mdot = mdot_answers(ctx)
+    results["mdot_answers"] = mdot
+    if mdot is False:
+        # Neither a rejoin nor a link check can work: don't ask, and don't spend 45 s on checks
+        ui.say("  LoRa: can't reach the LoRa transceiver (mDot): it doesn't answer. Skipping the")
+        ui.say("  rejoin and the LoRa checks; " + MDOT_SILENT_HELP + ".")
+        results["lora_healthy"], results["lora_checks"] = False, []
+    else:
+        _lora_rejoin_and_check(ctx, results)
+
     results["wifi"] = _site_wifi_test(ctx)
 
-    conn = (cfg.get("ip_upload") or {}).get("cellular_connection") or "Quectel"
-    if ui.yes_no("  Test cellular? It uses a few hundred KB of the SIM's data.", default=True):
+    conn = cellular_profile(cfg)
+    if not conn:
+        ui.say("  Cellular: this unit is set to Wi-Fi only (ip_upload.cellular_connection is empty); skipped.")
+    elif ui.yes_no("  Test cellular? It uses a few hundred KB of the SIM's data.", default=True):
         if ctx.dry_run:
             ui.say(f"  (dry run) would bring up '{conn}', check the server, and take it down again")
             results["cellular"] = None
         else:
-            r = ctx.py("import sys; from tools import transmit_ip as t\n"
-                       f"up = t.cellular_up({conn!r}, 90)\n"
-                       "ok = up and t.IPTransmitter().is_reachable()\n"
-                       "print('mtu', (up and t.probe_path_mtu()) or 0)\n"
-                       "try:\n"
-                       f"    t.cellular_down({conn!r})\n"
-                       "except Exception as e:\n"
-                       "    print('cellular may still be up:', e)\n"
-                       "print('reachable' if ok else ('up' if up else 'down'))", timeout=260)
-            state = ((r.stdout or "").strip().splitlines() or ["down"])[-1]
+            out = _run_cellular_test(ctx, ui, conn)
+            state = (out.strip().splitlines() or ["down"])[-1]
             results["cellular"] = state == "reachable"
             ui.say(f"  Cellular: {'reaches the server' if results['cellular'] else 'did not reach the server'} ({state})")
-            if "cellular may still be up" in (r.stdout or ""):
-                ui.say(f"  Warning: '{conn}' could not be taken down and may still be using data.")
-            _set_cellular_mtu(ctx, ui, conn, r.stdout or "")
+            _warn_cellular_left_up(ui, conn, out)
+            _set_cellular_mtu(ctx, ui, conn, out)
+            _report_api_check(ui, out)
 
     paths = [n for n, ok in (("LoRa", results["lora_healthy"]), ("site Wi-Fi", (results["wifi"] or {}).get("ok")),
                              ("cellular", results.get("cellular"))) if ok]
     vals = {"connectivity": results}
+    silent = mdot is False
     if not paths and not ctx.dry_run:
-        return StepResult("fail", "No way to send data from here works. Check the antennas and the spot.", vals)
+        return StepResult("fail", "No way to send data from here works. "
+                          + ("The LoRa transceiver (mDot) doesn't answer: " + MDOT_SILENT_HELP + "."
+                             if silent else "Check the antennas and the spot."), vals)
+    if silent and not ctx.dry_run:
+        return StepResult("warn", f"Can't reach the LoRa transceiver (mDot): {MDOT_SILENT_HELP}. "
+                                  f"Until then the unit sends over {', '.join(paths)}.", vals)
     if not results["lora_healthy"] and not ctx.dry_run:
         return StepResult("warn", f"LoRa is weak here; the unit will mostly use {', '.join(paths)}.", vals)
     return StepResult("pass", "Working: " + (", ".join(paths) or "(dry run)") + ".", vals)
@@ -916,6 +1264,7 @@ def _site_wifi_test(ctx: Context) -> Optional[Dict[str, Any]]:
             pass
     with open(os.path.join(job, "job.json"), "w") as f:
         json.dump({"setup": setup, "site": site}, f)
+    hand_to_pi(ctx.session.path)            # the job runs as pi
     unit = f"field-setup-wifi-{time.strftime('%H%M%S')}"
     ctx.change(f"start the background Wi-Fi test ({unit})",
                ["sudo", "systemd-run", f"--unit={unit}", "-p", "User=pi", "-p", f"RuntimeMaxSec={WIFI_TEST_KILL_S}",
@@ -998,9 +1347,23 @@ def step_power_mount(ctx: Context) -> StepResult:
     restarted = before is not None and restarts_logged() > before
     ctx.ui.say(f"  Power flags: {describe_throttled(t)}; output {v if v is not None else '?'} V")
     vals = {"vout_at_mount": v, "throttled_at_mount": t}
-    if restarted or (ctx.session.values.get("wiggle_boot_id") not in (None, boot_id())):
-        return StepResult("fail", "The unit restarted since the wiggle test: check the power wiring before "
-                                  "sealing the case.", vals)
+    started = ctx.session.values.get("mount_boot_id") or ctx.session.values.get("wiggle_boot_id")
+    if restarted or started not in (None, boot_id()):
+        stop = ctx.session.values.get("stopped_after_mount") or {}
+        # Only stops after mounting are recorded: in the mount's boot, or chained from an
+        # earlier one across the single restart it allowed (field_setup.py's stop path)
+        if (started is not None and stop.get("boot") not in (None, "", boot_id())
+                and stop.get("restarts") is not None
+                and restarts_logged() - stop["restarts"] == 1):     # 0 or less: the log was reset
+            # Setup was stopped (q) after mounting, and the unit has
+            # started once since: that may be the power-off the stop message suggests,
+            # which can't be told from a wiring fault
+            return StepResult("warn", "The unit restarted once since setup was stopped after mounting. If you "
+                                      "switched it off, that was it. If you didn't, treat this as a loose power "
+                                      "connection. Either way, tug the power cable gently and watch for a "
+                                      "restart before sealing the case.", vals)
+        return StepResult("fail", "The unit restarted while it was being mounted: check the power wiring "
+                                  "before sealing the case.", vals)
     if t and t & 0x1:
         return StepResult("fail", "The supply is under-voltage now: check the battery and the cable.", vals)
     if v is not None and v < MIN_VOUT:
@@ -1080,7 +1443,7 @@ def step_reference_photo(ctx: Context) -> StepResult:
         problems.append("it looks blurred (fogged window, or out of focus)")
     host = os.uname().nodename
     ui.say(f"  Saved as {path}")
-    ui.say(f"  To look at it on your laptop: scp {host}:{os.path.relpath(path, os.path.expanduser('~'))} .")
+    ui.say(f"  To look at it on your laptop: scp {host}:{scp_path(path)} .")
     if problems:
         return StepResult("warn", "Check the photo: " + "; ".join(problems) + ". Fix it and repeat this step.", vals)
 
@@ -1347,6 +1710,14 @@ def step_finish(ctx: Context) -> StepResult:
     ctx.set_parameter("hold_awake", False, before=cfg.get("hold_awake"))
     if os.path.exists(HOLD_FLAG):
         ctx.change("remove the old hold-awake flag file", ["sudo", "rm", "-f", HOLD_FLAG], before="present")
+    if os.path.exists(BENCH_FLAG):
+        ui.say(f"  This unit is marked as a bench unit ({BENCH_FLAG}): that must never stay on a deployed")
+        ui.say("  unit. Keep it only for a rehearsal on a bench unit.")
+        if ui.yes_no("  Remove the bench-unit marker?", default=True):
+            ctx.change("remove the bench-unit marker (never on a deployed unit)", ["sudo", "rm", "-f", BENCH_FLAG],
+                       before="present")
+        else:
+            ui.say("  Kept: remove it before this unit is deployed.")
     ctx.change("enable the capture service", ["sudo", "systemctl", "enable", "ticktalk"])
 
     # A deployed unit always gets recovery boot and the Witty Pi settings it relies on to
@@ -1399,7 +1770,7 @@ def step_finish(ctx: Context) -> StepResult:
     alarms = ctx.run(["bash", "-c", 'PATH="$PATH:/usr/sbin:/sbin"; '
                                     f"cd {shlex.quote(WITTYPI_DIR)} && . ./utilities.sh >/dev/null 2>&1 && "
                                     "echo startup $(get_startup_time) && echo shutdown $(get_shutdown_time)"],
-                     timeout=30, cwd=os.path.expanduser("~"))
+                     timeout=30, cwd=PI_HOME)
     held = read_config().get("hold_awake") is True or os.path.exists(HOLD_FLAG)
     for unit, state in checks.items():
         ui.say(f"  {unit}: {state}")
@@ -1441,21 +1812,27 @@ def step_finish(ctx: Context) -> StepResult:
 
 
 STEPS: List[Step] = [
-    Step("start", "A", "Start: keep the unit awake for setup", step_start),
+    Step("start", "A", "Start: keep the unit awake for setup", step_start, skippable=False),
     Step("health", "A", "Check the node", step_health),
     Step("new_site", "A", "New site or new angle", step_new_site),
-    Step("wiggle", "A", "Power wiggle test", step_wiggle),
-    Step("magnetometer", "A", "Compass (magnetometer) calibration", step_magnetometer),
+    Step("magnetometer", "A", "Compass (magnetometer) calibration, before tightening", step_magnetometer),
     Step("coverage", "A", "Signal at the chosen spot", step_coverage),
-    Step("mount", "B", "Mount and record", step_mount),
+    # Not skippable: it records the site and resets the pose reference, which heading
+    # and power at the mount rely on
+    Step("mount", "B", "Mount and record", step_mount, skippable=False),
     Step("connectivity", "C", "Connectivity from the final position", step_connectivity),
     Step("power_mount", "C", "Power at the mount", step_power_mount),
     Step("heading", "C", "Mount heading (with RTK)", step_heading),
     Step("reference_photo", "C", "Reference photo", step_reference_photo),
     Step("first_capture", "C", "First capture and flood baseline", step_first_capture),
-    Step("finish", "C", "Finish: back on the schedule", step_finish),
+    Step("finish", "C", "Finish: back on the schedule", step_finish, skippable=False),
 ]
 STEP_IDS = [s.id for s in STEPS]
+#: Checks done at the bench before the trip, run one at a time with --step
+BENCH_STEPS: List[Step] = [
+    Step("wiggle", "bench", "Power wiggle test (bench, before the trip)", step_wiggle),
+]
+BENCH_STEP_IDS = [s.id for s in BENCH_STEPS]
 
 PHASES = {
     "A": "Phase A: before mounting. Keep the unit in hand, near the site.",

@@ -126,14 +126,28 @@ def emergency_elapsed_min(cfg: dict, now: float, uptime_min: Optional[float]) ->
     return uptime_min
 
 
+def emergency_hours(value) -> float:
+    """emergency_max_hours as it applies, by the same rule as the graph's
+    tools/wittypi_control.emergency_hours (not imported: this backstop keeps to
+    the standard library): a bad value (not a number, or a bool) is the 24 h
+    default, a numeric string counts as its number, and 0 (or less), NaN, inf or
+    an int too large for a float is EMERGENCY_NO_LIMIT_CAP_HOURS."""
+    if isinstance(value, bool):
+        return float(EMERGENCY_DEFAULT_HOURS)
+    try:
+        hours = float(value)
+    except OverflowError:       # an int past float's range: as inf (or -inf) would be
+        hours = math.inf
+    except (TypeError, ValueError):
+        return float(EMERGENCY_DEFAULT_HOURS)
+    if not math.isfinite(hours) or hours <= 0:
+        return float(EMERGENCY_NO_LIMIT_CAP_HOURS)
+    return hours
+
+
 def emergency_limit_min(cfg: dict) -> Optional[float]:
-    """emergency_max_hours + margin in minutes; 0 (no expiry) counts as
-    EMERGENCY_NO_LIMIT_CAP_HOURS. A bad value falls back to the 24 h default."""
-    hours = _number(cfg.get("emergency_max_hours", EMERGENCY_DEFAULT_HOURS))
-    if hours is None or hours < 0:
-        hours = EMERGENCY_DEFAULT_HOURS
-    if hours == 0:
-        hours = EMERGENCY_NO_LIMIT_CAP_HOURS
+    """emergency_max_hours (see emergency_hours) + margin in minutes."""
+    hours = emergency_hours(cfg.get("emergency_max_hours", EMERGENCY_DEFAULT_HOURS))
     every = _number(cfg.get("emergency_frequency"))
     if every is None or every < 1:
         every = EMERGENCY_DEFAULT_FREQUENCY_MIN
