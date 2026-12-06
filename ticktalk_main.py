@@ -948,10 +948,16 @@ def coregistration(dirname, lepton_state, photo_state):
     if is_skip(dirname):
         return dirname
     print(f"\n running coreg on {dirname}\n")
+    # Uploads and the warm-up stay off the power lock until this capture's
+    # segmentation is done (tools/lock_utils.py capture lease, #381)
+    from tools.lock_utils import capture_lease_start
+    capture_lease_start(dirname)
     try:
-        # a hung previous holder must not stall the graph (and shutdown) forever
+        # a hung previous holder must not stall the graph (and shutdown) forever.
+        # The power-lock wait stays well under the 60 s capture period (#381):
+        # past it, the next iteration overtakes this capture and it is lost.
         with flock_deadline("/tmp/watercam_coreg.lock", 300), \
-                power_exclusive("coregistration", 120):
+                power_exclusive("coregistration", 30):
             filepath = coreg(dirname)
         print(f"\n {filepath} images registered \n")
     except Exception as e:
@@ -992,7 +998,7 @@ def segformer(filepath, coreg_state): # operate on coregistered image file
         return filepath
 
     from tools.coreg_multiple import config as coreg_config
-    from tools.lock_utils import power_exclusive
+    from tools.lock_utils import capture_lease_end, power_exclusive
     from tools.segformer_client import segformer_via_daemon
 
     # Serve color_preserved_5_band.tiff, not final_5_band.tiff. The two files
@@ -1013,6 +1019,7 @@ def segformer(filepath, coreg_state): # operate on coregistered image file
     if not coreg_state or not os.path.exists(tiff_path):
         # Without a co-registered TIFF the daemon can only fail.
         print(f"⚠️ Skipping segmentation: no co-registered image ({tiff_path})")
+        capture_lease_end(filepath)
         return None
 
     # A band this capture lacks: no thermal frame (tt_take_photos.flir), so the
@@ -1043,7 +1050,7 @@ def segformer(filepath, coreg_state): # operate on coregistered image file
             return None
         # Not while a cellular upload runs: together they pull the Pi under-voltage.
         reply = {}
-        with power_exclusive("segmentation", 120):
+        with power_exclusive("segmentation", 30):     # under the 60 s period (#381)
             ok = segformer_via_daemon(tiff_path, output_path, socket_path,
                                       rgb_only=bool(invalid), info=reply)
         if ok:
@@ -1067,6 +1074,8 @@ def segformer(filepath, coreg_state): # operate on coregistered image file
     except Exception as e:
         print(f"⚠️ Failed to run segmentation: {e}")
         return None
+    finally:
+        capture_lease_end(filepath)     # uploads may take the power lock again
 
 @SQify
 def call_shutdown(state):
@@ -2125,8 +2134,8 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
     # cellular down, not whichever brought it up (#337)
     users = CellularUsers()
     users.join()
-    if cellular_active:
-        power.acquire("cellular upload", 60)
+    # Over cellular, each request attempt takes its turn on the power lock
+    # (IPTransmitter.lock_posts, set below), not the whole upload (#381)
     try:
         # ── Collect sensor data ────────────────────────────────────────────────
         # Sensor collection is done BEFORE the reachability check so that a
@@ -2414,8 +2423,6 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
                 return {"status": "queued_cellular_backoff", "success": False,
                         "channels_queued": len(channels)}
         if not reachable and on_demand and not cellular_active:
-            print(f"📶 IP uplink: server unreachable — bringing up {cell}")
-            power.acquire("cellular upload", 60)
             connect_s = tx.cellular_connect_timeout_s
             if only_route and (cell_policy is None or cell_policy.long_wait):
                 connect_s = cellular_wake_budget_s(connect_s)
@@ -2423,43 +2430,87 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
                     print(f"📶 No other way out this wake: {cell} may take up to {connect_s} s to connect")
             elif only_route and cell_policy is not None:
                 print(f"📶 Short cellular try only ({cell_policy.reason})")
-            cell_t0 = _time.monotonic()
+            # Never past the scheduled end of the wake, less its margin (#381)
             try:
-                from tools import cellular_health
-                cellular_health.record_start()  # counts as failed until a delivery
+                from tools.transmit_ip import CELLULAR_WAKE_MARGIN_S, wake_seconds_left
+                left = wake_seconds_left()
+                if left is not None and left - CELLULAR_WAKE_MARGIN_S < connect_s:
+                    connect_s = max(20, int(left - CELLULAR_WAKE_MARGIN_S))
+                    print(f"📶 Near the end of the wake: {cell} gets {connect_s} s to connect")
             except Exception as e:
-                print(f"⚠️ Cellular health not recorded: {e}")
-            cellular_started = cellular_up(cell, connect_s)
-            cell_connect_s = _time.monotonic() - cell_t0
-            if not cellular_started:
-                # Give USB back and stop a late activation (#375), as ip_backlog does
-                users.request_teardown()
-            # Tailscale needs a few seconds to find a path over the new link. Wait
-            # for it locally rather than probing /health over cellular; the POST
-            # below, with its retries, is the reachability check.
-            reachable = cellular_started and tx.wait_tailnet(30)
+                print(f"⚠️ IP uplink: wake end unknown ({e})")
+            # Connecting runs without the power lock, so captures don't wait behind it
+            # (#381); the connect lock keeps it to one bring-up at a time. Never held
+            # while waiting for the power lock.
+            from tools.lock_utils import cellular_connect_lock
+            connect_hold = cellular_connect_lock(connect_s + 40)
             try:
-                from tools.transmit_ip import modem_summary
-                print(f"📶 Cellular: {'up' if cellular_started else 'failed'} after {cell_connect_s:.0f} s"
-                      f"{', tailnet reachable' if reachable else ''}; modem: {modem_summary() or 'unknown'}")
-            except Exception as e:
-                print(f"⚠️ Cellular: modem state unreadable: {e}")
+                connect_hold.__enter__()
+            except TimeoutError:
+                connect_hold = None
+                print(f"⚠️ IP uplink: another {cell} bring-up is still going; trying anyway")
             try:
-                from tools import cellular_health
-                cellular_health.note_brownout()
-                if not reachable:       # a reachable link is scored by the delivery below
-                    cellular_health.record_attempt(False, _time.monotonic() - cell_t0)
-            except Exception as e:
-                print(f"⚠️ Cellular health not recorded: {e}")
-            if cellular_started and not reachable:
-                # No use to us, and Tailscale would keep using data: down at the
-                # end of this upload, or when another upload waiting on it is done
-                users.request_teardown()
-                cellular_started = False
+                recent_fail = False
+                try:
+                    from tools import cellular_health
+                    recent_fail = cellular_health.failed_recently()
+                except Exception:
+                    pass
+                if cellular_status(cell)["active"]:
+                    # Brought up by another upload while this one waited: use it
+                    cellular_active = True
+                    print(f"📶 IP uplink: {cell} is up (brought up by another upload) — using it")
+                    reachable = tx.wait_tailnet(30)
+                elif recent_fail:
+                    # Another upload of this wake just failed to connect: don't spend
+                    # another full timeout on the same network (queued below)
+                    print(f"📶 IP uplink: {cell} failed to connect earlier this wake — not trying again")
+                else:
+                    print(f"📶 IP uplink: server unreachable — bringing up {cell}")
+                    cell_t0 = _time.monotonic()
+                    try:
+                        from tools import cellular_health
+                        cellular_health.record_start()  # counts as failed until a delivery
+                    except Exception as e:
+                        print(f"⚠️ Cellular health not recorded: {e}")
+                    cellular_started = cellular_up(cell, connect_s)
+                    cell_connect_s = _time.monotonic() - cell_t0
+                    if not cellular_started:
+                        # Give USB back and stop a late activation (#375), as ip_backlog does
+                        users.request_teardown()
+                    # Tailscale needs a few seconds to find a path over the new link. Wait
+                    # for it locally rather than probing /health over cellular; the POST
+                    # below, with its retries, is the reachability check.
+                    reachable = cellular_started and tx.wait_tailnet(30)
+                    try:
+                        from tools.transmit_ip import modem_summary
+                        print(f"📶 Cellular: {'up' if cellular_started else 'failed'} after {cell_connect_s:.0f} s"
+                              f"{', tailnet reachable' if reachable else ''}; modem: {modem_summary() or 'unknown'}")
+                    except Exception as e:
+                        print(f"⚠️ Cellular: modem state unreadable: {e}")
+                    try:
+                        from tools import cellular_health
+                        cellular_health.note_brownout()
+                        if not reachable:       # a reachable link is scored by the delivery below
+                            cellular_health.record_attempt(False, _time.monotonic() - cell_t0)
+                    except Exception as e:
+                        print(f"⚠️ Cellular health not recorded: {e}")
+                    if cellular_started and not reachable:
+                        # No use to us, and Tailscale would keep using data: down at the
+                        # end of this upload, or when another upload waiting on it is done
+                        users.request_teardown()
+                        cellular_started = False
+            finally:
+                if connect_hold is not None:
+                    connect_hold.__exit__(None, None, None)
         if not reachable:
             print(f"⚠️ IP uplink: server unreachable at {tx.server_url} — queuing reading")
             tx.keep_queued(live_entry, channels, ts_now)
             return {"status": "queued", "success": False, "channels_queued": len(channels)}
+
+        # Over cellular each request attempt takes its turn on the power lock,
+        # after any capture in progress (tools/lock_utils.py upload_power_turn)
+        tx.lock_posts = bool(cellular_started or cellular_active)
 
         # ── Transmit live reading first ────────────────────────────────────────
         # The newest reading is the one the dashboard needs, so it goes before the
@@ -2504,15 +2555,27 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
 
             # ── Then drain previously queued readings ──────────────────────────
             # Oldest first. On cellular each wake sends only a few (tools/transmit_ip.py),
-            # and the drain stops near the scheduled end of the wake (drain_deadline)
+            # and the drain stops near the scheduled end of the wake (drain_deadline).
+            # Only on the wake's last upload, so it never holds up a capture (#381);
+            # in emergency mode (every upload is the last) the per-attempt lock bounds it.
+            try:
+                from tools.wake_gate import more_uploads_expected
+                later_upload = more_uploads_expected()
+            except Exception:
+                later_upload = False
             try:
                 from tools.transmit_ip import drain_deadline
                 stop_at = drain_deadline()
             except Exception as e:
                 print(f"⚠️ IP uplink: wake end unknown ({e}); draining without a time limit")
                 stop_at = None
-            drain = tx._drain_queue(metered=cellular_started or cellular_active, skip=live_entry,
-                                    stop_at=stop_at)
+            if later_upload:
+                drain = {"drained": 0, "failed": False, "drained_ts": []}
+                if tx.backlog_oldest() is not None:
+                    print("📦 IP uplink: backlog waits for this wake's last upload")
+            else:
+                drain = tx._drain_queue(metered=cellular_started or cellular_active, skip=live_entry,
+                                        stop_at=stop_at)
             delivered_ts.extend(drain.get("drained_ts", []))
             if drain["drained"]:
                 print(f"✅ IP uplink: drained {drain['drained']} queued reading(s)")

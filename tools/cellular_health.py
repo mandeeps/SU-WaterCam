@@ -230,6 +230,21 @@ def record_attempt(ok: bool, seconds: float, path: Optional[str] = None) -> None
     _update(rec, path)
 
 
+#: A bring-up that failed this recently in this boot isn't repeated by an
+#: upload that was waiting for it (tools/lock_utils.py cellular_connect_lock)
+RECENT_FAILURE_S = 300
+
+
+def failed_recently(path: Optional[str] = None) -> bool:
+    """Whether a cellular bring-up already failed in this boot within
+    RECENT_FAILURE_S: a second upload of the same wake then queues its reading
+    instead of spending another full connect timeout."""
+    boot = _boot()
+    st = _load(path or STATE_PATH)
+    return (bool(boot) and st.get("last_fail_boot") == boot and not st.get("open_boot")
+            and 0 <= time.time() - float(st.get("last_fail", 0) or 0) < RECENT_FAILURE_S)
+
+
 def record_searching(seconds: float, path: Optional[str] = None) -> None:
     """The end of the warm-up's registration wait: modem-on time outside
     cellular_up, and the attempt record_start opened is closed."""

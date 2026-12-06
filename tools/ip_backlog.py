@@ -54,7 +54,7 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
       its bytes are counted like any other (tools/cellular_usage.py).
     Either drain stops near the scheduled end of the wake (drain_deadline).
     Returns the drain result, or None when nothing was sent."""
-    from tools.transmit_ip import cellular_up, cellular_down, drain_deadline, wifi_connected
+    from tools.transmit_ip import cellular_down, cellular_status, cellular_up, drain_deadline, wifi_connected
     from tools import lora_store_forward as _lsf
 
     oldest = tx.backlog_oldest()
@@ -87,15 +87,31 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
         users.join()
         started = False
         try:
-            power.acquire("cellular upload", 60)
+            # Connecting runs without the power lock (captures don't wait behind it,
+            # #381), under the connect lock (one bring-up at a time); each request
+            # attempt then takes its turn on the power lock (tx.lock_posts)
             if cellular_active:
                 reachable = tx.wait_tailnet(30)
             else:
-                print(f"📶 IP backlog ages out in {max(0, left_s) / 3600:.0f} h — bringing up {cell} to send it")
-                started = cellular_up(cell, tx.cellular_connect_timeout_s)
-                if not started:
-                    users.request_teardown()    # give USB back and stop a late activation
-                reachable = started and tx.wait_tailnet(30)
+                from tools.lock_utils import cellular_connect_lock
+                hold = cellular_connect_lock(tx.cellular_connect_timeout_s + 40)
+                try:
+                    hold.__enter__()
+                except TimeoutError:
+                    hold = None
+                try:
+                    if cellular_status(cell)["active"]:
+                        reachable = tx.wait_tailnet(30)     # another upload brought it up
+                    else:
+                        print(f"📶 IP backlog ages out in {max(0, left_s) / 3600:.0f} h — bringing up {cell} to send it")
+                        started = cellular_up(cell, tx.cellular_connect_timeout_s)
+                        if not started:
+                            users.request_teardown()    # give USB back and stop a late activation
+                        reachable = started and tx.wait_tailnet(30)
+                finally:
+                    if hold is not None:
+                        hold.__exit__(None, None, None)
+            tx.lock_posts = True
             if reachable:
                 drain = tx._drain_queue(metered=True, stop_at=drain_deadline())
             else:

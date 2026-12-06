@@ -61,7 +61,7 @@ import tools.ip_backlog  # noqa: E402,F401  (patched in _run)
 
 
 def _run(tx, joined=False, status=ON_DEMAND_IDLE, wifi=False, up=True, in_range=False, later_status=None, lock_dir=None, down_effect=None, status_effect=None,
-         down_run=None, ensure_on=None, budget=None, health_effect=None, deadline=None):
+         down_run=None, ensure_on=None, budget=None, health_effect=None, deadline=None, up_effect=None):
     """Run ip_uplink_transmit with hardware and NetworkManager patched; return the mocks."""
     import ticktalk_main
     handler = MagicMock()
@@ -89,7 +89,7 @@ def _run(tx, joined=False, status=ON_DEMAND_IDLE, wifi=False, up=True, in_range=
         m["in_range"] = stack.enter_context(patch("tools.transmit_ip.wifi_in_range", return_value=in_range))
         m["health"] = stack.enter_context(patch("tools.lora_health.assess", side_effect=health_effect,
                                                 return_value={"healthy": joined, "reason": "test"}))
-        m["up"] = stack.enter_context(patch("tools.transmit_ip.cellular_up", return_value=up))
+        m["up"] = stack.enter_context(patch("tools.transmit_ip.cellular_up", return_value=up, side_effect=up_effect))
         # the rest of the wake, when cellular is the only way out; by default the configured timeout
         m["budget"] = stack.enter_context(patch("tools.transmit_ip.cellular_wake_budget_s",
                                                 side_effect=(lambda d: d) if budget is None else (lambda d: budget)))
@@ -258,11 +258,52 @@ class TestWiFiThenCellular:
         from tools import cellular_health, config_io
         tx = _tx(reachable=False)
         tx.wait_tailnet.return_value = False
-        _run(tx)
+        with patch.object(cellular_health, "_boot", return_value="wake-1"):
+            _run(tx)
         assert config_io.read_json(cellular_health.STATE_PATH)["consecutive_failures"] == 1
         tx2 = _tx(reachable=False)
-        _run(tx2)
+        with patch.object(cellular_health, "_boot", return_value="wake-2"):
+            _run(tx2)
         assert config_io.read_json(cellular_health.STATE_PATH)["consecutive_failures"] == 0
+
+    def test_power_lock_not_held_while_connecting(self):
+        import fcntl
+        from tools import lock_utils
+        seen = {}
+
+        def fake_up(cell, timeout):
+            fd = open(lock_utils.POWER_LOCK, "a")
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                seen["power_free"] = True
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except BlockingIOError:
+                seen["power_free"] = False
+            fd.close()
+            return True
+        tx = _tx(reachable=False)
+        m = _run(tx, up_effect=fake_up)
+        assert seen.get("power_free") is True
+        assert tx.lock_posts is True        # each POST attempt takes its turn instead
+
+    def test_backlog_waits_for_the_last_upload(self):
+        tx = _tx(reachable=True)
+        tx._drain_queue.return_value = {"drained": 2, "failed": False, "failed_file": None, "drained_ts": []}
+        with patch("tools.wake_gate.more_uploads_expected", return_value=True):
+            m = _run(tx, wifi=True)
+        tx._drain_queue.assert_not_called()
+        assert m["result"]["success"] is True
+
+    def test_failed_connect_not_repeated_in_the_same_wake(self):
+        from tools import cellular_health
+        tx = _tx(reachable=False)
+        tx.wait_tailnet.return_value = False
+        with patch.object(cellular_health, "_boot", return_value="wake-1"):
+            m1 = _run(tx)
+            m2 = _run(_tx(reachable=False))
+        assert m1["up"].call_count == 1
+        m2["up"].assert_not_called()
+        assert m2["result"]["status"] == "queued"
 
     def test_brownout_means_short_try(self):
         from tools import cellular_health

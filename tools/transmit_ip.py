@@ -52,6 +52,7 @@ if _REPO not in _sys.path:
     _sys.path.insert(0, _REPO)   # so ./tools/transmit_ip.py can import the tools package
 
 import ipaddress
+import contextlib
 import json
 import logging
 import math
@@ -338,6 +339,11 @@ class IPTransmitter:
         self.wifi_grace_s: int = max(0, _coerce_int(cfg.get("wifi_grace_s"), 45))
         self._queue_dir: str = os.path.abspath(queue_dir or _DEFAULT_QUEUE_DIR)
 
+        # Set by the caller while sending over cellular: each request attempt then
+        # takes its turn on the power lock (tools/lock_utils.py upload_power_turn),
+        # after any capture in progress, and lets go between attempts (#381)
+        self.lock_posts: bool = False
+
         self._session = requests.Session()
         self._session.headers.update({"Content-Type": "application/json"})
         self._key_refused_logged = False
@@ -423,9 +429,10 @@ class IPTransmitter:
         ok = False
         if self.trusted:
             try:
-                resp = self._session.post(f"{self.server_url}/ip/ack",
-                                          json={"device_id": self.device_id, "acks": acks},
-                                          timeout=self.timeout_s, headers=self._auth_headers())
+                with self._power_turn("cellular ack POST"):
+                    resp = self._session.post(f"{self.server_url}/ip/ack",
+                                              json={"device_id": self.device_id, "acks": acks},
+                                              timeout=self.timeout_s, headers=self._auth_headers())
                 try:
                     body = resp.json()
                 except ValueError:
@@ -464,7 +471,8 @@ class IPTransmitter:
         url = f"{self.server_url}/ip/downlink/{self.device_id}"
 
         try:
-            resp = self._session.get(url, timeout=self.timeout_s, headers=self._auth_headers())
+            with self._power_turn("cellular command poll"):
+                resp = self._session.get(url, timeout=self.timeout_s, headers=self._auth_headers())
         except requests.exceptions.ConnectionError as exc:
             return {"success": False, "commands": [], "status_code": None,
                     "error": f"Connection error: {exc}"}
@@ -838,6 +846,14 @@ class IPTransmitter:
     # Internal helpers                                                     #
     # ------------------------------------------------------------------ #
 
+    def _power_turn(self, what: str):
+        """The power lock for one request attempt over cellular (lock_posts);
+        nothing over WiFi."""
+        if not getattr(self, "lock_posts", False):
+            return contextlib.nullcontext()
+        from tools.lock_utils import upload_power_turn
+        return upload_power_turn(what)
+
     def _post_with_retry(
         self, url: str, payload: Dict[str, Any]
     ) -> Dict[str, Any]:
@@ -863,11 +879,12 @@ class IPTransmitter:
 
         for attempt in range(1, self.retry_attempts + 1):
             try:
-                sent_at = time.monotonic()
-                resp = self._session.post(
-                    url, json=payload, timeout=self.timeout_s, headers=self._auth_headers()
-                )
-                rtt_s = time.monotonic() - sent_at
+                with self._power_turn("cellular upload POST"):
+                    sent_at = time.monotonic()
+                    resp = self._session.post(
+                        url, json=payload, timeout=self.timeout_s, headers=self._auth_headers()
+                    )
+                    rtt_s = time.monotonic() - sent_at
                 received_at = time.time()          # before parsing: correct_clock's offset is from here
                 last_status = resp.status_code
 

@@ -19,11 +19,11 @@ recent wakes, under-voltage, or the daily cellular budget used).
 
 The modem's start-up current and its registration bursts are kept away from
 the heavy steps (coregistration, segmentation): USB goes on under the power
-lock (tools/lock_utils.py power_exclusive), which is held until ModemManager
-reports the modem registered, or failed, or REGISTER_WAIT_S has passed. On 009
-(cellular-only, 2026-12-05) USB-on to a finished upload took 29-33 s, so
-registration was done within about 25 s; the cap leaves twice that for weaker
-signal. Once registered, an idle modem transmits only rarely. This runs on its
+lock (tools/lock_utils.py upload_power_turn: after any capture in progress),
+which is held until ModemManager reports the modem registered, or failed, or
+REGISTER_WAIT_S (30 s) has passed. Registration took 18-25 s where measured; the
+cap keeps the first capture inside the graph's 60 s period (#381). A modem not
+registered by then keeps registering during segmentation. Once registered, an idle modem transmits only rarely. This runs on its
 own thread, so photos and the thermal frame are taken meanwhile; the heavy
 steps wait for the lock (up to 120 s).
 
@@ -45,8 +45,10 @@ MARKER = "/tmp/watercam-cellular-warmup"
 #: the upload may run in another process)
 FINISHED = "/tmp/watercam-cellular-warmup.done"
 #: The power lock is held after USB goes on until the modem is registered, at
-#: most this long
-REGISTER_WAIT_S = 60
+#: most this long: the first capture's coregistration waits behind it, and a
+#: capture whose steps run past the 60 s period is lost (#381). Registration
+#: measured 18-25 s.
+REGISTER_WAIT_S = 30
 #: How often ModemManager's state is read meanwhile
 POLL_S = 2
 #: ModemManager states that end the wait: registration is done (or past), or
@@ -57,10 +59,11 @@ LOCK_WAIT_S = 30
 
 
 def _power_on() -> None:
-    from tools.lock_utils import power_exclusive
+    from tools.lock_utils import upload_power_turn
     from tools.usb_power import acquire
     try:
-        with power_exclusive("cellular warm-up", LOCK_WAIT_S):
+        # After any capture in progress, like an upload (tools/lock_utils.py)
+        with upload_power_turn("cellular warm-up", LOCK_WAIT_S):
             if os.path.exists(FINISHED):
                 print("📶 Cellular warm-up: the upload is already done — not powering the modem")
                 return

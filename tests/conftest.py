@@ -368,6 +368,16 @@ def _gps_pose_usb_state(monkeypatch, tmp_path, request):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_lock_files(monkeypatch, tmp_path):
+    """The capture leases, the cellular connect lock and the power lock live in
+    /tmp on a node: a test directory per test, so tests never wait on each other."""
+    from tools import lock_utils
+    monkeypatch.setattr(lock_utils, "CAPTURE_LEASE_DIR", str(tmp_path / "capture-leases"))
+    monkeypatch.setattr(lock_utils, "CELLULAR_CONNECT_LOCK", str(tmp_path / "connect.lock"))
+    monkeypatch.setattr(lock_utils, "POWER_LOCK", str(tmp_path / "power.lock"))
+
+
+@pytest.fixture(autouse=True)
 def _no_real_cellular_health(monkeypatch, tmp_path):
     """tools/cellular_health.py keeps its state in data/ and reads get_throttled:
     a test file per test, and no under-voltage unless a test says so."""

@@ -60,7 +60,7 @@ SKIP = "skip:wake-captures-done"
 #: A capture still out with no start or arrival for this long counts as stuck.
 #: Timed on the monotonic clock (system-wide, from boot): the wall clock can be
 #: stepped mid-wake (tools/transmit_ip.correct_clock, network or GPS time).
-STUCK_S = 300
+STUCK_S = 120   # a capture lost to #381 holds the wake this long before another starts
 
 
 def is_skip(value) -> bool:
