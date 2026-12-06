@@ -1058,6 +1058,21 @@ def test_coverage_names_a_silent_mdot_instead_of_weak_lora(env):
     assert "LoRa transceiver (mDot)" in res.message and "weak" not in res.message
     assert "rely on cellular" in res.message                 # no site Wi-Fi configured
 
+    # A Wi-Fi-only unit has no cellular to fall back on (null reads as Wi-Fi only too)
+    for cell in ("", None):
+        (env / "repo" / "runtime_config.json").write_text(json.dumps({"ip_upload": {"cellular_connection": cell}}))
+        ctx, _ = ctx_for([""], runner)
+        res = fs.step_coverage(ctx)
+        assert "cellular" not in res.message.replace("(no cellular)", "") and "no way to send data" in res.message
+
+
+def test_coverage_on_a_wifi_only_unit_with_no_signal_doesnt_promise_cellular(env):
+    (env / "repo" / "runtime_config.json").write_text(json.dumps({"ip_upload": {"cellular_connection": ""}}))
+    weak = json.dumps({"healthy": False, "reason": "not joined", "gateways": 0}) + "\n"
+    ctx, _ = ctx_for([""], FakeRunner([("probe_mdot=True", weak, 0)] + NODE))
+    res = fs.step_coverage(ctx)
+    assert "rely on cellular" not in res.message and "no way to send data" in res.message
+
 
 def test_declining_the_rejoin_says_the_checks_are_of_the_current_link(env):
     runner = FakeRunner([("mdot_answers(get_lora_handler", "true\n", 0)] + NODE)

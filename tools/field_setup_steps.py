@@ -434,6 +434,14 @@ def mdot_answers(ctx: Context) -> Optional[bool]:
     return v if isinstance(v, bool) else None
 
 
+def cellular_profile(cfg: Dict[str, Any]) -> str:
+    """The cellular connection the unit uses, read as tools/transmit_ip.py reads it
+    (missing: "Quectel"); "" for a Wi-Fi-only unit."""
+    ip = cfg.get("ip_upload")
+    cell = ip.get("cellular_connection", "Quectel") if isinstance(ip, dict) else "Quectel"
+    return cell if isinstance(cell, str) else ""
+
+
 MDOT_SILENT_HELP = ("check the mDot's power and serial wiring (readiness_check.py reads it too). "
                     "LoRa won't work until it answers")
 
@@ -768,19 +776,21 @@ def step_coverage(ctx: Context) -> StepResult:
         wifi[p] = seen.get(ssid)
         ui.say(f"  Site Wi-Fi '{p}': " + (f"seen, signal {seen[ssid]}%" if ssid in seen else "not seen"))
     vals = {"coverage_lora": lora, "coverage_wifi": wifi}
+    fallback = ("the unit will rely on cellular" if cellular_profile(read_config()) else
+                "this unit is Wi-Fi only (no cellular), so it would have no way to send data from here")
     if lora.get("healthy"):
         return StepResult("pass", "LoRa reaches a gateway from here.", vals)
     if lora.get("mdot_answers") is False:
         return StepResult("warn", "Can't reach the LoRa transceiver (mDot), so LoRa wasn't tested here: "
                                   + MDOT_SILENT_HELP + "."
                                   + (" The site Wi-Fi is seen." if any(v for v in wifi.values()) else
-                                     " No known Wi-Fi is good here either: the unit will rely on cellular."),
+                                     f" No known Wi-Fi is good here either: {fallback}."),
                           vals)
     if any(v for v in wifi.values()):
         return StepResult("warn", "LoRa is weak here; the unit will send over the site Wi-Fi instead. "
                                   "A higher or more open spot may help LoRa.", vals)
-    return StepResult("warn", "Neither LoRa nor a known Wi-Fi network is good here. Try another spot, "
-                              "or the unit will rely on cellular.", vals)
+    return StepResult("warn", "Neither LoRa nor a known Wi-Fi network is good here. Try another spot; "
+                              f"otherwise {fallback}.", vals)
 
 
 # ── B. mounting ─────────────────────────────────────────────────────────────
@@ -879,9 +889,7 @@ def step_connectivity(ctx: Context) -> StepResult:
 
     results["wifi"] = _site_wifi_test(ctx)
 
-    ip = cfg.get("ip_upload") or {}
-    cell = ip.get("cellular_connection", "Quectel")     # as tools/transmit_ip.py reads it
-    conn = cell if isinstance(cell, str) else ""
+    conn = cellular_profile(cfg)
     if not conn:
         ui.say("  Cellular: this unit is set to Wi-Fi only (ip_upload.cellular_connection is empty); skipped.")
     elif ui.yes_no("  Test cellular? It uses a few hundred KB of the SIM's data.", default=True):
