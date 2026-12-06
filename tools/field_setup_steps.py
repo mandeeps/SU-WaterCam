@@ -11,8 +11,9 @@ The order is by what the person is doing with the unit (phases):
   A. before mounting, unit in hand near the site
   B. mounting
   C. at the final position
-Everything that needs the box in hand (the power wiggle test, the magnetometer)
-comes before it is fixed in place.
+The compass (magnetometer) calibration needs the box in hand, so it comes
+before it is fixed in place. The power wiggle test is a bench check
+(BENCH_STEPS: field_setup.py --step wiggle), done before the trip.
 
 Text is plain ASCII: it must read on a serial console as well as over SSH.
 """
@@ -41,6 +42,9 @@ VENV_PY = os.path.join(REPO, "venv", "bin", "python")
 CONFIG = os.path.join(REPO, "runtime_config.json")
 CALIBRATION = os.path.join(REPO, "config", "camera_calibration.json")
 HOLD_FLAG = "/etc/watercam/hold-awake"
+#: Marks a bench unit for the hardware tests (docs/BENCH_HARDWARE_TESTS.md): never
+#: on a deployed unit, so finish removes it
+BENCH_FLAG = "/etc/watercam/bench-unit"
 #: pi's, as in tools/witty_pi_4.py and tools/powerlog.py: not "~", which is /root
 #: when this runs under sudo (007: finish found no schedule there and left the unit
 #: with no wake alarm)
@@ -72,6 +76,13 @@ class Abort(Exception):
     """The person quit (end of input, or 'q' at a prompt)."""
 
 
+class Skip(Exception):
+    """The person skipped the current step ('s' at a prompt, where the step allows it)."""
+
+#: Answers that skip the current step
+SKIP_ANSWERS = ("s", "skip")
+
+
 @dataclass
 class StepResult:
     status: str                       # pass | warn | fail | skip
@@ -85,6 +96,9 @@ class Step:
     phase: str
     title: str
     fn: Callable[["Context"], StepResult]
+    #: Can the person skip it ('s')? Not start and finish (they hold and release the unit),
+    #: nor mount (later steps use what it records)
+    skippable: bool = True
 
 
 # ── the person ──────────────────────────────────────────────────────────────
@@ -96,6 +110,8 @@ class TerminalUI:
         # Flushed every line: over SSH stdout is a pipe, and a command run in
         # between (the health check) writes straight to it
         self._input, self._print = inp, out or (lambda text: print(text, flush=True))
+        #: Set by field_setup.run_step: 's' at a prompt skips the step
+        self.can_skip = False
 
     def say(self, text: str = "") -> None:
         self._print(text)
@@ -113,6 +129,8 @@ class TerminalUI:
         answer = (answer or "").strip()
         if answer.lower() in ("q", "quit"):
             raise Abort()
+        if self.can_skip and answer.lower() in SKIP_ANSWERS:
+            raise Skip()
         return answer
 
     def ask(self, prompt: str, default: str = "") -> str:
@@ -247,7 +265,7 @@ class Session:
                 s = cls.load(d)
             except (OSError, ValueError):
                 continue
-            if not s.data.get("finished") and not s.data.get("dry_run"):
+            if not s.data.get("finished") and not s.data.get("dry_run") and not s.data.get("bench"):
                 return s
         return None
 
@@ -692,7 +710,7 @@ def step_health(ctx: Context) -> StepResult:
     if r.returncode == HEALTH_GPS_ONLY:
         return StepResult("warn", "Everything is fine except the GPS, which has no position yet. That is "
                                   "normal indoors and for a few minutes after a cold start outdoors; the "
-                                  "first capture (step 11) waits for it. Carry on.", vals)
+                                  "first capture waits for it. Carry on.", vals)
     if r.returncode != 0:
         return StepResult("fail", "The health check found a problem (see above). Fix it before mounting.", vals)
     return StepResult("pass", "The unit is healthy.", vals)
@@ -727,15 +745,19 @@ def step_new_site(ctx: Context) -> StepResult:
 
 
 def step_wiggle(ctx: Context) -> StepResult:
+    """A bench check before the trip (field_setup.py --step wiggle): the power wiring
+    holds while the box is handled. Not part of the site sequence."""
     ui = ctx.ui
+    # It doesn't run start, which holds the unit: one on its schedule could power off
+    # in the middle of the 60 s and be taken for a wiring fault
+    if read_config().get("hold_awake") is not True and not os.path.exists(HOLD_FLAG):
+        return StepResult("fail", "The unit isn't held awake, so it may power off during the test. Hold it "
+                                  "first (hold_awake true, as in bench mode), then repeat.", {})
     ui.say("  This checks the power wiring while you can still handle the box.")
     ui.say(f"  For {WIGGLE_S} seconds: gently tug the power cable at the Witty Pi, nudge the")
     ui.say("  mDot wiring, and tilt the box a few times. The unit must not restart or dip.")
     ui.pause("  Press Enter, then start.")
     start_restarts, start_t = restarts_logged(), throttled(ctx)
-    ctx.session.values["wiggle_boot_id"] = boot_id()
-    ctx.session.values["restarts_before_mount"] = start_restarts
-    ctx.session.save()
     low, readings = None, 0
     end = time.monotonic() + WIGGLE_S
     while time.monotonic() < end:
@@ -792,7 +814,13 @@ def step_magnetometer(ctx: Context) -> StepResult:
                                   "are calibrated at the bench before the trip (FIELD_DEPLOYMENT_GUIDE.md 1.7, "
                                   f"tools/bno055_calibration.py), and {os.path.basename(calib)} is missing. "
                                   "Without it the compass calibration can't be kept.", {})
-    ui.say("  Calibrate the compass (magnetometer) before mounting: metal nearby spoils it.")
+    ui.say("  Calibrate the compass (magnetometer) before the unit is fixed in place: the")
+    ui.say("  pole, brackets and screws spoil it, and the box must turn freely.")
+    if not ui.yes_no("  Is the unit still loose (not yet tightened or fixed on its mount)?", default=True):
+        return StepResult("skip", "Skipped: the unit is already fixed in place, where the compass can't be "
+                                  "calibrated. It keeps its earlier compass calibration; calibrate it at the "
+                                  "next visit, before tightening the mount.", {"magnetometer": "secured"})
+    ui.say("  Calibrate it now, before tightening anything.")
     ui.say("  Stand at least 10 m from vehicles, the pole, fences and cables, with the box")
     ui.say("  closed as it will be deployed. The tool will ask you to move it in a slow")
     ui.say("  figure-eight; keep going for 30 s after it shows mag=3.")
@@ -858,6 +886,13 @@ def step_mount(ctx: Context) -> StepResult:
     ui = ctx.ui
     ui.say("  Mount the unit rigidly: it must not sway or turn. Aim the camera at the area")
     ui.say("  to monitor. Don't seal the case yet.")
+    # Power at the mount checks against this: a restart while the unit is handled and
+    # mounted is a power fault. Taken here, not at start, so a deliberate power-off
+    # between visits (a session resumed another day) isn't taken for one.
+    ctx.session.values["mount_boot_id"] = boot_id()
+    ctx.session.values["restarts_before_mount"] = restarts_logged()
+    ctx.session.values.pop("stopped_after_mount", None)     # a stop before this doesn't count
+    ctx.session.save()
     ui.pause("  Press Enter when it is fixed in place.")
     site: Dict[str, Any] = {}
     site["mount_height_m"] = ui.number("  Mount height above the water or ground, in meters:", 0.1, 50)
@@ -1116,9 +1151,23 @@ def step_power_mount(ctx: Context) -> StepResult:
     restarted = before is not None and restarts_logged() > before
     ctx.ui.say(f"  Power flags: {describe_throttled(t)}; output {v if v is not None else '?'} V")
     vals = {"vout_at_mount": v, "throttled_at_mount": t}
-    if restarted or (ctx.session.values.get("wiggle_boot_id") not in (None, boot_id())):
-        return StepResult("fail", "The unit restarted since the wiggle test: check the power wiring before "
-                                  "sealing the case.", vals)
+    started = ctx.session.values.get("mount_boot_id") or ctx.session.values.get("wiggle_boot_id")
+    if restarted or started not in (None, boot_id()):
+        stop = ctx.session.values.get("stopped_after_mount") or {}
+        # Only stops after mounting are recorded: in the mount's boot, or chained from an
+        # earlier one across the single restart it allowed (field_setup.py's stop path)
+        if (started is not None and stop.get("boot") not in (None, "", boot_id())
+                and stop.get("restarts") is not None
+                and restarts_logged() - stop["restarts"] == 1):     # 0 or less: the log was reset
+            # Setup was stopped (q) after mounting, and the unit has
+            # started once since: that may be the power-off the stop message suggests,
+            # which can't be told from a wiring fault
+            return StepResult("warn", "The unit restarted once since setup was stopped after mounting. If you "
+                                      "switched it off, that was it. If you didn't, treat this as a loose power "
+                                      "connection. Either way, tug the power cable gently and watch for a "
+                                      "restart before sealing the case.", vals)
+        return StepResult("fail", "The unit restarted while it was being mounted: check the power wiring "
+                                  "before sealing the case.", vals)
     if t and t & 0x1:
         return StepResult("fail", "The supply is under-voltage now: check the battery and the cable.", vals)
     if v is not None and v < MIN_VOUT:
@@ -1465,6 +1514,14 @@ def step_finish(ctx: Context) -> StepResult:
     ctx.set_parameter("hold_awake", False, before=cfg.get("hold_awake"))
     if os.path.exists(HOLD_FLAG):
         ctx.change("remove the old hold-awake flag file", ["sudo", "rm", "-f", HOLD_FLAG], before="present")
+    if os.path.exists(BENCH_FLAG):
+        ui.say(f"  This unit is marked as a bench unit ({BENCH_FLAG}): that must never stay on a deployed")
+        ui.say("  unit. Keep it only for a rehearsal on a bench unit.")
+        if ui.yes_no("  Remove the bench-unit marker?", default=True):
+            ctx.change("remove the bench-unit marker (never on a deployed unit)", ["sudo", "rm", "-f", BENCH_FLAG],
+                       before="present")
+        else:
+            ui.say("  Kept: remove it before this unit is deployed.")
     ctx.change("enable the capture service", ["sudo", "systemctl", "enable", "ticktalk"])
 
     # A deployed unit always gets recovery boot and the Witty Pi settings it relies on to
@@ -1559,21 +1616,27 @@ def step_finish(ctx: Context) -> StepResult:
 
 
 STEPS: List[Step] = [
-    Step("start", "A", "Start: keep the unit awake for setup", step_start),
+    Step("start", "A", "Start: keep the unit awake for setup", step_start, skippable=False),
     Step("health", "A", "Check the node", step_health),
     Step("new_site", "A", "New site or new angle", step_new_site),
-    Step("wiggle", "A", "Power wiggle test", step_wiggle),
-    Step("magnetometer", "A", "Compass (magnetometer) calibration", step_magnetometer),
+    Step("magnetometer", "A", "Compass (magnetometer) calibration, before tightening", step_magnetometer),
     Step("coverage", "A", "Signal at the chosen spot", step_coverage),
-    Step("mount", "B", "Mount and record", step_mount),
+    # Not skippable: it records the site and resets the pose reference, which heading
+    # and power at the mount rely on
+    Step("mount", "B", "Mount and record", step_mount, skippable=False),
     Step("connectivity", "C", "Connectivity from the final position", step_connectivity),
     Step("power_mount", "C", "Power at the mount", step_power_mount),
     Step("heading", "C", "Mount heading (with RTK)", step_heading),
     Step("reference_photo", "C", "Reference photo", step_reference_photo),
     Step("first_capture", "C", "First capture and flood baseline", step_first_capture),
-    Step("finish", "C", "Finish: back on the schedule", step_finish),
+    Step("finish", "C", "Finish: back on the schedule", step_finish, skippable=False),
 ]
 STEP_IDS = [s.id for s in STEPS]
+#: Checks done at the bench before the trip, run one at a time with --step
+BENCH_STEPS: List[Step] = [
+    Step("wiggle", "bench", "Power wiggle test (bench, before the trip)", step_wiggle),
+]
+BENCH_STEP_IDS = [s.id for s in BENCH_STEPS]
 
 PHASES = {
     "A": "Phase A: before mounting. Keep the unit in hand, near the site.",
