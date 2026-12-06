@@ -174,7 +174,15 @@ def _ended(session: fs.Session, e: BaseException) -> int:
     name = getattr(e, "signame", "Ctrl-C")
     session.log(f"ended by {name}" + (f" during {session.data['running']['step']}"
                                       if (session.data.get("running") or {}).get("step") else ""))
-    session.save()
+    cause = e.__context__
+    if cause is not None and not isinstance(cause, (fs.Hangup, KeyboardInterrupt)):
+        # A hangup held during a save that then failed (a full SD card, say) replaces
+        # the error: keep it in the log, or the real fault is never seen
+        session.log(f"  while handling: {cause!r}")
+    try:
+        session.save()
+    except OSError as err:
+        session.log(f"  final save failed: {err!r}")
     try:
         with open(os.path.join(session.path, "summary.txt"), "w") as f:
             f.write(summary(session) + "\n")

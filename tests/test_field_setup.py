@@ -1738,3 +1738,26 @@ def test_a_hangup_while_a_bench_session_opens_is_closed_properly(env, monkeypatc
     monkeypatch.setattr(fs, "BENCH_STEPS", [fs.Step("wiggle", "A", "Wiggle", lambda c: fs.StepResult("pass", "ok"))])
     monkeypatch.setattr(fs, "BENCH_STEP_IDS", ["wiggle"])
     assert cli.main(["--step", "wiggle"]) == 129
+
+
+def test_a_save_error_hidden_by_a_held_hangup_is_logged(env, monkeypatch):
+    """A save that fails while a hangup is held raises the Hangup: the error itself
+    must still reach setup.log (GLM review of #395)."""
+    real = fs.Session._save
+    state = {"fail": False}
+
+    def _save(self):
+        if state["fail"]:
+            state["fail"] = False
+            fs.hangup("SIGHUP")                         # held: a save is running
+            raise OSError(28, "No space left on device")
+        real(self)
+    monkeypatch.setattr(fs.Session, "_save", _save)
+
+    def fn(ctx):
+        state["fail"] = True
+        ctx.session.save()
+    argv, _ = _one_step_setup(env, monkeypatch, fn)
+    assert cli.main(argv) == 129
+    log = open(os.path.join(fs.Session.latest_unfinished().path, "setup.log")).read()
+    assert "No space left on device" in log
