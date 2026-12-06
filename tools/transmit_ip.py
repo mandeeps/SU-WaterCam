@@ -1723,28 +1723,34 @@ MTU_PROBE_SIZES = (1500, 1460, 1420, 1280)
 SYSFS_NET = "/sys/class/net"
 
 
+def link_mtu(iface: str = "wwan0") -> int:
+    """The running link's MTU, 0 if unreadable (no such interface)."""
+    try:
+        with open(os.path.join(SYSFS_NET, iface, "mtu")) as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return 0
+
+
+def set_link_mtu(iface: str, mtu: int) -> bool:
+    """Set the running link's MTU (not the profile). Needs root (sudo -n)."""
+    try:
+        return subprocess.run(["sudo", "-n", "ip", "link", "set", iface, "mtu", str(mtu)],
+                              capture_output=True, text=True, timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def lift_link_mtu(iface: str = "wwan0", mtu: int = MTU_PROBE_SIZES[0]) -> int:
     """Raise the running link's MTU to `mtu` so probe_path_mtu can try every size:
     a "don't fragment" ping larger than the link's own MTU fails on the unit
     ("message too long"), so a profile set to 1420 (the installer's default) would
-    otherwise always measure 1420. Transient: the profile's gsm.mtu applies again
-    at the next bring-up. Needs root (sudo -n). Returns the link's MTU afterwards,
-    0 if unreadable."""
-    path = os.path.join(SYSFS_NET, iface, "mtu")
-
-    def read() -> int:
-        try:
-            with open(path) as f:
-                return int(f.read().strip())
-        except (OSError, ValueError):
-            return 0
-    if 0 < read() < mtu:
-        try:
-            subprocess.run(["sudo", "-n", "ip", "link", "set", iface, "mtu", str(mtu)],
-                           capture_output=True, text=True, timeout=10)
-        except (OSError, subprocess.SubprocessError):
-            pass
-    return read()
+    otherwise always measure 1420. Put the link back afterwards (set_link_mtu):
+    a session left up at 1500 stalls TLS and SSH on a 1460 path (#377). Returns
+    the link's MTU afterwards, 0 if unreadable."""
+    if 0 < link_mtu(iface) < mtu:
+        set_link_mtu(iface, mtu)
+    return link_mtu(iface)
 
 
 def probe_path_mtu(iface: str = "wwan0", host: str = "1.1.1.1") -> Optional[int]:

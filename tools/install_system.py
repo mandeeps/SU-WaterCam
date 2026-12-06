@@ -392,10 +392,11 @@ class Installer:
 
     def cellular_connection(self) -> str:
         try:
-            cfg = json.load(open(os.path.join(self.repo, "runtime_config.json")))
-            return (cfg.get("ip_upload") or {}).get("cellular_connection") or "Quectel"
+            with open(os.path.join(self.repo, "runtime_config.json")) as f:
+                name = (json.load(f).get("ip_upload") or {}).get("cellular_connection")
         except (OSError, ValueError, AttributeError):
-            return "Quectel"
+            name = None
+        return name if isinstance(name, str) and name.strip() else "Quectel"
 
     def plan_cellular_mtu(self) -> None:
         """gsm.mtu DEFAULT_CELLULAR_MTU on a profile still on automatic; a set value
@@ -404,8 +405,12 @@ class Installer:
         conn = self.cellular_connection()
         target = f"NetworkManager connection {conn!r}"
         r = self.run(["nmcli", "-g", "gsm.mtu", "connection", "show", conn], timeout=20)
+        if r.returncode == 10:          # nmcli: the connection does not exist
+            self.add("info", target, "no such cellular profile; MTU left alone")
+            return
         if r.returncode != 0:
-            self.add("info", target, "no such cellular profile (or nmcli unavailable); MTU left alone")
+            self.add("warn", target, f"could not read gsm.mtu (nmcli exit {r.returncode}: "
+                     f"{(r.stderr or r.stdout).strip()[:120]}); left alone")
             return
         mtu = (r.stdout or "").strip()
         if mtu.isdigit() and int(mtu) > 0:

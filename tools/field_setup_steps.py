@@ -787,6 +787,29 @@ def step_mount(ctx: Context) -> StepResult:
 
 # ── C. at the final position ────────────────────────────────────────────────
 
+def _cellular_test_code(conn: str) -> str:
+    """What the cellular test runs on the unit (in the venv, as pi): bring the link
+    up, check the server, measure the path MTU, take it down. The probe raises the
+    running link to 1500 (lift_link_mtu); it is put back before the teardown, so a
+    session that fails to go down isn't left above the path's MTU (#377). Both run
+    even if the probe raises."""
+    return ("import sys; from tools import transmit_ip as t\n"
+            f"up = t.cellular_up({conn!r}, 90)\n"
+            "ok = up and t.IPTransmitter().is_reachable()\n"
+            "before = (up and t.link_mtu()) or 0\n"
+            "try:\n"
+            "    print('link_mtu', (up and t.lift_link_mtu()) or 0)\n"
+            "    print('mtu', (up and t.probe_path_mtu()) or 0)\n"
+            "finally:\n"
+            "    if before and t.link_mtu() != before:\n"
+            "        t.set_link_mtu('wwan0', before)\n"
+            "    try:\n"
+            f"        t.cellular_down({conn!r})\n"
+            "    except Exception as e:\n"
+            "        print('cellular may still be up:', e)\n"
+            "print('reachable' if ok else ('up' if up else 'down'))")
+
+
 def _set_cellular_mtu(ctx: "Context", ui, conn: str, out: str) -> None:
     """Set the cellular profile's MTU to the path MTU the test measured (#377):
     the paths through 1NCE measured so far carry 1460, not the link's 1500, and larger
@@ -854,16 +877,7 @@ def step_connectivity(ctx: Context) -> StepResult:
             ui.say(f"  (dry run) would bring up '{conn}', check the server, and take it down again")
             results["cellular"] = None
         else:
-            r = ctx.py("import sys; from tools import transmit_ip as t\n"
-                       f"up = t.cellular_up({conn!r}, 90)\n"
-                       "ok = up and t.IPTransmitter().is_reachable()\n"
-                       "print('link_mtu', (up and t.lift_link_mtu()) or 0)\n"
-                       "print('mtu', (up and t.probe_path_mtu()) or 0)\n"
-                       "try:\n"
-                       f"    t.cellular_down({conn!r})\n"
-                       "except Exception as e:\n"
-                       "    print('cellular may still be up:', e)\n"
-                       "print('reachable' if ok else ('up' if up else 'down'))", timeout=260)
+            r = ctx.py(_cellular_test_code(conn), timeout=260)
             state = ((r.stdout or "").strip().splitlines() or ["down"])[-1]
             results["cellular"] = state == "reachable"
             ui.say(f"  Cellular: {'reaches the server' if results['cellular'] else 'did not reach the server'} ({state})")

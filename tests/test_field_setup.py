@@ -1035,6 +1035,71 @@ def test_cellular_mtu_link_not_raised_is_not_reported_as_measured(env):
     assert any("larger sizes weren't tried" in o for o in ui.output)   # not reported as the path's MTU
 
 
+class _FakeTransmitIp:
+    """tools.transmit_ip as the cellular test's snippet sees it on a unit."""
+
+    def __init__(self, down_fails=False):
+        self.mtu, self.calls, self.down_fails = 1420, [], down_fails
+
+    def cellular_up(self, conn, timeout):
+        self.calls.append("up")
+        return True
+
+    def IPTransmitter(self):
+        return type("T", (), {"is_reachable": lambda s: True})()
+
+    def link_mtu(self, iface="wwan0"):
+        return self.mtu
+
+    def set_link_mtu(self, iface, mtu):
+        self.calls.append(f"set {mtu}")
+        self.mtu = mtu
+        return True
+
+    def lift_link_mtu(self):
+        self.set_link_mtu("wwan0", 1500)
+        return self.mtu
+
+    def probe_path_mtu(self):
+        self.calls.append(f"probe at {self.mtu}")
+        return 1460
+
+    def cellular_down(self, conn):
+        self.calls.append(f"down at {self.mtu}")
+        if self.down_fails:
+            raise RuntimeError("nmcli timed out")
+
+
+def test_cellular_test_snippet_tears_down_when_the_probe_raises(monkeypatch, capsys):
+    import tools
+    fake = _FakeTransmitIp()
+    fake.probe_path_mtu = lambda: (_ for _ in ()).throw(RuntimeError("ping crashed"))
+    monkeypatch.setattr(tools, "transmit_ip", fake, raising=False)
+    monkeypatch.setitem(sys.modules, "tools.transmit_ip", fake)
+    with pytest.raises(RuntimeError):
+        exec(fs._cellular_test_code("Quectel"), {})
+    assert fake.calls[-2:] == ["set 1420", "down at 1420"]
+
+
+@pytest.mark.parametrize("down_fails", [False, True])
+def test_cellular_test_snippet_puts_the_link_back_before_teardown(monkeypatch, capsys, down_fails):
+    import tools
+    fake = _FakeTransmitIp(down_fails)
+    monkeypatch.setattr(tools, "transmit_ip", fake, raising=False)
+    monkeypatch.setitem(sys.modules, "tools.transmit_ip", fake)
+    exec(fs._cellular_test_code("Quectel"), {})
+    out = capsys.readouterr().out
+    # probed at 1500; the link is back at the profile's 1420 before it goes down (or fails to)
+    assert fake.calls == ["up", "set 1500", "probe at 1500", "set 1420", "down at 1420"]
+    assert "link_mtu 1500\nmtu 1460\n" in out and out.strip().endswith("reachable")
+    assert ("cellular may still be up" in out) == down_fails
+    # and field setup reads that output as a measurement
+    runner = FakeRunner([("-g gsm.mtu", "1420\n", 0)])
+    ctx, ui = ctx_for([], runner)
+    fs._set_cellular_mtu(ctx, ui, "Quectel", out)
+    assert runner.ran("sudo -n nmcli connection modify Quectel gsm.mtu 1460")
+
+
 def test_cellular_mtu_left_alone_at_1500_already_set_or_unmeasured(env):
     for setting, out in (("auto", "mtu 1500\nreachable\n"), ("1460", "mtu 1460\nreachable\n"),
                          ("auto", "mtu 0\ndown\n")):
