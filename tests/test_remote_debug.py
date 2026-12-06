@@ -439,3 +439,54 @@ def test_service_units_start_a_request_at_once():
     assert "Unit=remote-debug.service" in path
     service = open(os.path.join(cfg, "remote-debug.service")).read()
     assert "NoNewPrivileges=yes" not in service         # it runs doas
+
+
+# --- a Wi-Fi-only unit (ip_upload.cellular_connection "" or null; issue #393) -----------------
+
+@pytest.mark.parametrize("ip_upload, expected", [
+    ({"cellular_connection": "Quectel"}, "Quectel"),
+    ({"cellular_connection": "Other"}, "Other"),
+    ({}, "Quectel"),                                # missing: the default modem
+    ({"cellular_connection": ""}, ""),
+    ({"cellular_connection": None}, ""),            # null: Wi-Fi only, not None
+    ({"cellular_connection": 5}, ""),
+    ("not a dict", "Quectel"),
+])
+def test_cellular_connection_is_read_like_transmit_ip(tmp_path, monkeypatch, ip_upload, expected):
+    monkeypatch.setattr(rd, "REPO", str(tmp_path))
+    (tmp_path / "runtime_config.json").write_text(json.dumps({"ip_upload": ip_upload}))
+    assert rd._cellular_connection() == expected
+
+
+@pytest.mark.parametrize("conn", ["", None])
+def test_no_cellular_connection_touches_neither_usb_nor_networkmanager(monkeypatch, conn):
+    from tools import usb_power
+    calls = []
+    monkeypatch.setattr(rd, "_run", lambda cmd, timeout=30: (calls.append(cmd), (0, ""))[1])
+    monkeypatch.setattr(usb_power, "acquire", lambda *a, **k: calls.append(("usb", a)) or True)
+    monkeypatch.setattr(usb_power, "wait_for", lambda *a, **k: True)
+    monkeypatch.setattr(usb_power, "release", lambda *a, **k: calls.append(("release", a)), raising=False)
+    assert rd.cellular_state(conn) == (False, False)
+    assert rd.cellular_up(conn) is False
+    rd.cellular_down(conn)
+    assert calls == []
+
+
+@pytest.mark.parametrize("connection", ["cellular", "auto"])
+def test_wifi_only_unit_uses_wifi_whatever_the_code(node, monkeypatch, connection):
+    monkeypatch.setattr(rd, "_cellular_connection", lambda: "")
+    node.wifi.return_value = True
+    rd.start(60, connection=connection)
+    st = rd.load_state()
+    assert st["wifi"] is True and st["tailscale"] is True
+    node.up.assert_not_called()
+
+
+@pytest.mark.parametrize("connection", ["cellular", "auto"])
+def test_wifi_only_unit_without_wifi_does_not_wait_for_cellular(node, monkeypatch, connection):
+    monkeypatch.setattr(rd, "_cellular_connection", lambda: "")
+    rd.start(60, connection=connection)            # no known network answers
+    st = rd.load_state()
+    assert st["wifi"] is False and st["cellular"] is False and st["tailscale"] is False
+    node.up.assert_not_called()
+    node.tailscale.assert_not_called()              # no 5-minute wait for a modem that isn't there
