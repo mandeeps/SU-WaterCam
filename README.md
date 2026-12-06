@@ -672,6 +672,11 @@ the node and when the node's firewall drops local-network connections.
   `~/SU-WaterCam/tools/video.sh` in that session, and open the network stream
   `tcp/h264://127.0.0.1:8080`. It exits when the viewer disconnects.
 
+For a single still, always pass `--immediate`: `rpicam-still --immediate -n -o test.jpg`.
+Without it `rpicam-still` lets auto exposure settle in a preview first, and on some
+units that photo comes out washed out (overexposed several times over, #357), while
+the capture pipeline, the video stream and `--immediate` stills expose correctly.
+
 ### PyTorch (model export only)
 
 Segmentation on the node runs on ONNX Runtime; PyTorch is not installed on the node. It is only needed on a workstation to export a model (`tools/export_segformer_onnx.py`).

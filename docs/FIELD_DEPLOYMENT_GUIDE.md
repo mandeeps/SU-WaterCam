@@ -38,7 +38,7 @@ If you want to connect to a different WiFi network you can use 'sudo nmtui' to s
 
 If you need to edit a text file you can use `nano filename.txt`
 
-You can check that the camera is in focus by capturing a photo with `rpicam-still --output test.jpg` and viewing the photo by copying it to your system once SSH is setup or by shutting down the Raspberry Pi and copying the file from the SD card. 
+You can check that the camera is in focus by capturing a photo with `rpicam-still --immediate -n --output test.jpg` and viewing the photo by copying it to your system once SSH is setup or by shutting down the Raspberry Pi and copying the file from the SD card. Always pass `--immediate` to `rpicam-still`: without it, its auto exposure settles in a preview first and on some units the photo comes out washed out (overexposed several times over; #357). The live stream in `tools/video.py` or `tools/video.sh` is easier for focusing (README, "Remote Video Streaming").
 
 ### 1.2 Set a unique hostname
 
@@ -1374,7 +1374,8 @@ be estimated.
   first.
 - **Judge the view from the reference photo or a capture, not an `rpicam-still` auto-exposure still.** On some
   units `rpicam-still` with default auto exposure washes out completely (SU-WaterCam #357). The setup program's
-  reference photo now uses the capture's own exposure handling. Re-aim away from branches close to the lens.
+  reference photo now uses the capture's own exposure handling. For a quick manual still use
+  `rpicam-still --immediate -n -o test.jpg`, which exposes correctly. Re-aim away from branches close to the lens.
 - **Check the first capture's mask,** not just that it ran. The 5-band iter_100 checkpoint can give masks along
   the frame edges and scattered specks; the team chooses the model per unit (the RGB `segformer_type_pool`
   model is set with a `segformer_daemon` drop-in, as on 006), and the dashboard shows which one a unit runs
@@ -1468,7 +1469,8 @@ frame from this camera, so take it exactly as below.
    normal color photo, a short wait for auto exposure and white balance to
    settle, then both locked for the shot. `tools/take_reference_photo.py` does
    this (`tools/field_setup.py` runs it for you). Don't use `rpicam-still` with
-   default auto exposure: on some units it washes out completely (#357).
+   default auto exposure: on some units it washes out completely (#357). If you
+   need a manual still, add `--immediate` (`rpicam-still --immediate -n -o x.jpg`).
 
    ```bash
    ~/SU-WaterCam/venv/bin/python ~/SU-WaterCam/tools/take_reference_photo.py ~/reference.jpg
