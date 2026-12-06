@@ -167,3 +167,16 @@ def test_finish_between_check_and_acquire_gives_usb_back(env, monkeypatch):
         cw._power_on()
     assert not (env["holders"] / cw.HOLDER).exists()
     assert env["switched"][-1] == "off"
+
+
+def test_no_query_once_the_deadline_passed(monkeypatch, tmp_path):
+    # The deadline passes during the poll sleep: no further ModemManager query
+    # (it would hold the power lock past the deadline).
+    clock = iter([0, 1, 2, 11, 12, 13])
+    calls = []
+    monkeypatch.setattr(cw.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(cw, "POLL_S", 0)
+    monkeypatch.setattr(cw, "FINISHED", str(tmp_path / "finished"))
+    monkeypatch.setattr(cw, "_modem_state", lambda *a: calls.append(a) or "searching")
+    assert cw._wait_registered(10) == "searching"
+    assert len(calls) == 1

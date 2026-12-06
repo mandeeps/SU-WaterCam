@@ -77,17 +77,27 @@ def _today() -> str:
     return time.strftime("%Y-%m-%d", time.localtime())
 
 
-def _load(path: str) -> Dict:
+def _load(path: str, repair: bool = False) -> Dict:
     """The state; {} on first use (no file and no backup). An unreadable file
-    raises, so _update's caller can fail safe (policy: short tries only)."""
+    raises, so _update's caller can fail safe (policy: short tries only). When
+    neither the file nor its backup can be read and `repair` is set (only under
+    the state lock, in _update), both are moved aside first, so only this wake
+    fails safe and the next one starts clean."""
     from tools import config_io
     try:
-        d = config_io.read_json(path)
+        return config_io.read_json(path)
     except FileNotFoundError:
         return {}
-    if not isinstance(d, dict):
-        raise ValueError(f"{path}: not a JSON object")
-    return d
+    except config_io.ConfigUnreadable:
+        if not repair:
+            raise
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        for bad in (path, path + ".bak"):
+            try:
+                os.replace(bad, f"{bad}.corrupt-{stamp}")
+            except OSError:
+                pass
+        raise
 
 
 def _save(path: str, st: Dict) -> None:
@@ -104,7 +114,7 @@ def _update(fn, path: Optional[str] = None, on_error=None):
         from tools import config_io
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with config_io.locked(path):
-            st = _load(path)
+            st = _load(path, repair=True)
             out = fn(st)
             _save(path, st)
             return out

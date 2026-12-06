@@ -1441,3 +1441,24 @@ class TestProbePathMtu:
         with patch("tools.transmit_ip.subprocess.run", return_value=_proc(1)) as run:
             assert transmit_ip.probe_path_mtu() is None
         assert run.call_count == len(transmit_ip.MTU_PROBE_SIZES)
+
+
+# ── power_on_modem: USB only under the power lock (#382) ─────────────────────
+
+@pytest.mark.parametrize("held, acquired", [(True, True), (False, False)])
+def test_power_on_modem_acquires_usb_only_under_the_lock(monkeypatch, held, acquired):
+    import contextlib
+    from unittest.mock import MagicMock
+    from tools import lock_utils, usb_power
+    import tools.transmit_ip as tip
+
+    @contextlib.contextmanager
+    def turn(_what):
+        yield held
+    acquire = MagicMock(return_value=True)
+    monkeypatch.setattr(lock_utils, "upload_power_turn", turn)
+    monkeypatch.setattr(usb_power, "holders", lambda: [])
+    monkeypatch.setattr(usb_power, "acquire", acquire)
+    monkeypatch.setattr(tip, "MODEM_POWER_ON_SETTLE_S", 0)
+    tip.power_on_modem()
+    assert acquire.called is acquired

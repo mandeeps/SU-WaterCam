@@ -209,3 +209,25 @@ def test_damaged_state_file_fails_safe(boot):
         f.write("{not json")
     p = ch.policy()
     assert p.try_cellular and not p.long_wait and not p.warmup and "unavailable" in p.reason
+
+
+def test_damaged_state_file_is_moved_aside_so_the_next_wake_starts_clean(boot):
+    with open(ch.STATE_PATH, "w") as f:
+        f.write("{not json")
+    with open(ch.STATE_PATH + ".bak", "w") as f:
+        f.write("{also not json")
+    assert "unavailable" in ch.policy().reason      # this wake: fail safe
+    p = ch.policy()                                 # the next: clean state, normal policy
+    assert "unavailable" not in p.reason and p.try_cellular
+    ch.record_attempt(False, 5)
+    assert ch._load(ch.STATE_PATH)                  # bookkeeping works again
+
+
+def test_an_unlocked_read_never_moves_the_state_aside(boot):
+    # failed_recently() reads without the lock: it must not move files a locked writer may be replacing
+    with open(ch.STATE_PATH, "w") as f:
+        f.write("{not json")
+    from tools import config_io
+    with pytest.raises(config_io.ConfigUnreadable):
+        ch.failed_recently()
+    assert open(ch.STATE_PATH).read() == "{not json"
