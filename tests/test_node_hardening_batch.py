@@ -206,9 +206,12 @@ def test_stream_videos_stops_its_background_servers(tmp_path):
     pytest.fail("stream_videos.sh left video.py running")
 
 
-def test_stream_videos_stops_its_servers_when_the_session_ends_during_npm(tmp_path):
+@pytest.mark.parametrize("sig_name", ["SIGHUP", "SIGINT"])
+def test_stream_videos_stops_its_servers_when_the_session_ends_during_npm(tmp_path, sig_name):
     # The case the trap is for: npm in the foreground when the SSH session drops
-    # (SIGHUP to the job); video.py must not keep the camera.
+    # (SIGHUP to the job) or Ctrl-C (SIGINT); video.py must not keep the camera.
+    # The video.py stub ignores both, as a server busy with the camera may, so only
+    # the script's trap (kill: SIGTERM) can stop it.
     # A copy of the script with the leptonic paths pointed at stubs.
     import shutil
     import signal
@@ -223,7 +226,7 @@ def test_stream_videos_stops_its_servers_when_the_session_ends_during_npm(tmp_pa
     (lep / "bin" / "leptonic").write_text("#!/bin/sh\nexec sleep 30\n")
     (lep / "bin" / "leptonic").chmod(0o755)
     vpid, npid = tmp_path / "video.pid", tmp_path / "npm.pid"
-    (bin_dir / "python").write_text('#!/bin/sh\necho $$ > "%s"\nexec sleep 30\n' % vpid)
+    (bin_dir / "python").write_text('#!/bin/sh\ntrap "" HUP INT\necho $$ > "%s"\nexec sleep 30\n' % vpid)
     (bin_dir / "npm").write_text('#!/bin/sh\necho $$ > "%s"\nexec sleep 30\n' % npid)
     for f in ("python", "npm"):
         (bin_dir / f).chmod(0o755)
@@ -238,7 +241,7 @@ def test_stream_videos_stops_its_servers_when_the_session_ends_during_npm(tmp_pa
             time.sleep(0.05)
         assert vpid.exists() and npid.exists(), "the stubs did not start"
         pid = int(vpid.read_text())
-        os.killpg(proc.pid, signal.SIGHUP)   # as a hangup does: the whole job
+        os.killpg(proc.pid, getattr(signal, sig_name))   # as the terminal does: the whole job
         proc.wait(timeout=10)
 
         def gone():
