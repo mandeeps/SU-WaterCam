@@ -61,7 +61,10 @@ def run_step(ctx: fs.Context, step: fs.Step, number: Optional[int]) -> str:
         except (fs.Hangup, KeyboardInterrupt) as e:
             # Not stopped on purpose: the resume note says the run ended here
             ctx.session.data.setdefault("running", {})["ended"] = getattr(e, "signame", "Ctrl-C")
-            ctx.session.save()
+            try:
+                ctx.session.save()
+            except OSError:
+                pass            # a full card: the hangup still ends the run cleanly
             raise
         except fs.Skip:
             result = fs.StepResult("skip", "Skipped (s at a prompt).")
@@ -172,23 +175,33 @@ def _ended(session: fs.Session, e: BaseException) -> int:
     """Close a run ended by a hangup, SIGTERM or Ctrl-C: save, log and hand to pi; no
     questions (nobody may be there to answer). The exit status of the signal."""
     name = getattr(e, "signame", "Ctrl-C")
-    session.log(f"ended by {name}" + (f" during {session.data['running']['step']}"
-                                      if (session.data.get("running") or {}).get("step") else ""))
+
+    def log(text: str) -> None:
+        try:
+            session.log(text)
+        except OSError:
+            pass                # a full card: nothing more to be done, but exit cleanly
+
+    log(f"ended by {name}" + (f" during {session.data['running']['step']}"
+                              if (session.data.get("running") or {}).get("step") else ""))
     cause = e.__context__
     if cause is not None and not isinstance(cause, (fs.Hangup, KeyboardInterrupt)):
         # A hangup held during a save that then failed (a full SD card, say) replaces
         # the error: keep it in the log, or the real fault is never seen
-        session.log(f"  while handling: {cause!r}")
+        log(f"  while handling: {cause!r}")
     try:
         session.save()
     except OSError as err:
-        session.log(f"  final save failed: {err!r}")
+        log(f"  final save failed: {err!r}")
     try:
         with open(os.path.join(session.path, "summary.txt"), "w") as f:
             f.write(summary(session) + "\n")
     except OSError:
         pass
-    fs.hand_to_pi(session.path)
+    try:
+        fs.hand_to_pi(session.path)
+    except OSError:
+        pass
     return 128 + {"SIGHUP": 1, "SIGTERM": 15}.get(name, 2)
 
 

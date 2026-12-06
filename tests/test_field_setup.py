@@ -1761,3 +1761,16 @@ def test_a_save_error_hidden_by_a_held_hangup_is_logged(env, monkeypatch):
     assert cli.main(argv) == 129
     log = open(os.path.join(fs.Session.latest_unfinished().path, "setup.log")).read()
     assert "No space left on device" in log
+
+
+def test_a_full_card_doesnt_turn_the_hangup_exit_into_a_traceback(env, monkeypatch):
+    """With the card full, the closing log lines and save fail too: the run still
+    exits with the signal's status (GLM review of 2a74924)."""
+    def fn(ctx):
+        def full(*a, **k):
+            raise OSError(28, "No space left on device")
+        monkeypatch.setattr(fs.Session, "log", full)
+        monkeypatch.setattr(fs.Session, "_save", full)
+        os.kill(os.getpid(), sig.SIGHUP)
+    argv, sig = _one_step_setup(env, monkeypatch, fn)
+    assert cli.main(argv) == 129
