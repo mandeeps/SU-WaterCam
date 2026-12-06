@@ -49,9 +49,13 @@ def run_step(ctx: fs.Context, step: fs.Step, number: Optional[int]) -> str:
     while True:
         ui.heading(f"Step {number} of {len(fs.STEPS)}: {step.title}" if number is not None else step.title)
         ui.can_skip = step.skippable
+        ctx.session.start_step(step.id)
         try:
             result = step.fn(ctx)
         except fs.Abort:
+            # Stopped on purpose (q): the resume note says so, not that it was cut short
+            ctx.session.data.setdefault("running", {})["stopped"] = True
+            ctx.session.save()
             raise
         except fs.Skip:
             result = fs.StepResult("skip", "Skipped (s at a prompt).")
@@ -97,15 +101,42 @@ def summary(session: fs.Session) -> str:
 
 
 def pick_session(ui: fs.TerminalUI, args) -> fs.Session:
+    """The session to work in: the unfinished one (asked, unless --new), or a new one.
+    A new one started while an unfinished one is saved says what that one has, and
+    offers to carry its finished steps over (007, 2026-12-06: a restart started over
+    and silently dropped four finished steps)."""
     if args.dry_run:
         return fs.Session.new(dry_run=True)
-    last = None if args.new else fs.Session.latest_unfinished()
+    last = fs.Session.latest_unfinished()
     if last:
-        done = [s for s in fs.STEP_IDS if (last.data["steps"].get(s) or {}).get("status") in ("pass", "skip", "warn")]
-        ui.say(f"An unfinished setup from {last.data['started']} is saved ({len(done)} of {len(fs.STEPS)} steps done).")
-        if ui.yes_no("Continue it?", default=True):
+        done, nxt = last.done_steps(), last.next_step()
+        ui.heading("AN UNFINISHED SETUP IS SAVED")
+        ui.say(f"  Started {last.data['started']}: {len(done)} of {len(fs.STEPS)} steps done"
+               + (f" ({', '.join(done)})" if done else "") + ".")
+        cut = (last.data.get("running") or {}).get("step")
+        if cut:
+            how = "You stopped it" if last.data["running"].get("stopped") else "It stopped"
+            ui.say(f"  {how} during '{cut}' (at {last.data['running'].get('at')}): "
+                   + (f"its earlier result is kept (field_setup.py --step {cut} redoes it)." if cut in done
+                      else "that step runs again."))
+        if nxt:
+            ui.say(f"  Next step: {nxt}.")
+        if not args.new and ui.yes_no("  Continue it? (Enter = yes)", default=True):
             fs.hand_to_pi(last.path)        # under sudo: anything a killed run left as root's
             return last
+        if done:
+            # Asked before the new session exists: q here leaves the old one as it was
+            ui.say(f"  A new setup would do all {len(fs.STEPS)} steps again, including {', '.join(done)}.")
+            steps = ui.yes_no(f"  Keep the {len(done)} finished steps in the new setup?", default=not args.new)
+        else:
+            steps = False
+        new = fs.Session.new()
+        carried = new.carry_over(last, steps)
+        new.log(f"new session; set aside {os.path.basename(last.path)}"
+                + (f", carried over {', '.join(carried)}" if carried else ""))
+        ui.say(f"  The old setup is kept in {last.path} and won't be offered again"
+               + (f"; carried over: {', '.join(carried)}." if carried else "; its steps run again."))
+        return new
     return fs.Session.new()
 
 

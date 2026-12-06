@@ -246,8 +246,15 @@ class Session:
     @classmethod
     def new(cls, dry_run: bool = False) -> "Session":
         name = time.strftime("%Y%m%d-%H%M%S") + ("-dry-run" if dry_run else "")
-        path = os.path.join(SESSIONS_DIR, name)
-        os.makedirs(path, exist_ok=True)
+        os.makedirs(SESSIONS_DIR, exist_ok=True)
+        path, n = os.path.join(SESSIONS_DIR, name), 1
+        while True:
+            try:
+                os.mkdir(path)          # never an existing session's folder (two in one second)
+                break
+            except FileExistsError:
+                n += 1
+                path = os.path.join(SESSIONS_DIR, f"{name}-{n}")
         s = cls(path)
         s.data["dry_run"] = dry_run
         s.save()
@@ -265,9 +272,52 @@ class Session:
                 s = cls.load(d)
             except (OSError, ValueError):
                 continue
-            if not s.data.get("finished") and not s.data.get("dry_run") and not s.data.get("bench"):
+            if (not s.data.get("finished") and not s.data.get("dry_run") and not s.data.get("bench")
+                    and not s.data.get("set_aside")):
                 return s
         return None
+
+    def done_steps(self) -> List[str]:
+        """The steps finished in this session (pass, skip or warn), in order."""
+        return [i for i in STEP_IDS if (self.data["steps"].get(i) or {}).get("status") in ("pass", "skip", "warn")]
+
+    def next_step(self) -> Optional[str]:
+        return next((i for i in STEP_IDS if i not in self.done_steps()), None)
+
+    def start_step(self, step_id: str) -> None:
+        """Saved before a step runs, so a run killed during it (a dropped SSH session,
+        kill) leaves a note of which step was cut short."""
+        self.data["running"] = {"step": step_id, "at": _now()}
+        self.save()
+
+    def carry_over(self, old: "Session", steps: bool) -> List[str]:
+        """Start from an unfinished session: always its values (what the unit was like
+        before setup, "initial", which putting it back depends on); with steps, its
+        finished steps too. The old one is set aside (kept, never offered again).
+        The steps carried."""
+        carried = old.done_steps() if steps else []
+        for i in carried:
+            self.data["steps"][i] = dict(old.data["steps"][i], carried_from=os.path.basename(old.path))
+        self.values.update({k: v for k, v in old.values.items() if steps or k == "initial"})
+        if steps:       # what those steps changed on the unit, for the summary's count
+            self.data["changes"] = [dict(c, carried_from=os.path.basename(old.path))
+                                    for c in old.data.get("changes", [])] + self.data["changes"]
+        self.data["carried_from"] = os.path.basename(old.path)
+        self.save()
+        # Every unfinished session before this one is set aside, not only the one carried
+        # over: an older one must not be offered once this one is finished
+        aside = {"at": _now(), "for": os.path.basename(self.path)}
+        for d in glob.glob(os.path.join(SESSIONS_DIR, "2*")):
+            if os.path.normpath(d) == os.path.normpath(self.path):
+                continue
+            try:
+                s = Session.load(d)
+            except (OSError, ValueError):
+                continue
+            if not s.data.get("finished") and not s.data.get("dry_run") and not s.data.get("set_aside"):
+                s.data["set_aside"] = aside
+                s.save()
+        return carried
 
     def save(self) -> None:
         # A temporary file of its own each time: one left by a killed run (perhaps
@@ -296,6 +346,7 @@ class Session:
         self.data["steps"][step_id] = {"status": result.status, "message": result.message,
                                        "at": _now(), "boot_id": boot_id()}
         self.values.update(result.values)
+        self.data.pop("running", None)
         self.save()
 
     def log(self, text: str) -> None:

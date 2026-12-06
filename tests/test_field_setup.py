@@ -1027,6 +1027,134 @@ def test_cellular_mtu_left_alone_at_1500_already_set_or_unmeasured(env):
         assert not runner.ran("gsm.mtu 1"), (setting, out)
 
 
+# ── resume, and starting over without losing finished steps (007, 2026-12-06) ─
+
+class Args:
+    dry_run = False
+    new = False
+
+
+def _unfinished(done=("start", "health", "new_site"), running=None):
+    old = fs.Session.new()
+    for i in done:
+        old.data["steps"][i] = {"status": "pass", "message": "ok"}
+    old.values["initial"] = {"ticktalk_enabled": True, "hold_awake": None, "hold_flag": False}
+    old.values["site"] = {"mount_height_m": 2.5}
+    if running:
+        old.start_step(running)
+    old.save()
+    return old
+
+
+def test_the_resume_prompt_says_what_is_done_and_what_was_cut_short(env):
+    old = _unfinished(running="magnetometer")
+    ui = fs.ScriptedUI([""])                        # Enter: continue
+    assert cli.pick_session(ui, Args()).path == old.path
+    text = "\n".join(ui.output)
+    assert "start, health, new_site" in text and "Next step:" in text
+    assert "stopped during 'magnetometer'" in text
+
+
+def test_a_new_session_can_keep_the_finished_steps(env):
+    old = _unfinished()
+    ui = fs.ScriptedUI(["n", "y"])                  # don't continue; keep the finished steps
+    new = cli.pick_session(ui, Args())
+    assert new.path != old.path
+    assert new.done_steps() == ["start", "health", "new_site"]
+    assert new.values["site"] == {"mount_height_m": 2.5}
+    assert fs.Session.latest_unfinished().path == new.path      # the old one isn't offered again
+    assert fs.Session.load(old.path).data["set_aside"]["for"] == os.path.basename(new.path)
+
+
+def test_starting_over_says_what_runs_again_and_keeps_how_the_unit_was(env):
+    old = _unfinished()
+    ui = fs.ScriptedUI(["n", "n"])
+    new = cli.pick_session(ui, Args())
+    assert new.done_steps() == []
+    # Putting the unit back depends on how it was before setup, not how setup left it
+    assert new.values["initial"] == old.values["initial"] and "site" not in new.values
+    assert any("including start, health, new_site" in line for line in ui.output)
+    assert any("its steps run again" in line for line in ui.output)
+
+
+def test_new_on_the_command_line_still_says_what_it_sets_aside(env):
+    _unfinished()
+    args = Args()
+    args.new = True
+    ui = fs.ScriptedUI([""])                        # Enter at "Keep ...?": no, for --new
+    new = cli.pick_session(ui, args)
+    assert not [p for p in ui.output if "Continue it?" in p]
+    assert new.done_steps() == [] and new.values["initial"]
+
+
+def test_a_step_cut_short_leaves_a_note_and_a_finished_one_clears_it(env):
+    ctx, _ = ctx_for([], FakeRunner(NODE))
+
+    def killed(c):
+        assert c.session.data["running"]["step"] == "demo"
+        raise KeyboardInterrupt                     # stands in for the process ending
+    with pytest.raises(KeyboardInterrupt):
+        cli.run_step(ctx, fs.Step("demo", "A", "Demo", killed), 1)
+    assert fs.Session.load(ctx.session.path).data["running"]["step"] == "demo"
+    cli.run_step(ctx, fs.Step("demo", "A", "Demo", lambda c: fs.StepResult("pass", "ok")), 1)
+    assert "running" not in fs.Session.load(ctx.session.path).data
+
+
+def test_two_sessions_in_one_second_get_their_own_folders(env, monkeypatch):
+    monkeypatch.setattr(fs.time, "strftime", lambda fmt, *a: "20261206-150600")
+    a, b = fs.Session.new(), fs.Session.new()
+    assert a.path != b.path and os.path.basename(b.path) == "20261206-150600-2"
+
+
+def test_quitting_at_the_keep_question_leaves_the_old_session_offered(env):
+    old = _unfinished()
+    with pytest.raises(fs.Abort):
+        cli.pick_session(fs.ScriptedUI(["n", "q"]), Args())
+    assert fs.Session.latest_unfinished().path == old.path
+    assert len(list((env / "field_setup").iterdir())) == 1        # no empty session left behind
+
+
+def test_a_cut_short_step_that_already_has_a_result_isnt_said_to_run_again(env):
+    old = _unfinished(done=("start", "health"), running="health")    # e.g. r after a warn, then killed
+    ui = fs.ScriptedUI([""])
+    assert cli.pick_session(ui, Args()).path == old.path
+    text = "\n".join(ui.output)
+    assert "runs again" not in text and "--step health" in text
+
+
+def test_starting_over_sets_aside_every_older_unfinished_session(env):
+    older = _unfinished(done=("start",))
+    os.rename(older.path, os.path.join(os.path.dirname(older.path), "20200101-000000"))
+    newer = _unfinished()
+    new = cli.pick_session(fs.ScriptedUI(["n", "y"]), Args())
+    new.data["finished"] = "x"
+    new.save()
+    assert fs.Session.latest_unfinished() is None                   # the older one isn't offered later
+    assert fs.Session.load(os.path.join(os.path.dirname(newer.path), "20200101-000000")).data["set_aside"]
+
+
+def test_kept_steps_bring_their_changes_for_the_summary(env):
+    old = _unfinished()
+    old.data["changes"] = [{"what": "set hold_awake = True", "ok": True, "dry_run": False}]
+    old.save()
+    new = cli.pick_session(fs.ScriptedUI(["n", "y"]), Args())
+    assert [c["what"] for c in new.data["changes"]] == ["set hold_awake = True"]
+    assert "Changes made: 1" in cli.summary(new)
+
+
+def test_a_step_stopped_with_q_is_reported_as_stopped_not_cut_short(env):
+    ctx, _ = ctx_for([], FakeRunner(NODE))
+
+    def asks(c):
+        c.ui.ask("  Anything?")                     # no answers left: q
+        return fs.StepResult("pass", "ok")
+    with pytest.raises(fs.Abort):
+        cli.run_step(ctx, fs.Step("health", "A", "Check the node", asks), 1)
+    ui = fs.ScriptedUI([""])
+    cli.pick_session(ui, Args())
+    assert any("You stopped it during 'health'" in line for line in ui.output)
+
+
 # ── step order and skipping (007, 2026-12-06) ───────────────────────────────
 
 def test_the_wiggle_test_is_a_bench_check_not_a_site_step(env):
