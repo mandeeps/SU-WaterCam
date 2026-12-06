@@ -793,8 +793,8 @@ class TTSQSync:
         persist for more than one iteration; these may be optionally removed,
         but are not by default. We also do some time-based garbage collection by
         looking at the token overlap here, and removing anything particularly
-        old (by default, 30M ticks of the associated clock, which should be
-        equivalent to at least 30 seconds).
+        old (by default, 3600M ticks of the associated clock, at least an hour;
+        see time_based_garbage_collection).
 
         :param readied_tokens: The set of tokens to be executed on; these should
             be in a returned ``TTExecutionContext``
@@ -855,7 +855,7 @@ class TTSQSync:
 
     def time_based_garbage_collection(self,
                                       recent_time_overlap,
-                                      staleness_duration=30000000,
+                                      staleness_duration=3_600_000_000,
                                       remove_control=False,
                                       remove_sticky=False):
         '''
@@ -869,11 +869,13 @@ class TTSQSync:
 
         :param staleness_duration: A parameter to determine how old is too old
             for tokens to still be used. If they're too old, they're considereed
-            'stale' and are removed. By default, this is equivalent to 30
-            seconds in the root domain (assuming microsecond granularity). This
-            will be important to parameterize (perhap using the firing rule and
-            knowledge about timescales in the application) in certain types of
-            system/applications. Defaults to 30000000.
+            'stale' and are removed. By default, this is equivalent to 1 hour
+            in the root domain (assuming microsecond granularity). It must be
+            well over the graph's period (60 s on the nodes): at 30 s, a token
+            still waiting at a multi-input SQ was deleted when the next
+            iteration fired that SQ, and its iteration was lost (SU-WaterCam
+            #381). Tokens only match overlapping intervals, so an old token
+            never fires with a newer iteration's. Defaults to 3_600_000_000.
 
         :type staleness_duration: int
 
