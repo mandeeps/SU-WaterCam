@@ -16,9 +16,15 @@ is already connected at wake start, when the cellular connection autoconnects
 (it is then managed elsewhere) or doesn't exist, and after the first wake-start
 of a boot.
 
-The modem's start-up current is kept away from the heavy steps: USB goes on
-under the power lock (tools/lock_utils.py power_exclusive), held for
-SETTLE_S. That runs on its own thread, so the capture doesn't wait for it.
+The modem's start-up current and its registration bursts are kept away from
+the heavy steps (coregistration, segmentation): USB goes on under the power
+lock (tools/lock_utils.py power_exclusive), which is held until ModemManager
+reports the modem registered, or failed, or REGISTER_WAIT_S has passed. On 009
+(cellular-only, 2026-12-05) USB-on to a finished upload took 29-33 s, so
+registration was done within about 25 s; the cap leaves twice that for weaker
+signal. Once registered, an idle modem transmits only rarely. This runs on its
+own thread, so photos and the thermal frame are taken meanwhile; the heavy
+steps wait for the lock (up to 120 s).
 
 The USB holder is HOLDER (tools/usb_power.py). The IP upload calls finish()
 when it is done: cellular_up has taken its own "cellular" holder by then, so
@@ -33,9 +39,14 @@ HOLDER = "cellular-warmup"
 #: Once per boot (/tmp is cleared at boot): later iterations of the wake find
 #: the modem powered already, or cellular up
 MARKER = "/tmp/watercam-cellular-warmup"
-#: The power lock is held this long after USB goes on: the modem's start-up
-#: current settles within a few seconds
-SETTLE_S = 10
+#: The power lock is held after USB goes on until the modem is registered, at
+#: most this long
+REGISTER_WAIT_S = 60
+#: How often ModemManager's state is read meanwhile
+POLL_S = 2
+#: ModemManager states that end the wait: registration is done (or past), or
+#: it won't happen this wake
+DONE_STATES = ("registered", "connecting", "connected", "disconnecting", "failed", "locked")
 #: Wait at most this long for a heavy step to free the power lock
 LOCK_WAIT_S = 30
 
@@ -47,7 +58,10 @@ def _power_on() -> None:
         with power_exclusive("cellular warm-up", LOCK_WAIT_S):
             if acquire(HOLDER):
                 print("📶 Cellular warm-up: modem powered at wake start to register during capture")
-                time.sleep(SETTLE_S)
+                started = time.monotonic()
+                state = _wait_registered(REGISTER_WAIT_S)
+                print(f"📶 Cellular warm-up: modem {state or 'state unknown'} after "
+                      f"{time.monotonic() - started:.0f} s")
                 return
             print("⚠️ Cellular warm-up: USB power could not be switched on")
     except Exception as e:   # noqa: BLE001 - never stop the wake
@@ -57,6 +71,32 @@ def _power_on() -> None:
         os.unlink(MARKER)
     except OSError:
         pass
+
+
+def _modem_state() -> str:
+    """ModemManager's state for the modem ("registered", ...); "" if none yet."""
+    import subprocess
+    try:
+        r = subprocess.run(["mmcli", "-m", "any", "-K"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    for line in (r.stdout or "").splitlines():
+        key, _, val = line.partition(":")
+        if key.strip() == "modem.generic.state":
+            return val.strip()
+    return ""
+
+
+def _wait_registered(timeout_s: float) -> str:
+    """Wait until the modem's state is one of DONE_STATES or timeout_s passes;
+    returns the last state read. Local only: no data is used."""
+    end = time.monotonic() + timeout_s
+    state = ""
+    while True:
+        state = _modem_state() or state
+        if state in DONE_STATES or time.monotonic() >= end:
+            return state
+        time.sleep(POLL_S)
 
 
 def start(config_path=None, wait=False) -> str:

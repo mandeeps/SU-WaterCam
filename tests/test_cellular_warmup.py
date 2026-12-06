@@ -11,7 +11,8 @@ from tools import cellular_warmup as cw
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     monkeypatch.setattr(cw, "MARKER", str(tmp_path / "marker"))
-    monkeypatch.setattr(cw, "SETTLE_S", 0)
+    monkeypatch.setattr(cw, "REGISTER_WAIT_S", 0)
+    monkeypatch.setattr(cw, "_modem_state", lambda: "")
     holders = tmp_path / "holders"
     monkeypatch.setattr("tools.usb_power.HOLDERS_DIR", str(holders))
     switched = []
@@ -91,3 +92,30 @@ def test_failed_power_on_lets_the_next_iteration_retry(env, monkeypatch):
     monkeypatch.setattr("tools.usb_power._switch", lambda a: env["switched"].append(a) or True)
     assert cw.start(path, wait=True) == "started"
     assert os.path.exists(cw.MARKER)
+
+
+def test_wait_ends_when_registered(monkeypatch):
+    states = iter(["", "disabled", "enabling", "searching", "registered", "connected"])
+    monkeypatch.setattr(cw, "_modem_state", lambda: next(states))
+    monkeypatch.setattr(cw, "POLL_S", 0)
+    assert cw._wait_registered(30) == "registered"
+
+
+def test_wait_ends_on_failure(monkeypatch):
+    monkeypatch.setattr(cw, "_modem_state", lambda: "failed")
+    assert cw._wait_registered(30) == "failed"
+
+
+def test_wait_capped(monkeypatch):
+    clock = iter([0.0, 10.0, 70.0])
+    monkeypatch.setattr(cw.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(cw, "POLL_S", 0)
+    monkeypatch.setattr(cw, "_modem_state", lambda: "searching")
+    assert cw._wait_registered(60) == "searching"
+
+
+def test_modem_state_parsed(monkeypatch):
+    from types import SimpleNamespace
+    out = "modem.generic.model : EC25\nmodem.generic.state                 : registered\n"
+    monkeypatch.setattr("subprocess.run", lambda *a, **k: SimpleNamespace(stdout=out))
+    assert cw._modem_state() == "registered"
