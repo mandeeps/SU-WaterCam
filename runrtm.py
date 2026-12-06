@@ -82,11 +82,26 @@ def unpack_graph(filename):
     return graph
 
 
+def _lines_since(log_text: str, since: float, stamp_re: str) -> str:
+    """The Witty Pi log lines stamped at or after `since` (unstamped lines dropped)."""
+    import re as _re
+    from datetime import datetime as _dt
+    keep = []
+    for line in log_text.splitlines():
+        m = _re.match(stamp_re, line)
+        try:
+            if m and _dt.strptime(m.group(1), "%Y-%m-%d %H:%M:%S").timestamp() >= since:
+                keep.append(line)
+        except ValueError:
+            pass
+    return "\n".join(keep) + ("\n" if keep else "")
+
+
 def _wittypi_daemon_ready(timeout_s=None, poll_s=1.0) -> bool:
     """The Witty Pi daemon has sent SYS_UP and armed its alarms this boot (waits up to
     timeout_s, by default wait_for_wittypi_schedule's 120 s). Without the boot mark,
-    this boot's schedule line found by its timestamp counts (the daemon logs it after
-    SYS_UP). False when it can't be told: an import failure or an unreadable log."""
+    this boot's lines are told by their stamps against the boot time from the RTC.
+    False when it can't be told: no RTC either, an import failure, an unreadable log."""
     import time as _time
     try:
         from tools import recovery_boot as _rb
@@ -96,11 +111,19 @@ def _wittypi_daemon_ready(timeout_s=None, poll_s=1.0) -> bool:
         offset = ws.boot_offset()
         if offset is not None:
             return _rb.wait_until_daemon_ready(log_path, offset, timeout_s, poll_s)
+        # No boot mark: this boot's lines are the ones stamped after the boot time by the
+        # RTC (right from power-on; the system clock can be stale until the daemon or
+        # rtc-early-clock sets it). Both the SYS_UP line and the schedule line must be there.
         print(f"No {ws.BOOT_OFFSET_FILE}: telling this boot's Witty Pi log lines by their time",
               flush=True)
+        try:
+            since = _rb.boot_time_from_rtc() - ws.BOOT_SLACK_S
+        except (OSError, subprocess.SubprocessError, ValueError) as e:
+            print(f"Can't read the Witty Pi RTC ({e}): can't tell this boot's log lines", flush=True)
+            return False
         deadline = _time.monotonic() + timeout_s
         while True:
-            if ws.find_schedule_result(ws.read_tail(log_path), ws.boot_time()) is not None:
+            if _rb.daemon_ready(_lines_since(ws.read_tail(log_path), since, ws.STAMP)):
                 return True
             if _time.monotonic() >= deadline:
                 return False

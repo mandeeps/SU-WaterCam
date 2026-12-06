@@ -217,7 +217,7 @@ def check_services(ctx: Context) -> List[Check]:
         state = ctx.unit_active(unit)
         out.append(Check(unit, "pass" if state == "active" else "fail", state, f"sudo systemctl start {unit}"))
     for unit in ("max-awake.timer", "watercam-firewall.service", "rtc-early-clock.service",
-                 "wittypi-next-wake.service", "remote-debug.path"):
+                 "wittypi-next-wake.service", "wittypi-boot-mark.service", "remote-debug.path"):
         state = ctx.unit_enabled(unit)
         ok = state in ("enabled", "static")
         out.append(Check(unit, "pass" if ok else "fail", state, "" if ok else "sudo tools/install_system.py --apply"))

@@ -161,14 +161,47 @@ def test_daemon_ready_on_a_unit_with_no_schedule_wpi(wittypi):
     assert runrtm._wittypi_daemon_ready(timeout_s=0) is True
 
 
-def test_without_the_boot_mark_this_boots_lines_are_told_by_time(wittypi, monkeypatch):
+def test_without_the_boot_mark_this_boots_lines_are_told_by_the_rtc(wittypi, monkeypatch):
     from tools import recovery_boot as rb
     wittypi["mark"].unlink()
-    monkeypatch.setattr(rb.ws, "boot_time", lambda: ts_("2026-12-06 07:59:50"))
+    monkeypatch.setattr(rb, "boot_time_from_rtc", lambda: ts_("2026-12-06 07:59:50"))
     assert runrtm._wittypi_daemon_ready(timeout_s=0) is False      # only an earlier boot's lines
     with open(wittypi["log"], "a") as f:
         f.write(READY_LOG)
     assert runrtm._wittypi_daemon_ready(timeout_s=0) is True
+
+
+def test_without_the_boot_mark_a_stale_system_clock_is_not_trusted(wittypi, monkeypatch):
+    # GLM review: the system clock can be stale (the last save) until the daemon sets it,
+    # which would let an earlier boot's lines count. The RTC's boot time is used instead.
+    from tools import recovery_boot as rb
+    wittypi["mark"].unlink()
+    with open(wittypi["log"], "a") as f:
+        f.write(READY_LOG)                                            # stamped 08:00 today
+    monkeypatch.setattr(rb.ws, "boot_time", lambda: ts_("2026-12-06 07:00:00"))   # stale
+    monkeypatch.setattr(rb, "boot_time_from_rtc", lambda: ts_("2026-12-06 09:00:00"))  # real
+    assert runrtm._wittypi_daemon_ready(timeout_s=0) is False
+
+
+def test_without_the_boot_mark_the_sys_up_line_is_required(wittypi, monkeypatch):
+    from tools import recovery_boot as rb
+    wittypi["mark"].unlink()
+    monkeypatch.setattr(rb, "boot_time_from_rtc", lambda: ts_("2026-12-06 07:59:50"))
+    with open(wittypi["log"], "a") as f:
+        f.write("[2026-12-06 08:00:06] Schedule next startup at:  2026-12-06 09:00:00\n")
+    assert runrtm._wittypi_daemon_ready(timeout_s=0) is False
+
+
+def test_without_the_boot_mark_or_the_rtc_it_is_not_ready(wittypi, monkeypatch):
+    from tools import recovery_boot as rb
+    wittypi["mark"].unlink()
+    with open(wittypi["log"], "a") as f:
+        f.write(READY_LOG)
+
+    def no_rtc():
+        raise OSError("i2c")
+    monkeypatch.setattr(rb, "boot_time_from_rtc", no_rtc)
+    assert runrtm._wittypi_daemon_ready(timeout_s=0) is False
 
 
 def test_an_unreadable_wittypi_state_is_not_ready(wittypi, monkeypatch):

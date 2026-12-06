@@ -63,7 +63,7 @@ def _in_days(n):
 TS_OK = {"BackendState": "Running", "Self": {"KeyExpiry": _in_days(300)}}
 
 SERVICES = {"max-awake.timer", "watercam-firewall.service", "rtc-early-clock.service",
-            "wittypi-next-wake.service", "remote-debug.path"}
+            "wittypi-next-wake.service", "wittypi-boot-mark.service", "remote-debug.path"}
 
 
 @pytest.fixture
@@ -530,3 +530,10 @@ def test_tailscale_missing_or_hanging_fails_without_raising(unit, stage):
         raise subprocess.TimeoutExpired(argv, timeout)
     ctx.run = hang
     assert by_name(rc.check_tailscale(ctx), "tailscale").status == BAD[stage]
+
+
+def test_the_wittypi_boot_mark_service_must_be_enabled(unit):
+    # recovery_boot and the graph-load shutdown tell this boot's Witty Pi log lines by its mark
+    assert by_name(rc.run_checks(make(unit)), "wittypi-boot-mark.service").status == "pass"
+    off = rc.run_checks(make(unit, enabled=SERVICES - {"wittypi-boot-mark.service"}))
+    assert by_name(off, "wittypi-boot-mark.service").status == "fail"
