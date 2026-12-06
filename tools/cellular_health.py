@@ -229,6 +229,7 @@ def record_attempt(ok: bool, seconds: float, path: Optional[str] = None) -> None
             st["last_ok"] = time.time()
         else:
             _count_failure(st, boot)
+            st["last_fail"] = time.time()   # failed_recently times from the latest failure
 
     _update(rec, path)
 

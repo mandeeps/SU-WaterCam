@@ -157,3 +157,15 @@ def test_warmup_record_does_not_close_the_uploads_attempt(boot):
     ch.record_searching(20)                 # the warm-up finishes first
     boot["id"] = "boot-2"                   # power cut during the upload
     assert "last wake" in ch.policy().reason
+
+
+def test_failed_recently_times_from_the_latest_failure(boot, monkeypatch):
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(ch.time, "time", lambda: clock["t"])
+    ch.record_start()
+    ch.record_attempt(False, 90)
+    clock["t"] += ch.RECENT_FAILURE_S + 100       # an hour later, same boot (bench)
+    assert not ch.failed_recently()
+    ch.record_start()
+    ch.record_attempt(False, 90)
+    assert ch.failed_recently()
