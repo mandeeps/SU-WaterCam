@@ -501,7 +501,7 @@ class IPTransmitter:
         return {"success": True, "commands": commands if isinstance(commands, list) else [],
                 "status_code": resp.status_code, "error": None}
 
-    def is_reachable(self, timeout_s: Optional[float] = None) -> bool:
+    def is_reachable(self, timeout_s: Optional[float] = None, pad_bytes: int = 0) -> bool:
         """Quick check — returns True if the server /health endpoint responds.
 
         Parameters
@@ -510,10 +510,14 @@ class IPTransmitter:
             Override the instance timeout for this call only.  Pass a small
             value (e.g. 3) in CI/test contexts to fail fast when the server
             is not running.
+        pad_bytes:
+            Send a header this long, so the request needs full-size packets
+            (field setup's MTU check, #377). The server ignores it.
         """
         t = timeout_s if timeout_s is not None else self.timeout_s
+        headers = {"X-Pad": "x" * pad_bytes} if pad_bytes > 0 else None
         try:
-            resp = self._session.get(f"{self.server_url}/health", timeout=t)  # no key needed
+            resp = self._session.get(f"{self.server_url}/health", timeout=t, headers=headers)  # no key needed
             if resp.status_code != 200:
                 return False
             body = resp.json()          # a captive portal's 200 page is not our server
@@ -1714,10 +1718,13 @@ def cellular_up(connection: str, timeout_s: int = 90) -> bool:
         time.sleep(5)
 
 
-#: Path MTUs tried by probe_path_mtu, largest first. 1460 is what 1NCE (T-Mobile
-#: LTE) carries (docs/CELLULAR_DATA.md, #377); 1280 is the IPv6 minimum.
-MTU_PROBE_SIZES = (1500, 1460, 1420, 1280)
-
+#: Link MTUs tried by probe_tcp_mtu, smallest first: it stops at the first that
+#: fails. Over 1NCE, TCP on 005 works at 1430 and stalls at 1440 and above, though
+#: "don't fragment" pings pass at 1460 (2026-12-06, #377), so the probe uses TCP.
+MTU_PROBE_SIZES = (1280, 1380, 1400, 1420, 1430, 1440, 1460, 1500)
+#: Fallback probe target when the home DERP relay is unknown: (TLS name, IPv4)
+MTU_PROBE_FALLBACK = ("one.one.one.one", "1.1.1.1")
+MTU_PROBE_TIMEOUT_S = 8
 
 #: Where the kernel shows each interface's MTU; tests point it elsewhere
 SYSFS_NET = "/sys/class/net"
@@ -1741,35 +1748,75 @@ def set_link_mtu(iface: str, mtu: int) -> bool:
         return False
 
 
-def lift_link_mtu(iface: str = "wwan0", mtu: int = MTU_PROBE_SIZES[0]) -> int:
-    """Raise the running link's MTU to `mtu` so probe_path_mtu can try every size:
-    a "don't fragment" ping larger than the link's own MTU fails on the unit
-    ("message too long"), so a profile set to 1420 (the installer's default) would
-    otherwise always measure 1420. Put the link back afterwards (set_link_mtu):
-    a session left up at 1500 stalls TLS and SSH on a 1460 path (#377). Returns
-    the link's MTU afterwards, 0 if unreadable."""
-    if 0 < link_mtu(iface) < mtu:
-        set_link_mtu(iface, mtu)
-    return link_mtu(iface)
+def mtu_probe_targets() -> List[Tuple[str, str]]:
+    """(TLS name, IPv4) to probe: the first node of this unit's home DERP relay
+    (the TLS connection Tailscale needs over cellular), then MTU_PROBE_FALLBACK."""
+    targets: List[Tuple[str, str]] = []
+    try:
+        status = json.loads(subprocess.run(["tailscale", "status", "--json"], capture_output=True,
+                                           text=True, timeout=15).stdout)
+        region = ((status.get("Self") or {}).get("Relay") or "")
+        derp = json.loads(subprocess.run(["tailscale", "debug", "derp-map"], capture_output=True,
+                                         text=True, timeout=15).stdout)
+        for reg in (derp.get("Regions") or {}).values():
+            if region and reg.get("RegionCode") == region:
+                for node in reg.get("Nodes") or []:
+                    if node.get("HostName") and node.get("IPv4"):
+                        targets.append((node["HostName"], node["IPv4"]))
+                        break
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError, TypeError):
+        pass
+    return targets + [MTU_PROBE_FALLBACK]
 
 
-def probe_path_mtu(iface: str = "wwan0", host: str = "1.1.1.1") -> Optional[int]:
-    """The largest of MTU_PROBE_SIZES that reaches `host` through `iface` with
-    "don't fragment" set; None if none does (no link, or ICMP blocked). Sizes
-    above the link's own MTU fail on the unit, so the answer is at most the
-    link's MTU: call lift_link_mtu first to measure the path itself. A path
-    that carries less than the link's MTU drops the larger packets without an
-    error, which stalls TLS and SSH key exchanges (#377). A few KB of data."""
+def tls_handshake_ok(name: str, ip: str, iface: str = "wwan0", timeout_s: float = MTU_PROBE_TIMEOUT_S) -> bool:
+    """A TLS handshake with `ip` through `iface` completes: the server's
+    certificates come in full-size TCP segments, the packets a path that is
+    smaller than the link drops without an error. Certificates aren't checked
+    (only the bytes arriving matter, and a unit's clock may be wrong)."""
+    import ssl
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, iface.encode())
+            sock.settimeout(timeout_s)
+            sock.connect((ip, 443))
+            with ctx.wrap_socket(sock, server_hostname=name):
+                return True
+    except (OSError, ValueError):
+        return False
+
+
+def probe_tcp_mtu(iface: str = "wwan0", targets: Optional[List[Tuple[str, str]]] = None
+                  ) -> Tuple[Optional[int], str]:
+    """The largest link MTU at which TCP gets through `iface` (#377), and a note.
+
+    Sets the running link to each of MTU_PROBE_SIZES, smallest first, and tries a
+    TLS handshake with each target in turn; stops at the first size where none
+    completes, so at most one size stalls. Leaves the link at the last size tried:
+    the caller puts it back. None if even the smallest fails or the link's MTU
+    can't be set (needs sudo)."""
+    targets = targets or mtu_probe_targets()
+    best: Optional[int] = None
     for mtu in MTU_PROBE_SIZES:
-        try:
-            r = subprocess.run(["ping", "-I", iface, "-M", "do", "-s", str(mtu - 28),
-                                "-c", "2", "-W", "3", host],
-                               capture_output=True, text=True, timeout=15)
-        except (OSError, subprocess.SubprocessError):
-            return None
-        if r.returncode == 0:
-            return mtu
-    return None
+        if not set_link_mtu(iface, mtu) or link_mtu(iface) != mtu:
+            return best, f"could not set the link's MTU to {mtu} (needs sudo)"
+        if not any(tls_handshake_ok(name, ip, iface) for name, ip in targets):
+            return best, f"TCP stalls at {mtu}" if best else f"TCP fails even at {mtu}"
+        best = mtu
+    return best, "TCP passes at every size tried"
+
+
+def default_route_iface() -> str:
+    """The interface of the default route ('' if none)."""
+    try:
+        out = subprocess.run(["ip", "route", "show", "default"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    m = re.search(r"\bdev (\S+)", out)
+    return m.group(1) if m else ""
 
 
 #: Left at the end of a wake after cellular comes up: the Tailscale wait (30 s),

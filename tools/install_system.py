@@ -65,10 +65,9 @@ VERSION_CACHE = "/tmp/watercam-version.json"
 FIREWALL_ROLLBACK_UNIT = "watercam-fw-rollback"
 FIREWALL_ROLLBACK_DELAY = "5min"
 FIREWALL_RULES = "/etc/nftables.d/watercam-host.nft"
-#: gsm.mtu for a cellular profile still on automatic (the link's 1500). The paths
-#: through 1NCE measured so far (005, 009, 010) carry 1460 and drop larger packets
-#: without an error (#377); 1420 leaves a margin for a path not yet measured. Field
-#: setup's cellular test measures the site's path and replaces it.
+#: gsm.mtu for a cellular profile still on automatic (the link's 1500). 1NCE paths
+#: drop larger packets without an error (#377): TCP on 005 stalls at 1440 and works
+#: at 1430. Field setup's cellular test measures the site's path and replaces it.
 DEFAULT_CELLULAR_MTU = 1420
 
 SYSTEMD = "/etc/systemd/system"
@@ -419,8 +418,8 @@ class Installer:
         if mtu not in ("auto", "0"):
             self.add("warn", target, f"gsm.mtu reads {mtu!r}; left alone")
             return
-        self.add("edit", target, f"gsm.mtu automatic (the link's 1500): set {DEFAULT_CELLULAR_MTU} (1NCE "
-                 "paths measured so far carry 1460); field setup's cellular test replaces it with the site's",
+        self.add("edit", target, f"gsm.mtu automatic (the link's 1500): set {DEFAULT_CELLULAR_MTU} (TCP on "
+                 "005 works at 1430, stalls at 1440); field setup's cellular test replaces it with the site's",
                  run=lambda: self.check(["nmcli", "connection", "modify", conn, "gsm.mtu", str(DEFAULT_CELLULAR_MTU)],
                                         f"set {conn} gsm.mtu"),
                  tags=("cellular_mtu",))

@@ -1439,54 +1439,101 @@ class TestCellularWakeBudget:
         assert transmit_ip.cellular_wake_budget_s(90, get_param=boom, uptime_s=60) == 90
 
 
-class TestProbePathMtu:
-    def test_largest_size_that_gets_through(self):
-        # 1500 is dropped on the way, 1460 gets through (1NCE)
+class TestProbeTcpMtu:
+    """#377: the largest link MTU at which TCP gets through, smallest size first,
+    stopping at the first failure."""
+
+    def _run(self, monkeypatch, path, sudo_from=None, first_target_dead=False):
+        link = {"mtu": 1420}
+        sets, tries = [], []
+
+        def set_link(iface, mtu):
+            sets.append(mtu)
+            if sudo_from is not None and mtu >= sudo_from:
+                return False
+            link["mtu"] = mtu
+            return True
+
+        def handshake(name, ip, iface="wwan0"):
+            tries.append((link["mtu"], name))
+            return not (first_target_dead and name == "derp") and link["mtu"] <= path
+        monkeypatch.setattr(transmit_ip, "set_link_mtu", set_link)
+        monkeypatch.setattr(transmit_ip, "link_mtu", lambda iface="wwan0": link["mtu"])
+        monkeypatch.setattr(transmit_ip, "tls_handshake_ok", handshake)
+        res = transmit_ip.probe_tcp_mtu(targets=[("derp", "192.0.2.1"), ("one", "1.1.1.1")])
+        return res, sets, tries
+
+    def test_stops_at_the_first_size_that_fails(self, monkeypatch):
+        (mtu, note), sets, tries = self._run(monkeypatch, path=1430)
+        assert (mtu, note) == (1430, "TCP stalls at 1440")
+        assert sets == [1280, 1380, 1400, 1420, 1430, 1440]        # never 1460 or 1500
+        assert tries[-2:] == [(1440, "derp"), (1440, "one")]       # every target before calling it a stall
+
+    def test_full_path_and_nothing_at_all(self, monkeypatch):
+        assert self._run(monkeypatch, path=1500)[0] == (1500, "TCP passes at every size tried")
+        (mtu, note), sets, _ = self._run(monkeypatch, path=1000)
+        assert (mtu, note) == (None, "TCP fails even at 1280") and sets == [1280]
+
+    def test_a_dead_first_target_falls_back(self, monkeypatch):
+        assert self._run(monkeypatch, path=1430, first_target_dead=True)[0][0] == 1430
+
+    def test_link_that_cannot_be_set(self, monkeypatch):
+        (mtu, note), _, tries = self._run(monkeypatch, path=1500, sudo_from=1280)
+        assert mtu is None and "needs sudo" in note and tries == []
+        (mtu, note), _, _ = self._run(monkeypatch, path=1500, sudo_from=1460)
+        assert mtu == 1440 and "needs sudo" in note
+
+    def test_targets_are_the_home_relay_then_the_fallback(self):
+        status = json.dumps({"Self": {"Relay": "nyc"}})
+        derp = json.dumps({"Regions": {"1": {"RegionCode": "nyc", "Nodes": [
+            {"HostName": "derp1i.tailscale.com", "IPv4": "199.38.181.103"}]},
+            "12": {"RegionCode": "ord", "Nodes": [{"HostName": "derp12e.tailscale.com", "IPv4": "209.177.158.15"}]}}})
+        with patch("tools.transmit_ip.subprocess.run", side_effect=[_proc(out=status), _proc(out=derp)]):
+            assert transmit_ip.mtu_probe_targets() == [("derp1i.tailscale.com", "199.38.181.103"),
+                                                       transmit_ip.MTU_PROBE_FALLBACK]
+        with patch("tools.transmit_ip.subprocess.run", side_effect=OSError("no tailscale")):
+            assert transmit_ip.mtu_probe_targets() == [transmit_ip.MTU_PROBE_FALLBACK]
+
+    def test_handshake_is_bound_to_the_interface_and_fails_on_a_stall(self):
+        import socket
+        sock = MagicMock()
+        sock.__enter__.return_value = sock
+        sock.connect.side_effect = socket.timeout("timed out")
+        with patch("tools.transmit_ip.socket.socket", return_value=sock):
+            assert transmit_ip.tls_handshake_ok("derp1i.tailscale.com", "199.38.181.103") is False
+        sock.setsockopt.assert_called_with(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b"wwan0")
+        sock.settimeout.assert_called_with(transmit_ip.MTU_PROBE_TIMEOUT_S)
+
+    def test_default_route_iface(self):
         with patch("tools.transmit_ip.subprocess.run",
-                   side_effect=[_proc(1), _proc()]) as run:
-            assert transmit_ip.probe_path_mtu() == 1460
-        assert run.call_args[0][0][:6] == ["ping", "-I", "wwan0", "-M", "do", "-s"]
-        assert run.call_args[0][0][6] == "1432"
-
-    def test_none_when_nothing_gets_through(self):
-        with patch("tools.transmit_ip.subprocess.run", return_value=_proc(1)) as run:
-            assert transmit_ip.probe_path_mtu() is None
-        assert run.call_count == len(transmit_ip.MTU_PROBE_SIZES)
+                   return_value=_proc(out="default via 10.145.60.218 dev wwan0 proto static metric 100\n")):
+            assert transmit_ip.default_route_iface() == "wwan0"
+        with patch("tools.transmit_ip.subprocess.run", return_value=_proc(out="")):
+            assert transmit_ip.default_route_iface() == ""
 
 
-
-class TestLiftLinkMtu:
-    """A DF ping above the link's own MTU fails on the unit, so the probe needs
-    the link at 1500 or a profile at 1420 always measures 1420."""
-
-    def _link(self, tmp_path, monkeypatch, mtu):
+class TestLinkMtu:
+    def test_reads_sysfs_and_sets_with_sudo(self, tmp_path, monkeypatch):
         monkeypatch.setattr(transmit_ip, "SYSFS_NET", str(tmp_path))
         (tmp_path / "wwan0").mkdir()
-        f = tmp_path / "wwan0" / "mtu"
-        f.write_text(f"{mtu}\n")
-        return f
-
-    def test_raises_a_lower_link_to_1500(self, tmp_path, monkeypatch):
-        f = self._link(tmp_path, monkeypatch, 1420)
-
-        def ip(argv, **kw):
-            f.write_text(argv[-1] + "\n")
-            return _proc()
-        with patch("tools.transmit_ip.subprocess.run", side_effect=ip) as run:
-            assert transmit_ip.lift_link_mtu() == 1500
-        assert run.call_args[0][0] == ["sudo", "-n", "ip", "link", "set", "wwan0", "mtu", "1500"]
-
-    def test_reports_the_link_when_sudo_fails(self, tmp_path, monkeypatch):
-        self._link(tmp_path, monkeypatch, 1420)
+        (tmp_path / "wwan0" / "mtu").write_text("1420\n")
+        assert transmit_ip.link_mtu() == 1420 and transmit_ip.link_mtu("wwan9") == 0
+        with patch("tools.transmit_ip.subprocess.run", return_value=_proc()) as run:
+            assert transmit_ip.set_link_mtu("wwan0", 1430) is True
+        assert run.call_args[0][0] == ["sudo", "-n", "ip", "link", "set", "wwan0", "mtu", "1430"]
         with patch("tools.transmit_ip.subprocess.run", return_value=_proc(1)):
-            assert transmit_ip.lift_link_mtu() == 1420
+            assert transmit_ip.set_link_mtu("wwan0", 1430) is False
 
-    def test_leaves_a_1500_link_and_a_missing_one(self, tmp_path, monkeypatch):
-        self._link(tmp_path, monkeypatch, 1500)
-        with patch("tools.transmit_ip.subprocess.run") as run:
-            assert transmit_ip.lift_link_mtu() == 1500
-            assert transmit_ip.lift_link_mtu("wwan9") == 0
-        run.assert_not_called()
+
+def test_is_reachable_pads_the_request_only_when_asked():
+    tx = IPTransmitter(override_url="http://server.example.ts.net:8000")
+    tx._session = MagicMock()
+    tx._session.get.return_value = MagicMock(status_code=200, json=lambda: {"status": "ok"})
+    assert tx.is_reachable(pad_bytes=6000)
+    assert len(tx._session.get.call_args.kwargs["headers"]["X-Pad"]) == 6000
+    tx.is_reachable()
+    assert tx._session.get.call_args.kwargs["headers"] is None
+
 
 # ── power_on_modem: USB only under the power lock (#382) ─────────────────────
 
