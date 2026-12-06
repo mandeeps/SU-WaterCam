@@ -1794,8 +1794,9 @@ def drain_deadline(margin_s: int = DRAIN_STOP_MARGIN_S, get_param=None,
 def wake_margin_s(get_param=None) -> int:
     """The margin left at the end of a wake after a cellular bring-up:
     CELLULAR_WAKE_MARGIN_S (180 s) on a 10-minute wake, less on a short one
-    (30 % of the awake time, at least 60 s), so a 5-minute schedule still gets
-    a cellular try. 180 s when the schedule is unknown."""
+    (30 % of the awake time, at least 120 s: the tailnet wait, the POSTs and
+    the teardown come after it), so a 5-minute schedule still gets a cellular
+    try. 180 s when the schedule is unknown."""
     try:
         from tools import schedule_control
         if get_param is None:
@@ -1803,7 +1804,7 @@ def wake_margin_s(get_param=None) -> int:
         sched = schedule_control.current(get_param)
         if sched is None or sched.awake <= 0:
             return CELLULAR_WAKE_MARGIN_S
-        return int(min(CELLULAR_WAKE_MARGIN_S, max(60, sched.awake * 60 * 0.3)))
+        return int(min(CELLULAR_WAKE_MARGIN_S, max(120, sched.awake * 60 * 0.3)))
     except Exception:   # noqa: BLE001
         return CELLULAR_WAKE_MARGIN_S
 

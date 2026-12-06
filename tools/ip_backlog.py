@@ -97,12 +97,15 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
                 # apply here too: this optional sender waits whenever any of them limits cellular
                 try:
                     from tools import cellular_health
-                    pol = cellular_health.policy(decide_skip=False)   # the upload makes that call
+                    # decide_skip: on a LoRa-healthy wake nothing else makes the every-other-wake call
+                    pol = cellular_health.policy()
                 except Exception:
                     pol = None
             if cellular_active:
                 reachable = tx.wait_tailnet(30)
-            elif pol is not None and not (pol.try_cellular and pol.long_wait):
+            elif pol is not None and (not pol.try_cellular or pol.brownout or pol.budget_used):
+                # Not on the failure count alone: on a LoRa-healthy unit this is the only
+                # cellular try, so blocking on it would never let a success reset it
                 print(f"📶 IP backlog: not bringing up {cell} ({pol.reason}) — sending later")
                 reachable = False
             else:
@@ -132,8 +135,15 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
                         except Exception:
                             pass
                         from tools.transmit_ip import power_on_modem
+                        p0 = time.monotonic()
                         power_on_modem()
-                        started = cellular_up(cell, tx.cellular_connect_timeout_s)
+                        # Within the wake: never past the drain deadline (the end less its
+                        # margin), less any wait for the power lock
+                        budget = int(tx.cellular_connect_timeout_s - (time.monotonic() - p0))
+                        dl = drain_deadline()
+                        if dl is not None:
+                            budget = min(budget, int(dl - time.monotonic()))
+                        started = cellular_up(cell, budget) if budget >= 20 else False
                         if not started:
                             users.request_teardown()    # give USB back and stop a late activation
                             try:

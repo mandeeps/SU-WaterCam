@@ -51,6 +51,8 @@ class Policy(NamedTuple):
     long_wait: bool
     warmup: bool
     reason: str
+    brownout: bool = False      # under-voltage this boot or on the last wake
+    budget_used: bool = False   # the daily connect budget is used up
 
 
 def _boot() -> str:
@@ -85,16 +87,14 @@ def _load(path: str) -> Dict:
 
 
 def _save(path: str, st: Dict) -> None:
-    try:
-        from tools import config_io
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        config_io.write_json(path, st, mode=0o644)
-    except Exception as exc:   # noqa: BLE001
-        print(f"⚠️ Cellular health: state not saved: {exc}")
+    from tools import config_io
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    config_io.write_json(path, st, mode=0o644)    # errors reach _update (policy fails safe)
 
 
-def _update(fn, path: Optional[str] = None):
-    """Read-modify-write the state under its lock; returns fn's result."""
+def _update(fn, path: Optional[str] = None, on_error=None):
+    """Read-modify-write the state under its lock; returns fn's result. If the
+    state can't be read or written: on_error() if given, else fn on an empty state."""
     path = path or STATE_PATH
     try:
         from tools import config_io
@@ -106,8 +106,9 @@ def _update(fn, path: Optional[str] = None):
             return out
     except Exception as exc:   # noqa: BLE001 - never stop the wake over bookkeeping
         print(f"⚠️ Cellular health: {exc}")
-        st = {}
-        return fn(st)
+        if on_error is not None:
+            return on_error()
+        return fn({})
 
 
 def throttled_undervolt() -> bool:
@@ -169,11 +170,13 @@ def policy(emergency: bool = False, requested: bool = False, path: Optional[str]
         if fails >= BACKOFF_AFTER:
             long_wait = warmup = False
             reasons.append(f"{fails} failed cellular wakes in a row")
-        if st.get("boot_brownout") or st.get("prev_boot_brownout"):
+        brownout = bool(st.get("boot_brownout") or st.get("prev_boot_brownout"))
+        if brownout:
             long_wait = warmup = False
             reasons.append("under-voltage " + ("this boot" if st.get("boot_brownout") else "on the last wake"))
         used = float(st.get("cellular_s_today", 0) or 0)
-        if used >= budget:
+        budget_used = used >= budget
+        if budget_used:
             long_wait = warmup = False
             reasons.append(f"daily cellular budget used ({used / 60:.0f} of {budget / 60:.0f} min)")
         try_cell = True
@@ -185,14 +188,20 @@ def policy(emergency: bool = False, requested: bool = False, path: Optional[str]
             if st.get("skip"):
                 try_cell = False
                 reasons.append("every other wake while cellular keeps failing")
-        return Policy(try_cell, long_wait, warmup, "; ".join(reasons))
+        return Policy(try_cell, long_wait, warmup, "; ".join(reasons), brownout, budget_used)
 
-    return _update(decide, path)
+    # State unreadable or unwritable (a damaged or read-only card): fail toward
+    # short tries and no warm-up, since nothing can be counted or limited
+    return _update(decide, path, on_error=lambda: Policy(True, False, False, "cellular health state unavailable"))
 
 
 def _count_failure(st: Dict, boot: str) -> None:
     if boot and st.get("last_ok_boot") == boot:
-        return      # a delivery over cellular already succeeded this wake
+        # A delivery already succeeded this wake: don't count it, but mark it so a
+        # waiting upload doesn't spend another full connect on it (failed_recently)
+        st["last_fail_boot"] = boot
+        st["last_fail"] = time.time()
+        return
     if st.get("last_fail_boot") != boot or not boot:
         st["consecutive_failures"] = int(st.get("consecutive_failures", 0) or 0) + 1
         st["last_fail_boot"] = boot

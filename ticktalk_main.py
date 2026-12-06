@@ -954,11 +954,22 @@ def coregistration(dirname, lepton_state, photo_state):
     capture_lease_start(dirname)
     try:
         # a hung previous holder must not stall the graph (and shutdown) forever.
-        # The power-lock wait stays well under the 60 s capture period (#381):
-        # past it, the next iteration overtakes this capture and it is lost.
-        with flock_deadline("/tmp/watercam_coreg.lock", 15), \
-                power_exclusive("coregistration", 30):
-            filepath = coreg(dirname)
+        # The waits stay well under the 60 s capture period (#381): past it, the next
+        # iteration overtakes this capture and it is lost. After 15 s on the coreg
+        # lock it goes ahead without it, as power_exclusive does: losing the capture
+        # would be worse than two coregistrations at once.
+        coreg_hold = flock_deadline("/tmp/watercam_coreg.lock", 15)
+        try:
+            coreg_hold.__enter__()
+        except (TimeoutError, OSError) as e:
+            print(f"⚠️ coregistration lock not taken ({e}); going ahead")
+            coreg_hold = None
+        try:
+            with power_exclusive("coregistration", 30):
+                filepath = coreg(dirname)
+        finally:
+            if coreg_hold is not None:
+                coreg_hold.__exit__(None, None, None)
         print(f"\n {filepath} images registered \n")
     except Exception as e:
         print(f"⚠️ Failed to run coregistration: {e}")
@@ -2516,8 +2527,31 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
                         print(f"⚠️ Cellular: power-on under the lock failed ({e})")
                     waited = _time.monotonic() - p0
                     if waited >= 1:
-                        connect_s = max(20, int(connect_s - waited))
-                    cellular_started = cellular_up(cell, connect_s)
+                        connect_s = int(connect_s - waited)
+                    # The connect-lock and power-on waits may have used the wake's time:
+                    # check again, and connect only with a usable budget left
+                    try:
+                        from tools.transmit_ip import wake_margin_s, wake_seconds_left
+                        left = wake_seconds_left()
+                        if left is not None:
+                            connect_s = min(connect_s, int(left - wake_margin_s()))
+                    except Exception:
+                        pass
+                    if connect_s < 20:
+                        print(f"⚠️ IP uplink: the wake's time ran out waiting to bring up {cell} — reading queued")
+                        cellular_started = False
+                    else:
+                        try:
+                            cellular_started = cellular_up(cell, connect_s)
+                        except Exception:
+                            # Close the attempt record_start opened, or the next boot reads
+                            # it as a power cut (a false brownout)
+                            try:
+                                from tools import cellular_health
+                                cellular_health.record_attempt(False, _time.monotonic() - cell_t0)
+                            except Exception:
+                                pass
+                            raise
                     cell_connect_s = _time.monotonic() - cell_t0
                     if not cellular_started:
                         # Give USB back and stop a late activation (#375), as ip_backlog does

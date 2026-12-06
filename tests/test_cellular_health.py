@@ -178,3 +178,27 @@ def test_success_this_wake_is_not_undone_by_a_later_failure(boot):
     boot["id"] = "boot-2"
     p = ch.policy()
     assert p.long_wait and "failed" not in p.reason
+
+
+def test_unwritable_state_fails_safe(boot, monkeypatch):
+    def boom(*a, **k):
+        raise OSError("read-only file system")
+    monkeypatch.setattr("tools.config_io.write_json", boom)
+    p = ch.policy()
+    assert p.try_cellular and not p.long_wait and not p.warmup and "unavailable" in p.reason
+
+
+def test_policy_flags_brownout_and_budget(boot, monkeypatch):
+    assert not ch.policy(undervolt=True).budget_used
+    assert ch.policy(undervolt=False).brownout          # this boot
+    monkeypatch.setattr(ch, "_daily_budget_s", lambda: 10)
+    ch.record_attempt(True, 20)
+    assert ch.policy(undervolt=False).budget_used
+
+
+def test_failure_after_success_marks_failed_recently(boot):
+    ch.record_attempt(True, 20)
+    ch.record_attempt(False, 30)
+    assert ch.failed_recently()
+    boot["id"] = "boot-2"
+    assert "failed" not in ch.policy().reason        # not counted toward backoff
