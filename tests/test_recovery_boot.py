@@ -304,3 +304,15 @@ def test_dry_run_changes_nothing(node, capsys):
     assert rb.main(["--dry-run"]) == 0
     assert armed == [] and commands == []
     assert "Dry run" in capsys.readouterr().out
+
+
+def test_rtc_lost_during_the_wait_runs_normally(node, monkeypatch, capsys):
+    # The boot-time read worked; the RTC reset (or failed) before the wake was chosen
+    armed, commands = node(DAEMON_READY)
+
+    def reset():
+        raise ValueError("RTC reads 2000-01-01 00:00:05, before 2026: it was reset")
+    monkeypatch.setattr(rb, "rtc_now", reset)
+    assert rb.main([]) == 0
+    assert armed == [] and commands == []
+    assert "normal cycle" in capsys.readouterr().out

@@ -307,7 +307,12 @@ def main(argv=None) -> int:
             schedule_text = f.read()
     except OSError:
         pass
-    now = rtc_now()
+    try:
+        now = rtc_now()
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        print(f"Recovery boot ({why}), but the WittyPi RTC can no longer be read ({e}); "
+              "running the normal cycle")
+        return 0
     wake, source = choose_wake(now, settings, schedule_text)
     wake_text = f"{datetime.fromtimestamp(wake):%Y-%m-%d %H:%M:%S}"
     print(f"Recovery boot: {why}. Next wake {wake_text} ({source}).")

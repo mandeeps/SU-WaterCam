@@ -82,20 +82,29 @@ def unpack_graph(filename):
     return graph
 
 
-def _wittypi_daemon_ready(timeout_s=None) -> bool:
+def _wittypi_daemon_ready(timeout_s=None, poll_s=1.0) -> bool:
     """The Witty Pi daemon has sent SYS_UP and armed its alarms this boot (waits up to
-    timeout_s, by default wait_for_wittypi_schedule's 120 s). False when it can't be
-    told: no boot mark, an unreadable log or an import failure."""
+    timeout_s, by default wait_for_wittypi_schedule's 120 s). Without the boot mark,
+    this boot's schedule line found by its timestamp counts (the daemon logs it after
+    SYS_UP). False when it can't be told: an import failure or an unreadable log."""
+    import time as _time
     try:
         from tools import recovery_boot as _rb
-        offset = _rb.ws.boot_offset()
-        if offset is None:
-            print(f"No {_rb.ws.BOOT_OFFSET_FILE}: can't tell whether the Witty Pi daemon is ready",
-                  flush=True)
-            return False
+        ws = _rb.ws
+        timeout_s = ws.TIMEOUT_S if timeout_s is None else timeout_s
         log_path = os.path.join(_rb.WITTYPI_DIR, "wittyPi.log")
-        return _rb.wait_until_daemon_ready(log_path, offset,
-                                           _rb.ws.TIMEOUT_S if timeout_s is None else timeout_s)
+        offset = ws.boot_offset()
+        if offset is not None:
+            return _rb.wait_until_daemon_ready(log_path, offset, timeout_s, poll_s)
+        print(f"No {ws.BOOT_OFFSET_FILE}: telling this boot's Witty Pi log lines by their time",
+              flush=True)
+        deadline = _time.monotonic() + timeout_s
+        while True:
+            if ws.find_schedule_result(ws.read_tail(log_path), ws.boot_time()) is not None:
+                return True
+            if _time.monotonic() >= deadline:
+                return False
+            _time.sleep(poll_s)
     except Exception as e:      # noqa: BLE001 - can't tell: don't halt with the power on
         print(f"Could not check the Witty Pi daemon ({e})", flush=True)
         return False

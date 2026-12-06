@@ -19,6 +19,12 @@ import runrtm  # noqa: E402
 from tools import max_awake  # noqa: E402
 
 NOW = 1_800_000_000.0
+REAL_READY = runrtm._wittypi_daemon_ready    # the node fixture stubs it
+
+
+def ts_(text):
+    from datetime import datetime
+    return datetime.strptime(text, "%Y-%m-%d %H:%M:%S").timestamp()
 CMDS = (["doas", "/usr/sbin/shutdown", "-h", "now"], ["sudo", "-n", "/usr/sbin/shutdown", "-h", "now"])
 
 
@@ -148,8 +154,39 @@ def test_daemon_not_ready_when_only_an_earlier_boot_logged_it(wittypi):
     assert runrtm._wittypi_daemon_ready(timeout_s=0) is False
 
 
-def test_daemon_not_ready_without_the_boot_mark(wittypi):
+def test_daemon_ready_on_a_unit_with_no_schedule_wpi(wittypi):
+    with open(wittypi["log"], "a") as f:
+        f.write("[2026-12-06 08:00:05] Pending for incoming shutdown command...\n"
+                "[2026-12-06 08:00:06] File \"schedule.wpi\" not found, skip running schedule script.\n")
+    assert runrtm._wittypi_daemon_ready(timeout_s=0) is True
+
+
+def test_without_the_boot_mark_this_boots_lines_are_told_by_time(wittypi, monkeypatch):
+    from tools import recovery_boot as rb
+    wittypi["mark"].unlink()
+    monkeypatch.setattr(rb.ws, "boot_time", lambda: ts_("2026-12-06 07:59:50"))
+    assert runrtm._wittypi_daemon_ready(timeout_s=0) is False      # only an earlier boot's lines
     with open(wittypi["log"], "a") as f:
         f.write(READY_LOG)
-    wittypi["mark"].unlink()
+    assert runrtm._wittypi_daemon_ready(timeout_s=0) is True
+
+
+def test_an_unreadable_wittypi_state_is_not_ready(wittypi, monkeypatch):
+    from tools import recovery_boot as rb
+
+    def boom(*a, **k):
+        raise RuntimeError("log unreadable")
+    monkeypatch.setattr(rb, "wait_until_daemon_ready", boom)
     assert runrtm._wittypi_daemon_ready(timeout_s=0) is False
+
+
+def test_the_shutdown_consults_the_real_daemon_check(node, wittypi, monkeypatch):
+    from tools import recovery_boot as rb
+    monkeypatch.setattr(runrtm, "_wittypi_daemon_ready", REAL_READY)    # undo the node fixture's stub
+    monkeypatch.setattr(rb.ws, "TIMEOUT_S", 0)
+    assert runrtm.shutdown_after_graph_load_failure(RuntimeError("x"), now=NOW) is False
+    node["calls"].assert_not_called()                 # only an earlier boot's SYS_UP: stays up
+    with open(wittypi["log"], "a") as f:
+        f.write(READY_LOG)
+    assert runrtm.shutdown_after_graph_load_failure(RuntimeError("x"), now=NOW) is True
+    assert node["calls"].called
