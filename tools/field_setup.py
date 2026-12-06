@@ -87,6 +87,10 @@ def summary(session: fs.Session) -> str:
         st = session.data["steps"].get(step.id)
         lines.append(f"  {i:2d}. {MARK.get(st['status'], '[    ]') if st else '[    ]'} {step.title}"
                      + (f": {st['message']}" if st else ""))
+    for step in fs.BENCH_STEPS:                 # only the bench checks run in this session
+        st = session.data["steps"].get(step.id)
+        if st:
+            lines.append(f"      {MARK.get(st['status'], '[    ]')} {step.title}: {st['message']}")
     changes = [c for c in session.data["changes"] if c.get("ok") or c.get("dry_run")]
     lines.append(f"  Changes made: {len(changes)} (all listed in session.json)")
     return "\n".join(lines)
@@ -140,10 +144,16 @@ def main(argv=None) -> int:
     ui.say("HazMapper field setup" + ("  -- DRY RUN: checks only, nothing on the unit is changed" if args.dry_run else ""))
     ui.say("Type q at any prompt to stop, or s to skip the current step. Progress is saved;")
     ui.say("run this again to continue.")
+    bench = args.step in fs.BENCH_STEP_IDS
     try:
-        session = pick_session(ui, args)
+        # A bench check before the trip gets a session of its own, closed when it ends,
+        # so it is never offered at the site and never lands in a site session
+        session = fs.Session.new(dry_run=args.dry_run) if bench else pick_session(ui, args)
     except fs.Abort:
         return 1
+    if bench:
+        session.data["bench"] = True
+        session.save()
     ctx = fs.Context(ui, session, dry_run=args.dry_run, upload=not args.no_upload)
     ui.say(f"Session folder: {session.path}")
 
@@ -158,7 +168,7 @@ def main(argv=None) -> int:
                 phase = step.phase
                 ui.heading(fs.PHASES[phase])
             run_step(ctx, step, fs.STEP_IDS.index(step.id) if step.id in fs.STEP_IDS else None)
-        if not args.step and "finish" in session.data["steps"]:
+        if (not args.step and "finish" in session.data["steps"]) or bench:
             session.data["finished"] = fs._now()
             session.save()
     except fs.Abort:

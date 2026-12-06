@@ -178,10 +178,10 @@ def test_wiggle_fails_on_a_dip_and_passes_when_steady(env, monkeypatch):
     assert r.status == "fail" and "4.52" in r.message
 
 
-def test_power_at_the_mount_catches_a_restart_since_setup_started(env):
+def test_power_at_the_mount_catches_a_restart_while_mounting(env):
     (env / "wittyPi.log").write_text("System starts up\n")
-    ctx, _ = ctx_for(["y"], FakeRunner(NODE))
-    fs.step_start(ctx)                              # the baseline: one restart logged, this boot
+    ctx, _ = ctx_for(["", "2.5", "", "post", "", "n"], FakeRunner(NODE))
+    fs.step_mount(ctx)                              # the baseline: one restart logged, this boot
     assert ctx.session.values["restarts_before_mount"] == 1
     assert fs.step_power_mount(ctx).status == "pass"
     (env / "wittyPi.log").write_text("System starts up\nSystem starts up\n")
@@ -1098,7 +1098,47 @@ def test_finish_removes_the_bench_unit_marker(env, monkeypatch):
     wittypi.mkdir()
     monkeypatch.setattr(fs, "WITTYPI_DIR", str(wittypi))
     runner = FakeRunner(NODE)
-    ctx, _ = ctx_for(["n"], runner)
+    ctx, _ = ctx_for({"bench-unit marker": "y"}, runner)
     fs.step_finish(ctx)
     assert runner.ran(f"sudo rm -f {flag}")
     assert [c for c in ctx.session.data["changes"] if "bench-unit" in c["what"]]
+    # A rehearsal on a bench unit keeps it
+    runner = FakeRunner(NODE)
+    ctx, ui = ctx_for({"bench-unit marker": "n"}, runner)
+    fs.step_finish(ctx)
+    assert not runner.ran(f"sudo rm -f {flag}")
+    assert any("remove it before this unit is deployed" in line for line in ui.output)
+
+
+def test_a_power_off_between_visits_isnt_taken_for_a_mounting_fault(env):
+    """Quit before mounting, sudo poweroff, resume another day: the restart was
+    before the mount, so power at the mount passes."""
+    (env / "wittyPi.log").write_text("System starts up\n")
+    ctx, _ = ctx_for(["y"], FakeRunner(NODE))
+    fs.step_start(ctx)
+    ctx.session.values["start_boot_id"] = "an-earlier-boot"         # what a baseline at start would hold
+    (env / "wittyPi.log").write_text("System starts up\nSystem starts up\n")   # the power-off and back on
+    ctx.ui = fs.ScriptedUI(["", "2.5", "", "post", "", "n"])
+    fs.step_mount(ctx)
+    assert fs.step_power_mount(ctx).status == "pass"
+
+
+def test_a_bench_check_has_its_own_session_never_offered_at_the_site(env, monkeypatch):
+    monkeypatch.setattr(fs, "WIGGLE_S", 0.05)
+    runner = FakeRunner(NODE)
+    real_init = fs.Context.__init__
+    monkeypatch.setattr(fs.Context, "__init__", lambda self, ui, session, **kw: real_init(
+        self, ui, session, **dict(kw, runner=runner)))
+    first = fs.Session.new()                        # an unfinished site session, from earlier
+    os.rename(first.path, os.path.join(os.path.dirname(first.path), "20200101-000000"))
+    site = fs.Session.load(os.path.join(os.path.dirname(first.path), "20200101-000000"))
+    f = env / "answers.txt"
+    f.write_text("q\n")                             # stop the bench check at once
+    cli.main(["--step", "wiggle", "--answers", str(f)])
+    assert "wiggle" not in fs.Session.load(site.path).data["steps"]
+    assert fs.Session.latest_unfinished().path == site.path
+    f.write_text("\n")
+    cli.main(["--step", "wiggle", "--answers", str(f)])
+    bench = max((d for d in (env / "field_setup").iterdir() if d.name != os.path.basename(site.path)))
+    text = (bench / "summary.txt").read_text()
+    assert "Power wiggle test (bench" in text and "[ OK ]" in text

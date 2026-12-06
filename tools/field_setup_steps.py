@@ -224,7 +224,7 @@ class Session:
                 s = cls.load(d)
             except (OSError, ValueError):
                 continue
-            if not s.data.get("finished") and not s.data.get("dry_run"):
+            if not s.data.get("finished") and not s.data.get("dry_run") and not s.data.get("bench"):
                 return s
         return None
 
@@ -516,11 +516,6 @@ def step_start(ctx: Context) -> StepResult:
            + (f", {abs(offset):.0f} s {'behind' if offset > 0 else 'ahead of'} the server" if offset is not None
               else " (the server can't be reached to compare)"))
 
-    if "start_boot_id" not in values:
-        # Power at the mount checks against this: a restart since now is a power fault
-        values["start_boot_id"] = boot_id()
-        values["restarts_before_mount"] = restarts_logged()
-        ctx.session.save()
     if "initial" not in values:
         enabled = (ctx.run(["systemctl", "is-enabled", "ticktalk"], timeout=10).stdout or "").strip()
         values["initial"] = {"ticktalk_enabled": enabled == "enabled", "hold_awake": cfg.get("hold_awake"),
@@ -793,6 +788,12 @@ def step_mount(ctx: Context) -> StepResult:
     ui = ctx.ui
     ui.say("  Mount the unit rigidly: it must not sway or turn. Aim the camera at the area")
     ui.say("  to monitor. Don't seal the case yet.")
+    # Power at the mount checks against this: a restart while the unit is handled and
+    # mounted is a power fault. Taken here, not at start, so a deliberate power-off
+    # between visits (a session resumed another day) isn't taken for one.
+    ctx.session.values["mount_boot_id"] = boot_id()
+    ctx.session.values["restarts_before_mount"] = restarts_logged()
+    ctx.session.save()
     ui.pause("  Press Enter when it is fixed in place.")
     site: Dict[str, Any] = {}
     site["mount_height_m"] = ui.number("  Mount height above the water or ground, in meters:", 0.1, 50)
@@ -1025,10 +1026,10 @@ def step_power_mount(ctx: Context) -> StepResult:
     restarted = before is not None and restarts_logged() > before
     ctx.ui.say(f"  Power flags: {describe_throttled(t)}; output {v if v is not None else '?'} V")
     vals = {"vout_at_mount": v, "throttled_at_mount": t}
-    started = ctx.session.values.get("start_boot_id") or ctx.session.values.get("wiggle_boot_id")
+    started = ctx.session.values.get("mount_boot_id") or ctx.session.values.get("wiggle_boot_id")
     if restarted or started not in (None, boot_id()):
-        return StepResult("fail", "The unit restarted since setup started: check the power wiring before "
-                                  "sealing the case.", vals)
+        return StepResult("fail", "The unit restarted while it was being mounted: check the power wiring "
+                                  "before sealing the case.", vals)
     if t and t & 0x1:
         return StepResult("fail", "The supply is under-voltage now: check the battery and the cable.", vals)
     if v is not None and v < MIN_VOUT:
@@ -1376,8 +1377,13 @@ def step_finish(ctx: Context) -> StepResult:
     if os.path.exists(HOLD_FLAG):
         ctx.change("remove the old hold-awake flag file", ["sudo", "rm", "-f", HOLD_FLAG], before="present")
     if os.path.exists(BENCH_FLAG):
-        ctx.change("remove the bench-unit marker (never on a deployed unit)", ["sudo", "rm", "-f", BENCH_FLAG],
-                   before="present")
+        ui.say(f"  This unit is marked as a bench unit ({BENCH_FLAG}): that must never stay on a deployed")
+        ui.say("  unit. Keep it only for a rehearsal on a bench unit.")
+        if ui.yes_no("  Remove the bench-unit marker?", default=True):
+            ctx.change("remove the bench-unit marker (never on a deployed unit)", ["sudo", "rm", "-f", BENCH_FLAG],
+                       before="present")
+        else:
+            ui.say("  Kept: remove it before this unit is deployed.")
     ctx.change("enable the capture service", ["sudo", "systemctl", "enable", "ticktalk"])
 
     # A deployed unit always gets recovery boot and the Witty Pi settings it relies on to
