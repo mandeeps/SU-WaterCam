@@ -145,11 +145,15 @@ def minutes_from_code(value):
 
 
 def _cellular_connection():
+    """The modem's NetworkManager connection, read as tools/transmit_ip.py reads it
+    (missing: "Quectel"); "" for a Wi-Fi-only unit (set to "" or null)."""
     try:
         with open(os.path.join(REPO, "runtime_config.json")) as f:
-            return json.load(f).get("ip_upload", {}).get("cellular_connection", "Quectel")
+            ip = json.load(f).get("ip_upload", {})
+        cell = ip.get("cellular_connection", "Quectel") if isinstance(ip, dict) else "Quectel"
     except (OSError, ValueError, AttributeError):
         return "Quectel"
+    return cell if isinstance(cell, str) else ""
 
 
 def _systemctl(action, unit="ticktalk.service"):
@@ -167,6 +171,8 @@ def _systemctl(action, unit="ticktalk.service"):
 
 def cellular_state(conn):
     """(active, managed_on_demand) for the modem's NetworkManager connection."""
+    if not conn:
+        return False, False                   # a Wi-Fi-only unit: no modem connection
     rc, out = _run(["nmcli", "-t", "-f", "NAME", "connection", "show", "--active"])
     active = rc == 0 and conn in out.splitlines()
     rc, auto = _run(["nmcli", "-g", "connection.autoconnect", "connection", "show", conn])
@@ -174,6 +180,9 @@ def cellular_state(conn):
 
 
 def cellular_up(conn):
+    if not conn:
+        log("no cellular connection set (a Wi-Fi-only unit): the modem isn't used")
+        return False
     # The modem is on USB, which is off unless something holds it (tools/usb_power.py)
     try:
         from tools import usb_power
@@ -188,6 +197,8 @@ def cellular_up(conn):
 
 
 def cellular_down(conn):
+    if not conn:
+        return
     _run(["nmcli", "connection", "down", conn], timeout=30)
     try:
         from tools import usb_power
@@ -416,6 +427,10 @@ def start(minutes=DEFAULT_MINUTES, source="cli", handler=None, connection="cellu
     with _Lock():
         state = load_state() or {}
         conn = _cellular_connection()
+        if not conn and connection != "wifi":
+            # a Wi-Fi-only unit: recorded as a Wi-Fi session, so status and uplinks say so
+            log(f"no cellular connection set (a Wi-Fi-only unit): {connection} request runs as wifi")
+            connection = "wifi"
         if not state.get("active"):
             was_up, _ = cellular_state(conn)
             state = {"active": True, "started": time.time(), "source": source,
@@ -453,6 +468,10 @@ def _connect(state):
     """Bring up the session's connection and Tailscale; call with the lock held."""
     conn = state.get("connection") or _cellular_connection()
     mode = state.get("mode", "cellular")
+    if not conn and mode != "wifi":
+        # a Wi-Fi-only unit: Wi-Fi is its only way in, whatever the code asked for
+        log(f"no cellular connection set (a Wi-Fi-only unit): {mode} session uses Wi-Fi only")
+        mode = "wifi"
     # WiFi first unless asked for cellular: it costs no data (and is off while LoRa works)
     state["wifi"] = mode != "cellular" and wifi_up() and wait_for_tailscale(WIFI_TAILSCALE_WAIT_S)
     if state["wifi"]:
