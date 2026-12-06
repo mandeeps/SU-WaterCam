@@ -169,3 +169,12 @@ def test_failed_recently_times_from_the_latest_failure(boot, monkeypatch):
     ch.record_start()
     ch.record_attempt(False, 90)
     assert ch.failed_recently()
+
+
+def test_success_this_wake_is_not_undone_by_a_later_failure(boot):
+    ch.record_start()                 # upload A brings cellular up
+    ch.record_attempt(True, 0)        # upload B delivers over it
+    ch.record_attempt(False, 30)      # A's own POST failed, reported later
+    boot["id"] = "boot-2"
+    p = ch.policy()
+    assert p.long_wait and "failed" not in p.reason

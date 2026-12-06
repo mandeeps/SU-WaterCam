@@ -86,6 +86,7 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
         users = CellularUsers()
         users.join()
         started = False
+        opened = False      # record_start ran and no record_attempt closed it yet
         try:
             # Connecting runs without the power lock (captures don't wait behind it,
             # #381), under the connect lock (one bring-up at a time); each request
@@ -96,7 +97,7 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
                 # apply here too: this optional sender waits whenever any of them limits cellular
                 try:
                     from tools import cellular_health
-                    pol = cellular_health.policy()
+                    pol = cellular_health.policy(decide_skip=False)   # the upload makes that call
                 except Exception:
                     pol = None
             if cellular_active:
@@ -113,6 +114,8 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
                 except TimeoutError:
                     hold = None
                     stuck = True    # another bring-up ran past its timeout: don't add a second
+                except OSError:
+                    hold = None     # lock file unusable: go on without it
                 try:
                     if stuck:
                         print(f"⚠️ IP backlog: another {cell} bring-up is still going — sending later")
@@ -125,6 +128,7 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
                         try:
                             from tools import cellular_health
                             cellular_health.record_start()
+                            opened = True
                         except Exception:
                             pass
                         from tools.transmit_ip import power_on_modem
@@ -135,6 +139,7 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
                             try:
                                 from tools import cellular_health
                                 cellular_health.record_attempt(False, time.monotonic() - t0)
+                                opened = False
                             except Exception:
                                 pass
                         reachable = started and tx.wait_tailnet(30)
@@ -148,15 +153,26 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
                 print(f"⚠️ IP backlog: server not reachable over {cell}")
             if not drain or drain["failed"]:
                 _record_cellular_failure()
-            if started:
+            # The link worked if anything was delivered or nothing failed (a drain
+            # stopped by the time limit before sending); also over a session already up
+            link_ok = bool(drain and (drain.get("drained") or not drain["failed"]))
+            if started or (cellular_active and link_ok):
                 try:
                     from tools import cellular_health
-                    cellular_health.record_attempt(bool(drain and drain.get("drained") and not drain["failed"]),
-                                                   time.monotonic() - t0)
+                    cellular_health.record_attempt(link_ok, time.monotonic() - t0 if started else 0.0,
+                                                   close_open=started)
+                    if started:
+                        opened = False
                 except Exception:
                     pass
 
         finally:
+            if opened:      # an exception skipped the outcome: close the attempt as failed
+                try:
+                    from tools import cellular_health
+                    cellular_health.record_attempt(False, time.monotonic() - t0)
+                except Exception:
+                    pass
             def _down():
                 try:
                     cellular_down(cell)

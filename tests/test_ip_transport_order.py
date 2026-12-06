@@ -92,7 +92,7 @@ def _run(tx, joined=False, status=ON_DEMAND_IDLE, wifi=False, up=True, in_range=
         m["up"] = stack.enter_context(patch("tools.transmit_ip.cellular_up", return_value=up, side_effect=up_effect))
         # the rest of the wake, when cellular is the only way out; by default the configured timeout
         m["budget"] = stack.enter_context(patch("tools.transmit_ip.cellular_wake_budget_s",
-                                                side_effect=(lambda d: d) if budget is None else (lambda d: budget)))
+                                                side_effect=(lambda d, **kw: d) if budget is None else (lambda d, **kw: budget)))
         if down_run is None:
             m["down"] = stack.enter_context(patch("tools.transmit_ip.cellular_down", side_effect=down_effect))
         else:   # the real cellular_down against a fake nmcli
@@ -227,7 +227,7 @@ class TestWiFiThenCellular:
     def test_only_way_out_keeps_trying_for_the_rest_of_the_wake(self):
         tx = _tx(reachable=False)
         m = _run(tx, budget=300)
-        m["budget"].assert_called_once_with(90)
+        m["budget"].assert_called_once_with(90, margin_s=180)
         m["up"].assert_called_once_with("Quectel", 300)
 
     @staticmethod

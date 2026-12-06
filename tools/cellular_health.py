@@ -191,6 +191,8 @@ def policy(emergency: bool = False, requested: bool = False, path: Optional[str]
 
 
 def _count_failure(st: Dict, boot: str) -> None:
+    if boot and st.get("last_ok_boot") == boot:
+        return      # a delivery over cellular already succeeded this wake
     if st.get("last_fail_boot") != boot or not boot:
         st["consecutive_failures"] = int(st.get("consecutive_failures", 0) or 0) + 1
         st["last_fail_boot"] = boot
@@ -213,7 +215,8 @@ def record_start(count_failure: bool = True, path: Optional[str] = None) -> None
     _update(rec, path)
 
 
-def record_attempt(ok: bool, seconds: float, path: Optional[str] = None) -> None:
+def record_attempt(ok: bool, seconds: float, path: Optional[str] = None,
+                   close_open: bool = True) -> None:
     """The end of a cellular attempt: ok once a reading was delivered over it.
     A failure counts once per boot (already, if record_start ran); a success
     resets the count and clears the failure record_start counted."""
@@ -221,11 +224,13 @@ def record_attempt(ok: bool, seconds: float, path: Optional[str] = None) -> None
 
     def rec(st: Dict) -> None:
         _roll_day(st)
-        st.pop("open_boot", None)
+        if close_open:      # False: another upload's bring-up owns the open attempt
+            st.pop("open_boot", None)
         st["cellular_s_today"] = float(st.get("cellular_s_today", 0) or 0) + max(0.0, seconds)
         if ok:
             st["consecutive_failures"] = 0
             st["last_fail_boot"] = None
+            st["last_ok_boot"] = boot
             st["last_ok"] = time.time()
         else:
             _count_failure(st, boot)

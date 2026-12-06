@@ -956,7 +956,7 @@ def coregistration(dirname, lepton_state, photo_state):
         # a hung previous holder must not stall the graph (and shutdown) forever.
         # The power-lock wait stays well under the 60 s capture period (#381):
         # past it, the next iteration overtakes this capture and it is lost.
-        with flock_deadline("/tmp/watercam_coreg.lock", 30), \
+        with flock_deadline("/tmp/watercam_coreg.lock", 15), \
                 power_exclusive("coregistration", 30):
             filepath = coreg(dirname)
         print(f"\n {filepath} images registered \n")
@@ -2438,7 +2438,11 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
         if not reachable and on_demand and not cellular_active:
             connect_s = tx.cellular_connect_timeout_s
             if only_route and (cell_policy is None or cell_policy.long_wait):
-                connect_s = cellular_wake_budget_s(connect_s)
+                try:
+                    from tools.transmit_ip import wake_margin_s
+                    connect_s = cellular_wake_budget_s(connect_s, margin_s=wake_margin_s())
+                except Exception:
+                    connect_s = cellular_wake_budget_s(connect_s)
                 if connect_s > tx.cellular_connect_timeout_s:
                     print(f"📶 No other way out this wake: {cell} may take up to {connect_s} s to connect")
             elif only_route and cell_policy is not None:
@@ -2502,11 +2506,17 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
                         print(f"⚠️ Cellular health not recorded: {e}")
                     # The modem's start-up current under the power lock, after any capture
                     # in progress; the registration search that follows runs without it
+                    # (The only power-lock wait taken under the connect lock: at most 30 s,
+                    # deducted from the connect time below.)
+                    p0 = _time.monotonic()
                     try:
                         from tools.transmit_ip import power_on_modem
                         power_on_modem()
                     except Exception as e:
                         print(f"⚠️ Cellular: power-on under the lock failed ({e})")
+                    waited = _time.monotonic() - p0
+                    if waited >= 1:
+                        connect_s = max(20, int(connect_s - waited))
                     cellular_started = cellular_up(cell, connect_s)
                     cell_connect_s = _time.monotonic() - cell_t0
                     if not cellular_started:
@@ -2560,7 +2570,8 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
             try:
                 from tools import cellular_health
                 cellular_health.record_attempt(
-                    delivered, _time.monotonic() - cell_t0 if cellular_started else 0.0)
+                    delivered, _time.monotonic() - cell_t0 if cellular_started else 0.0,
+                    close_open=cellular_started)
             except Exception as e:
                 print(f"⚠️ Cellular health not recorded: {e}")
         delivered_ts = []
@@ -2696,12 +2707,12 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
             print(f"⚠️ IP uplink: cellular users check failed: {exc}")
         tx.close()
         power.release()
-        if cellular_started or cellular_active:
-            try:
-                from tools import cellular_health
-                cellular_health.note_brownout()     # for the next wake's cellular policy
-            except Exception as exc:
-                print(f"⚠️ Cellular health: brownout check failed: {exc}")
+        try:
+            from tools import cellular_health
+            # Every upload: it also records the boot, so "the last wake" stays current
+            cellular_health.note_brownout()
+        except Exception as exc:
+            print(f"⚠️ Cellular health: brownout check failed: {exc}")
         # A modem powered at wake start (tools/cellular_warmup.py) stays on only
         # while cellular holds it: off now if this wake didn't need it
         cellular_warmup.finish()

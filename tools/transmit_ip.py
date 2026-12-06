@@ -1817,15 +1817,17 @@ def power_on_modem() -> None:
     """Switch USB on for the modem under the power lock, after any capture in
     progress (tools/lock_utils.py upload_power_turn), and hold it a few seconds
     for the start-up current. Nothing if USB is already on (the warm-up or
-    another holder). cellular_up then takes its own holder as usual."""
+    another holder). cellular_up then takes its own holder as usual. Like every
+    wait on the lock, it goes ahead after 30 s without it: a stuck holder must
+    never stall the wake (logged by upload_power_turn)."""
     try:
         from tools import usb_power
         if usb_power.holders():
             return
         from tools.lock_utils import upload_power_turn
-        with upload_power_turn("cellular modem power-on"):
-            if usb_power.acquire("cellular"):
-                time.sleep(MODEM_POWER_ON_SETTLE_S)
+        with upload_power_turn("cellular modem power-on") as held:
+            if usb_power.acquire("cellular") and held:
+                time.sleep(MODEM_POWER_ON_SETTLE_S)     # only worth waiting while holding the lock
     except Exception as exc:   # noqa: BLE001 - cellular_up powers it anyway
         logger.warning("modem power-on under the lock failed: %s", exc)
 
