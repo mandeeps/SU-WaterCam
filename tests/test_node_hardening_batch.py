@@ -132,7 +132,7 @@ def _run_video_sh(tmp_path, tools, *args):
     import shutil
     import subprocess
     bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
+    bin_dir.mkdir(parents=True)
     for name in ("sh", "echo"):
         os.symlink(shutil.which(name), bin_dir / name)
     for tool in tools:
@@ -143,20 +143,25 @@ def _run_video_sh(tmp_path, tools, *args):
                           capture_output=True, text=True, env={"PATH": str(bin_dir)})
 
 
-def test_video_sh_uses_rpicam_vid_on_loopback(tmp_path):
-    out = _run_video_sh(tmp_path, ["rpicam-vid", "libcamera-vid"])
+def test_video_sh_streams_on_loopback_only(tmp_path):
+    # rpicam-vid --listen binds every interface whatever the tcp:// URL says;
+    # the libav output binds the address given.
+    out = _run_video_sh(tmp_path, ["rpicam-vid"])
     assert out.returncode == 0, out.stderr
-    assert "rpicam-vid -t 0 -n --inline --listen -o tcp://127.0.0.1:8080" in out.stdout
-    assert "0.0.0.0" not in out.stdout
+    assert ("rpicam-vid -t 0 -n --inline --codec libav --libav-format h264 "
+            "-o tcp://127.0.0.1:8080?listen=1") in out.stdout
+    assert "--listen" not in out.stdout
 
 
-def test_video_sh_port_and_old_os_fallback(tmp_path):
-    out = _run_video_sh(tmp_path, ["libcamera-vid"], "8888")
+def test_video_sh_port_argument(tmp_path):
+    out = _run_video_sh(tmp_path, ["rpicam-vid"], "8888")
     assert out.returncode == 0, out.stderr
-    assert "libcamera-vid -t 0 -n --inline --listen -o tcp://127.0.0.1:8888" in out.stdout
+    assert "-o tcp://127.0.0.1:8888?listen=1" in out.stdout
+    bad = _run_video_sh(tmp_path / "bad", ["rpicam-vid"], "80; x")
+    assert bad.returncode == 2 and "rpicam-vid" not in bad.stdout
 
 
-def test_video_sh_without_camera_tools_fails_clearly(tmp_path):
-    out = _run_video_sh(tmp_path, [])
+def test_video_sh_without_rpicam_vid_fails_clearly(tmp_path):
+    out = _run_video_sh(tmp_path, ["libcamera-vid"])
     assert out.returncode == 1
     assert "rpicam-vid" in out.stderr

@@ -666,9 +666,9 @@ tunnel over Tailscale. This works when the tailnet policy allows only SSH to
 the node and when the node's firewall drops local-network connections.
 
 - Browser (MJPEG, 640x480):
-  `ssh -L 8080:127.0.0.1:8080 pi@NODE 'cd ~/SU-WaterCam && venv/bin/python tools/video.py'`,
-  then open http://localhost:8080/.
-- VLC (H.264, needs rpicam-apps): `ssh -L 8080:127.0.0.1:8080 pi@NODE`, run
+  `ssh -t -L 8080:127.0.0.1:8080 pi@NODE 'cd ~/SU-WaterCam && venv/bin/python tools/video.py'`,
+  then open http://localhost:8080/. Ctrl-C stops it.
+- VLC (H.264, needs rpicam-apps): `ssh -t -L 8080:127.0.0.1:8080 pi@NODE`, run
   `~/SU-WaterCam/tools/video.sh` in that session, and open the network stream
   `tcp/h264://127.0.0.1:8080`. It exits when the viewer disconnects.
 

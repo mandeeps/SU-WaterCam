@@ -4,10 +4,11 @@
 #
 # It listens on 127.0.0.1 only: the stream is unauthenticated. From your
 # computer, open an SSH tunnel that starts it:
-#   ssh -L 8080:127.0.0.1:8080 pi@<node's Tailscale name> \
+#   ssh -t -L 8080:127.0.0.1:8080 pi@<node's Tailscale name> \
 #       'cd ~/SU-WaterCam && venv/bin/python tools/video.py'
-# then open http://localhost:8080/ in a browser. The tunnel works when the
-# tailnet policy allows only SSH to the node and when the node's firewall
+# then open http://localhost:8080/ in a browser. Ctrl-C stops it (-t passes
+# Ctrl-C to the node). The tunnel works when the tailnet policy allows only
+# SSH to the node and when the node's firewall
 # (config/nftables/watercam-host.nft) drops local-network connections.
 # --bind ADDRESS listens elsewhere (--bind 0.0.0.0 for a bench on a trusted
 # network, with the port opened in the firewall for the session:
@@ -120,10 +121,10 @@ def main(argv=None):
     try:
         # Set up and start the streaming server
         address = (bind_address(args.bind), args.port)
-        print(f"Streaming on http://{address[0]}:{address[1]}/")
+        print(f"Streaming on http://{address[0]}:{address[1]}/", flush=True)
         if address[0] == "127.0.0.1":
-            print(f"From your computer: ssh -L {args.port}:127.0.0.1:{args.port} pi@<node>, "
-                  f"then open http://localhost:{args.port}/")
+            print(f"From your computer: ssh -t -L {args.port}:127.0.0.1:{args.port} pi@<node>, "
+                  f"then open http://localhost:{args.port}/", flush=True)
         httpd = StreamingServer(address, StreamingHandler)
         httpd.serve_forever()
     finally:
