@@ -47,11 +47,16 @@ def _power_on() -> None:
         with power_exclusive("cellular warm-up", LOCK_WAIT_S):
             if acquire(HOLDER):
                 print("📶 Cellular warm-up: modem powered at wake start to register during capture")
-            else:
-                print("⚠️ Cellular warm-up: USB power could not be switched on")
-            time.sleep(SETTLE_S)
+                time.sleep(SETTLE_S)
+                return
+            print("⚠️ Cellular warm-up: USB power could not be switched on")
     except Exception as e:   # noqa: BLE001 - never stop the wake
         print(f"⚠️ Cellular warm-up failed: {e}")
+    # Not powered: the next iteration of this wake may try again
+    try:
+        os.unlink(MARKER)
+    except OSError:
+        pass
 
 
 def start(config_path=None, wait=False) -> str:
@@ -97,8 +102,7 @@ def finish() -> bool:
         if not os.path.exists(os.path.join(HOLDERS_DIR, HOLDER)):
             return False
         off = release(HOLDER)
-        print("📶 Cellular warm-up: hold released"
-              + (" — modem off (cellular wasn't needed)" if off else ""))
+        print("📶 Cellular warm-up: hold released" + (" — modem off" if off else ""))
         return off
     except Exception as e:   # noqa: BLE001
         print(f"⚠️ Cellular warm-up release failed: {e}")

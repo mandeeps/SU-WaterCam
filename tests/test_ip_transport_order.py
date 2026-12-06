@@ -61,7 +61,7 @@ import tools.ip_backlog  # noqa: E402,F401  (patched in _run)
 
 
 def _run(tx, joined=False, status=ON_DEMAND_IDLE, wifi=False, up=True, in_range=False, later_status=None, lock_dir=None, down_effect=None, status_effect=None,
-         down_run=None, ensure_on=None, budget=None, health_effect=None):
+         down_run=None, ensure_on=None, budget=None, health_effect=None, deadline=None):
     """Run ip_uplink_transmit with hardware and NetworkManager patched; return the mocks."""
     import ticktalk_main
     handler = MagicMock()
@@ -101,7 +101,7 @@ def _run(tx, joined=False, status=ON_DEMAND_IDLE, wifi=False, up=True, in_range=
         m["ensure_on"] = stack.enter_context(patch("tools.wifi_policy.ensure_on", side_effect=ensure_on))
         m["dedup"] = stack.enter_context(patch("tools.lora_store_forward.remove_delivered", return_value=0))
         # no time limit on the drain (the dev machine's schedule and uptime aren't a wake's)
-        stack.enter_context(patch("tools.transmit_ip.drain_deadline", return_value=None))
+        stack.enter_context(patch("tools.transmit_ip.drain_deadline", return_value=deadline))
         m["warmup_done"] = stack.enter_context(patch("tools.cellular_warmup.finish", return_value=False))
         m["result"] = ticktalk_main.ip_uplink_transmit.__wrapped__(bitmap=[], _sensor_tracker=None, dirname=None)
     return m
@@ -1179,6 +1179,12 @@ class TestIPBacklogOnLoRaWakes:
         tx._drain_queue.assert_called_once_with(metered=True, stop_at=None)
         m["down"].assert_called_once_with("Quectel")
         assert m["result"]["drained"] == 2
+
+    def test_no_cellular_bring_up_past_the_drain_deadline(self):
+        tx = self._tx(6.5)
+        m = _run(tx, joined=True, deadline=-1.0)     # passed already
+        m["up"].assert_not_called()
+        tx._drain_queue.assert_not_called()
 
     def test_session_already_up_is_used_then_taken_down(self):
         tx = self._tx(6.5)

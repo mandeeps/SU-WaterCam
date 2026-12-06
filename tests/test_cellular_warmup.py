@@ -81,3 +81,13 @@ def test_finish_leaves_usb_on_while_cellular_holds_it(env):
 def test_finish_without_hold_never_switches(env):
     assert cw.finish() is False
     assert env["switched"] == []
+
+
+def test_failed_power_on_lets_the_next_iteration_retry(env, monkeypatch):
+    monkeypatch.setattr("tools.usb_power._switch", lambda a: False)
+    path = env["write"]()
+    assert cw.start(path, wait=True) == "started"
+    assert not os.path.exists(cw.MARKER)
+    monkeypatch.setattr("tools.usb_power._switch", lambda a: env["switched"].append(a) or True)
+    assert cw.start(path, wait=True) == "started"
+    assert os.path.exists(cw.MARKER)

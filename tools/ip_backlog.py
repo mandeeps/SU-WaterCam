@@ -73,6 +73,9 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
     elif not on_demand:
         print(f"⚠️ IP backlog ages out in {max(0, left_s) / 3600:.0f} h and there is no WiFi or cellular to send it")
         return None
+    elif (deadline := drain_deadline()) is not None and time.monotonic() >= deadline:
+        print("📶 IP backlog: too close to the end of the wake to bring up cellular — sending it later")
+        return None
     elif 0 <= time.time() - _last_cellular_failure() < CELLULAR_RETRY_S:
         print(f"📶 IP backlog: the last cellular attempt failed less than "
               f"{CELLULAR_RETRY_S // 3600} h ago — not trying again yet")

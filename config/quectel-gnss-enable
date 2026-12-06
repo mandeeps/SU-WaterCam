@@ -22,8 +22,9 @@ systemctl is-active --quiet ModemManager || deadline=$SECONDS
 while (( SECONDS < deadline )); do
     state=$(mm_state || true)
     case "$state" in
-        # "failed": initialization is over (the SIM or the modem); GPS still works
-        failed|disabled|disabling|enabling|enabled|searching|registered|connecting|connected|disconnecting|locked)
+        # "failed": initialization is over (the SIM or the modem); GPS still works.
+        # Not "enabling"/"disabling": ModemManager is sending its own AT commands then.
+        failed|disabled|enabled|searching|registered|connecting|connected|disconnecting|locked)
             break ;;
     esac
     sleep 2
