@@ -157,11 +157,42 @@ def test_video_sh_port_argument(tmp_path):
     out = _run_video_sh(tmp_path, ["rpicam-vid"], "8888")
     assert out.returncode == 0, out.stderr
     assert "-o tcp://127.0.0.1:8888?listen=1" in out.stdout
-    bad = _run_video_sh(tmp_path / "bad", ["rpicam-vid"], "80; x")
-    assert bad.returncode == 2 and "rpicam-vid" not in bad.stdout
+    for i, bad_port in enumerate(("80; x", "0", "65536")):
+        bad = _run_video_sh(tmp_path / f"bad{i}", ["rpicam-vid"], bad_port)
+        assert bad.returncode == 2 and "rpicam-vid" not in bad.stdout, bad_port
 
 
 def test_video_sh_without_rpicam_vid_fails_clearly(tmp_path):
     out = _run_video_sh(tmp_path, ["libcamera-vid"])
     assert out.returncode == 1
     assert "rpicam-vid" in out.stderr
+
+
+def test_stream_videos_stops_its_background_servers(tmp_path):
+    # Without the trap, video.py (here a stub) keeps running, and keeps the
+    # camera, after the script ends.
+    import shutil
+    import signal
+    import subprocess
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("sh", "sleep"):
+        os.symlink(shutil.which(name), bin_dir / name)
+    pidfile = tmp_path / "video.pid"
+    stub = bin_dir / "python"
+    stub.write_text('#!/bin/sh\necho $$ > "%s"\nexec sleep 30\n' % pidfile)
+    stub.chmod(0o755)
+    subprocess.run([str(bin_dir / "sh"), str(REPO / "tools" / "stream_videos.sh")],
+                   cwd=tmp_path, capture_output=True, timeout=20, env={"PATH": str(bin_dir)})
+    time.sleep(1.0)
+    if not pidfile.exists():
+        return  # killed by the trap before the stub wrote its pid
+    pid = int(pidfile.read_text())
+    for _ in range(30):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
+    os.kill(pid, signal.SIGKILL)
+    pytest.fail("stream_videos.sh left video.py running")

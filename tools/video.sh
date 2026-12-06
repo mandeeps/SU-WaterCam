@@ -17,6 +17,9 @@ PORT="${1:-8080}"
 case "$PORT" in
     ''|*[!0-9]*) echo "usage: video.sh [PORT]  (PORT is a number, default 8080)" >&2; exit 2 ;;
 esac
+if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
+    echo "usage: video.sh [PORT]  (PORT is 1-65535, default 8080)" >&2; exit 2
+fi
 
 # rpicam-vid replaced libcamera-vid (current Raspberry Pi OS has no libcamera-vid).
 if ! command -v rpicam-vid >/dev/null 2>&1; then
