@@ -1509,7 +1509,7 @@ def test_backlog_bring_up_that_raises_still_takes_cellular_down(tmp_path, monkey
 
 
 def _backlog_cellular(tmp_path, monkeypatch, drain=None, failed_recently=None, while_waiting=None,
-                      used_bytes=0):
+                      used_bytes=0, policy=None, up=True):
     """drain_on_lora_wake over cellular with the real cellular_health state;
     returns (cellular_up mock, the state file's path)."""
     import json
@@ -1531,7 +1531,8 @@ def _backlog_cellular(tmp_path, monkeypatch, drain=None, failed_recently=None, w
     monkeypatch.setattr(cellular_usage, "STATE_PATH", str(usage))
     monkeypatch.setattr(cellular_health, "_today", lambda: "2026-12-06")
 
-    monkeypatch.setattr(cellular_health, "policy", lambda *a, **k: cellular_health.Policy(True, False, False, ""))
+    pol = policy or cellular_health.Policy(True, False, False, "")
+    monkeypatch.setattr(cellular_health, "policy", lambda *a, **k: pol)
     if failed_recently is not None:
         monkeypatch.setattr(cellular_health, "failed_recently", lambda *a, **k: failed_recently)
     monkeypatch.setattr(tip, "wifi_connected", lambda: False)
@@ -1545,7 +1546,7 @@ def _backlog_cellular(tmp_path, monkeypatch, drain=None, failed_recently=None, w
     monkeypatch.setattr(tip, "cellular_status", status)
     monkeypatch.setattr(tip, "power_on_modem", lambda: None)
     monkeypatch.setattr(tip, "cellular_down", MagicMock())
-    up = MagicMock(return_value=True)
+    up = MagicMock(return_value=up)
     monkeypatch.setattr(tip, "cellular_up", up)
     tx = MagicMock()
     tx.backlog_oldest.return_value = _t.time() - 7 * 86400 + 3600     # ages out in an hour
@@ -1609,3 +1610,29 @@ def test_backlog_under_the_cap_is_not_held_by_an_earlier_delivery(tmp_path, monk
     up, _ = _backlog_cellular(tmp_path, monkeypatch, while_waiting=upload_delivers, drain={
         "drained": 1, "failed": False, "failed_file": None, "drained_ts": [1], "out_of_time": False})
     up.assert_called_once()
+
+
+def _backlog_failure_recorded(tmp_path):
+    return (tmp_path / "ip_backlog.json").exists()
+
+
+def test_backlog_policy_skip_is_not_recorded_as_a_failure(tmp_path, monkeypatch):
+    # Choosing not to connect (a limit) isn't a failed attempt: it doesn't hold
+    # the backlog off cellular for CELLULAR_RETRY_S
+    from tools import cellular_health
+    up, _ = _backlog_cellular(tmp_path, monkeypatch,
+                              policy=cellular_health.Policy(False, False, False, "daily budget used"))
+    up.assert_not_called()
+    assert not _backlog_failure_recorded(tmp_path)
+
+
+def test_backlog_skip_under_the_lock_is_not_recorded_as_a_failure(tmp_path, monkeypatch):
+    up, _ = _backlog_cellular(tmp_path, monkeypatch, failed_recently=True)
+    up.assert_not_called()
+    assert not _backlog_failure_recorded(tmp_path)
+
+
+def test_backlog_failed_bring_up_is_still_recorded(tmp_path, monkeypatch):
+    up, _ = _backlog_cellular(tmp_path, monkeypatch, up=False)
+    up.assert_called_once()
+    assert _backlog_failure_recorded(tmp_path)
