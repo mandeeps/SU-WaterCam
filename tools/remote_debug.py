@@ -427,6 +427,10 @@ def start(minutes=DEFAULT_MINUTES, source="cli", handler=None, connection="cellu
     with _Lock():
         state = load_state() or {}
         conn = _cellular_connection()
+        if not conn and connection != "wifi":
+            # a Wi-Fi-only unit: recorded as a Wi-Fi session, so status and uplinks say so
+            log(f"no cellular connection set (a Wi-Fi-only unit): {connection} request runs as wifi")
+            connection = "wifi"
         if not state.get("active"):
             was_up, _ = cellular_state(conn)
             state = {"active": True, "started": time.time(), "source": source,

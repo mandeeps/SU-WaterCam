@@ -479,6 +479,8 @@ def test_wifi_only_unit_uses_wifi_whatever_the_code(node, monkeypatch, connectio
     rd.start(60, connection=connection)
     st = rd.load_state()
     assert st["wifi"] is True and st["tailscale"] is True
+    assert st["mode"] == "wifi"                     # status and uplinks don't claim cellular
+    assert node.status.call_args[0][0]["mode"] == "wifi"
     node.up.assert_not_called()
 
 
