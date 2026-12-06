@@ -100,6 +100,9 @@ def _run(tx, joined=False, status=ON_DEMAND_IDLE, wifi=False, up=True, in_range=
             m["release"] = stack.enter_context(patch("tools.usb_power.release"))
         m["ensure_on"] = stack.enter_context(patch("tools.wifi_policy.ensure_on", side_effect=ensure_on))
         m["dedup"] = stack.enter_context(patch("tools.lora_store_forward.remove_delivered", return_value=0))
+        # no time limit on the drain (the dev machine's schedule and uptime aren't a wake's)
+        stack.enter_context(patch("tools.transmit_ip.drain_deadline", return_value=None))
+        m["warmup_done"] = stack.enter_context(patch("tools.cellular_warmup.finish", return_value=False))
         m["result"] = ticktalk_main.ip_uplink_transmit.__wrapped__(bitmap=[], _sensor_tracker=None, dirname=None)
     return m
 
@@ -111,6 +114,17 @@ class TestLoRaFirst:
         assert m["result"]["status"] == "skipped_lora_joined"
         tx.send_uplink.assert_not_called()
         m["up"].assert_not_called()
+
+    def test_warmup_hold_released_when_lora_is_healthy(self):
+        m = _run(_tx(reachable=True), joined=True)
+        m["warmup_done"].assert_called_once()
+
+    def test_warmup_hold_released_after_cellular_upload(self):
+        m = _run(_tx(reachable=False))
+        m["up"].assert_called_once()
+        m["warmup_done"].assert_called()
+        # after cellular's own teardown, so the modem isn't switched off under it
+        assert m["down"].called
 
     def test_lora_back_takes_cellular_session_down(self):
         m = _run(_tx(reachable=True), joined=True, status=ON_DEMAND_UP)
@@ -138,7 +152,7 @@ class TestWiFiThenCellular:
         tx.send_uplink.assert_called_once()
         tx.poll_downlink.assert_called_once()
         m["down"].assert_called_once_with("Quectel")      # after the upload and the poll
-        tx._drain_queue.assert_called_once_with(metered=True, skip=tx._enqueue_live.return_value)
+        tx._drain_queue.assert_called_once_with(metered=True, skip=tx._enqueue_live.return_value, stop_at=None)
 
     def test_wifi_up_and_server_peer_online_does_not_bring_cellular_up(self):
         tx = _tx(reachable=False)
@@ -399,7 +413,7 @@ class TestSharedCellularSession:
         m = _run(tx, later_status=ON_DEMAND_UP)    # idle at the start, up by the reachability step
         m["up"].assert_not_called()
         tx.wait_tailnet.assert_called_once_with(30)
-        tx._drain_queue.assert_called_once_with(metered=True, skip=tx._enqueue_live.return_value)
+        tx._drain_queue.assert_called_once_with(metered=True, skip=tx._enqueue_live.return_value, stop_at=None)
         m["down"].assert_not_called()               # alone here (leave() -> no teardown owed)
         assert m["result"]["success"] is True
 
@@ -605,7 +619,7 @@ class TestWiFiGraceBeforeCellular:
         m = _run(tx, in_range=True, later_status=ON_DEMAND_UP)
         assert m["status"].call_count == 2   # once at the start, once after the wait
         tx.wait_reachable.assert_called_once_with(45)
-        tx._drain_queue.assert_called_once_with(metered=True, skip=tx._enqueue_live.return_value)
+        tx._drain_queue.assert_called_once_with(metered=True, skip=tx._enqueue_live.return_value, stop_at=None)
         m["up"].assert_not_called()
         m["down"].assert_not_called()
         assert m["result"]["success"] is True
@@ -615,13 +629,13 @@ class TestWiFiGraceBeforeCellular:
         # the probe went over WiFi, so no metered drain.
         tx = _tx(reachable=False)
         m = _run(tx, wifi=True, later_status=ON_DEMAND_UP)
-        tx._drain_queue.assert_called_once_with(metered=False, skip=tx._enqueue_live.return_value)
+        tx._drain_queue.assert_called_once_with(metered=False, skip=tx._enqueue_live.return_value, stop_at=None)
         m["up"].assert_not_called()
 
     def test_wifi_after_the_wait_drains_unmetered(self):
         tx = _tx(reachable=False)
         _run(tx, in_range=True)
-        tx._drain_queue.assert_called_once_with(metered=False, skip=tx._enqueue_live.return_value)
+        tx._drain_queue.assert_called_once_with(metered=False, skip=tx._enqueue_live.return_value, stop_at=None)
 
     def test_cellular_already_up_doesnt_wait(self):
         tx = _tx(reachable=False)
@@ -702,15 +716,17 @@ class TestLoRaDuplicates:
                                         "drained_ts": [100, 200]}
         m = _run(tx, wifi=True)
         delivered = m["dedup"].call_args[0][0]
-        assert delivered[:2] == [100, 200] and len(delivered) == 3
+        # the live reading first, then the backlog
+        assert delivered[1:] == [100, 200] and len(delivered) == 3
 
-    def test_failed_live_send_removes_only_drained(self):
+    def test_failed_live_send_skips_the_backlog(self):
         tx = _tx(reachable=True)
         tx._drain_queue.return_value = {"drained": 1, "failed": False, "failed_file": None,
                                         "drained_ts": [100]}
         tx.send_uplink.return_value = {"success": False, "attempts": 3, "error": "boom"}
         m = _run(tx, wifi=True)
-        m["dedup"].assert_called_once_with([100])
+        tx._drain_queue.assert_not_called()
+        m["dedup"].assert_not_called()
 
     def test_nothing_delivered_nothing_removed(self):
         tx = _tx(reachable=True)
@@ -1145,7 +1161,7 @@ class TestIPBacklogOnLoRaWakes:
         tx = self._tx(1)
         m = _run(tx, joined=True, wifi=True)
         assert m["result"]["status"] == "skipped_lora_joined"
-        tx._drain_queue.assert_called_once_with(metered=False)
+        tx._drain_queue.assert_called_once_with(metered=False, stop_at=None)
         m["dedup"].assert_called_once_with([11, 12])
         tx.send_uplink.assert_not_called()
         m["up"].assert_not_called()
@@ -1160,7 +1176,7 @@ class TestIPBacklogOnLoRaWakes:
         tx = self._tx(6.5)
         m = _run(tx, joined=True)
         m["up"].assert_called_once()
-        tx._drain_queue.assert_called_once_with(metered=True)
+        tx._drain_queue.assert_called_once_with(metered=True, stop_at=None)
         m["down"].assert_called_once_with("Quectel")
         assert m["result"]["drained"] == 2
 
@@ -1168,7 +1184,7 @@ class TestIPBacklogOnLoRaWakes:
         tx = self._tx(6.5)
         m = _run(tx, joined=True, status=ON_DEMAND_UP)
         m["up"].assert_not_called()
-        tx._drain_queue.assert_called_once_with(metered=True)
+        tx._drain_queue.assert_called_once_with(metered=True, stop_at=None)
         m["down"].assert_called_once_with("Quectel")
 
     def test_failed_cellular_up_is_taken_down(self):

@@ -751,8 +751,14 @@ class IPTransmitter:
         except OSError:
             pass
 
-    def _drain_queue(self, metered: bool = False, skip: Optional[str] = None) -> Dict[str, Any]:
+    def _drain_queue(self, metered: bool = False, skip: Optional[str] = None,
+                     stop_at: Optional[float] = None) -> Dict[str, Any]:
         """Send queued entries oldest-first; stop on first send failure.
+
+        ``stop_at`` (a time.monotonic() value, see drain_deadline) stops the
+        drain before the next entry once it has passed, so the end of the wake
+        is left for the command poll, the cellular teardown and the shutdown;
+        what is left waits for the next wake.
 
         ``metered`` (on cellular) caps the wake at CELLULAR_DRAIN_MAX_ENTRIES
         entries or CELLULAR_DRAIN_MAX_BYTES bytes, whichever comes first; the rest
@@ -766,9 +772,10 @@ class IPTransmitter:
             "failed_file": Optional[str]  — filename of the entry that failed
             "drained_ts" : List[int]      — device_ts of each entry sent
             "limited"    : bool           — stopped at the metered cap
+            "out_of_time": bool           — stopped at stop_at
         """
         result: Dict[str, Any] = {"drained": 0, "failed": False, "failed_file": None,
-                                  "drained_ts": [], "limited": False}
+                                  "drained_ts": [], "limited": False, "out_of_time": False}
         cutoff = time.time() - self.max_queue_age_days * 86400
         sent_bytes = 0
 
@@ -777,6 +784,9 @@ class IPTransmitter:
             if fname == skip_name:
                 continue    # the live reading, queued before its own send (#311)
             path = os.path.join(self._queue_dir, fname)
+            if stop_at is not None and time.monotonic() >= stop_at:
+                result["out_of_time"] = True
+                break
             if metered and (result["drained"] >= CELLULAR_DRAIN_MAX_ENTRIES
                             or sent_bytes >= CELLULAR_DRAIN_MAX_BYTES):
                 result["limited"] = True
@@ -1711,6 +1721,46 @@ CELLULAR_WAKE_MARGIN_S = 180
 CELLULAR_WAKE_MAX_S = 600
 
 
+#: A drain stops this long before the scheduled end of the wake: one send at
+#: its worst (3 attempts of timeout_s 15 s plus 6 s backoff, about 51 s), the
+#: cellular teardown (up to 30 s) and a clean shutdown
+DRAIN_STOP_MARGIN_S = 120
+
+
+def wake_seconds_left(get_param=None, uptime_s: Optional[float] = None) -> Optional[float]:
+    """Seconds until the scheduled end of this wake: the schedule's awake minutes
+    (15 95) less the uptime. None when it isn't known: no schedule set, emergency
+    mode (its wakes follow their own timing), or uptime unreadable. May be
+    negative once the wake has overrun."""
+    try:
+        from tools import schedule_control
+        if get_param is None:
+            from tools.lora_runtime_integration import get_parameter as get_param
+        if get_param("emergency_mode", False):
+            return None
+        sched = schedule_control.current(get_param)
+        if sched is None or sched.awake <= 0:
+            return None
+        if uptime_s is None:
+            with open("/proc/uptime") as f:
+                uptime_s = float(f.read().split()[0])
+        return sched.awake * 60 - uptime_s
+    except Exception as exc:   # noqa: BLE001 - unknown, callers use their defaults
+        logger.info("time left in the wake unknown (%s)", exc)
+        return None
+
+
+def drain_deadline(margin_s: int = DRAIN_STOP_MARGIN_S, get_param=None,
+                   uptime_s: Optional[float] = None) -> Optional[float]:
+    """The time.monotonic() value at which a backlog drain should stop
+    (IPTransmitter._drain_queue stop_at): margin_s before the scheduled end of
+    the wake. None, no limit, when the wake's end isn't known."""
+    left = wake_seconds_left(get_param, uptime_s)
+    if left is None:
+        return None
+    return time.monotonic() + left - margin_s
+
+
 def cellular_wake_budget_s(default_s: int, margin_s: int = CELLULAR_WAKE_MARGIN_S,
                            get_param=None, uptime_s: Optional[float] = None) -> int:
     """How long cellular_up may keep trying when cellular is the wake's only way
@@ -1720,23 +1770,10 @@ def cellular_wake_budget_s(default_s: int, margin_s: int = CELLULAR_WAKE_MARGIN_
     The wake's length is the schedule's awake minutes (15 95), at most
     CELLULAR_WAKE_MAX_S. With no schedule set, in emergency mode (its wakes
     follow their own timing), or uptime unreadable, it is default_s."""
-    try:
-        from tools import schedule_control
-        if get_param is None:
-            from tools.lora_runtime_integration import get_parameter as get_param
-        if get_param("emergency_mode", False):
-            return default_s
-        sched = schedule_control.current(get_param)
-        if sched is None or sched.awake <= 0:
-            return default_s
-        if uptime_s is None:
-            with open("/proc/uptime") as f:
-                uptime_s = float(f.read().split()[0])
-        left = int(sched.awake * 60 - uptime_s - margin_s)
-    except Exception as exc:   # noqa: BLE001 - fall back to the configured timeout
-        logger.info("cellular wake budget unknown (%s); using %d s", exc, default_s)
+    left = wake_seconds_left(get_param, uptime_s)
+    if left is None:
         return default_s
-    return max(default_s, min(left, CELLULAR_WAKE_MAX_S))
+    return max(default_s, min(int(left - margin_s), CELLULAR_WAKE_MAX_S))
 
 
 def ip_backlog_pending(queue_dir: Optional[str] = None, config_path: Optional[str] = None) -> bool:

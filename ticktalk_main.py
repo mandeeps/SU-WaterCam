@@ -913,6 +913,13 @@ def record_audio(trigger, directory):
         gps_window.start_if_due()
     except Exception as e:
         print(f"⚠️ GPS window not started: {e}")
+    # Cellular-only units (ip_upload.cellular_warmup): the modem registers during
+    # capture and segmentation rather than after them (tools/cellular_warmup.py)
+    try:
+        from tools import cellular_warmup
+        cellular_warmup.start()
+    except Exception as e:
+        print(f"⚠️ Cellular warm-up not started: {e}")
     # Photos: past data_retention_days (0, the default, keeps them), or the oldest
     # when the card is 80 % full
     # (tools/data_retention.py). The capture starting now is left alone.
@@ -1949,8 +1956,9 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
     status-report parameters.  IMU data is not included.
 
     Failed transmissions are persisted to data/ip_uplink_pending/ and retried
-    on the next wake cycle (store-and-forward).  On a successful wake, queued
-    entries are drained oldest-first before the live reading is sent.
+    on the next wake cycle (store-and-forward).  The live reading is sent
+    first; once it is delivered, queued entries are drained oldest-first until
+    near the scheduled end of the wake (tools/transmit_ip.py drain_deadline).
 
     Disabled by default — set ip_upload.enabled=true in runtime_config.json to
     activate.  Runs after the LoRa path in the wake cycle, and the shutdown
@@ -1994,7 +2002,9 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
     from tools.lora_runtime_integration import get_parameter, set_parameter, DEFAULT_EMERGENCY_FREQUENCY
 
     from tools.wake_gate import is_skip
+    from tools import cellular_warmup
     if is_skip(dirname):
+        cellular_warmup.finish()
         return {"status": "skipped", "skip": True, "success": False}
 
     tx = IPTransmitter()
@@ -2021,6 +2031,7 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
     if not tx.enabled and not fallback:
         print("📡 IP uplink disabled (ip_upload.enabled=false) — skipping")
         tx.close()
+        cellular_warmup.finish()
         return {"status": "disabled", "success": False}
 
     if fallback:
@@ -2094,6 +2105,7 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
                     print(f"📶 LoRa is back — {cell} goes down when the other upload using it finishes")
             print("📡 LoRa is healthy — IP uplink not needed this cycle")
             tx.close()
+            cellular_warmup.finish()    # the modem isn't needed after all
             out = {"status": "skipped_lora_joined", "success": False}
             if backlog:
                 out["drained"] = backlog["drained"]
@@ -2412,29 +2424,14 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
             tx.keep_queued(live_entry, channels, ts_now)
             return {"status": "queued", "success": False, "channels_queued": len(channels)}
 
-        # ── Drain any previously queued readings ───────────────────────────────
-        # On cellular each wake sends only a few queued readings (tools/transmit_ip.py)
-        drain = tx._drain_queue(metered=cellular_started or cellular_active, skip=live_entry)
-        delivered_ts = list(drain.get("drained_ts", []))
-        if drain["drained"]:
-            print(f"✅ IP uplink: drained {drain['drained']} queued reading(s)")
-        if drain["failed"]:
-            if delivered_ts:
-                _lsf.remove_delivered(delivered_ts)
-            print(f"⚠️ IP uplink: drain failed on {drain['failed_file']} — queuing live reading")
-            tx.keep_queued(live_entry, channels, ts_now)
-            return {
-                "status": "queued_drain_failed",
-                "success": False,
-                "drained": drain["drained"],
-                "channels_queued": len(channels),
-            }
-
-        # ── Transmit live reading ──────────────────────────────────────────────
-        # The reply carries any pending command (want_command), saving a poll
+        # ── Transmit live reading first ────────────────────────────────────────
+        # The newest reading is the one the dashboard needs, so it goes before the
+        # backlog: a wake whose link drops, or that runs out of time, still
+        # delivers it. The reply carries any pending command (want_command), saving a poll
         result = tx.send_uplink(channels, device_ts=ts_now, want_command=True,
                                 ip_fallback=fallback)
         delivered = result["success"]
+        delivered_ts = []
         if delivered:
             tx.unqueue(live_entry)
         if delivered and (bitmap or fallback):
@@ -2448,6 +2445,7 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
             except Exception as e:
                 print(f"⚠️ IP fallback: delivery not recorded: {e}")
 
+        drain = {"drained": 0, "failed": False}
         if result["success"]:
             print(f"✅ IP uplink OK: {len(channels)} channels sent "
                   f"(attempt {result.get('attempts', '?')})")
@@ -2459,12 +2457,32 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
                     print(f"🕒 Clock was {abs(offset):.0f} s {'behind' if offset > 0 else 'ahead of'} the server's; corrected")
             except Exception as e:
                 print(f"⚠️ Clock check failed: {e}")
+
+            # ── Then drain previously queued readings ──────────────────────────
+            # Oldest first. On cellular each wake sends only a few (tools/transmit_ip.py),
+            # and the drain stops near the scheduled end of the wake (drain_deadline)
+            try:
+                from tools.transmit_ip import drain_deadline
+                stop_at = drain_deadline()
+            except Exception as e:
+                print(f"⚠️ IP uplink: wake end unknown ({e}); draining without a time limit")
+                stop_at = None
+            drain = tx._drain_queue(metered=cellular_started or cellular_active, skip=live_entry,
+                                    stop_at=stop_at)
+            delivered_ts.extend(drain.get("drained_ts", []))
+            if drain["drained"]:
+                print(f"✅ IP uplink: drained {drain['drained']} queued reading(s)")
+            if drain["failed"]:
+                print(f"⚠️ IP uplink: drain stopped at {drain['failed_file']} — the rest waits for the next wake")
+            elif drain.get("out_of_time"):
+                print("⏱️ IP uplink: near the end of the wake — the rest of the backlog waits for the next wake")
         if delivered_ts:
             # Delivered over IP: don't send the same captures again over LoRa.
             removed = _lsf.remove_delivered(delivered_ts)
             if removed:
                 print(f"📦 S&F: removed {removed} LoRa entr{'y' if removed == 1 else 'ies'} already delivered over IP")
         if not result["success"]:
+            # The link failed on the newest reading: the backlog waits too
             print(f"⚠️ IP uplink failed after {result.get('attempts', '?')} attempt(s): "
                   f"{result.get('error', 'unknown error')} — queuing reading")
             tx.keep_queued(live_entry, channels, ts_now)
@@ -2537,6 +2555,9 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
             print(f"⚠️ IP uplink: cellular users check failed: {exc}")
         tx.close()
         power.release()
+        # A modem powered at wake start (tools/cellular_warmup.py) stays on only
+        # while cellular holds it: off now if this wake didn't need it
+        cellular_warmup.finish()
 
 
 @SQify
