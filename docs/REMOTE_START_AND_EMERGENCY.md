@@ -67,8 +67,10 @@ so the command arrives before the normal cycle ends.
   powers off a wake that runs past `max_awake_minutes`, leaving emergency mode
   on), and the Witty Pi's backstop
   an hour later if the Pi itself is stuck (#209); the startup alarm then brings
-  the unit back by itself. With `emergency_max_hours` 0 (no limit) the shutdown
-  alarm is cleared instead.
+  the unit back by itself. `emergency_max_hours` 0 no longer means "no limit":
+  it ends after 72 hours, so a forgotten emergency can't run an unvisited unit
+  flat. A missing `emergency_since`, or one more than 5 minutes ahead of the
+  clock, restarts the emergency's clock at the next iteration.
 - It ends after `HH` hours (`emergency_since` + `emergency_max_hours`), on `99 99`,
   or when the dashboard turns it off. Ending it re-arms the installed
   `schedule.wpi` (it never rewrites the file). With none installed it puts one

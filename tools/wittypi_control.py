@@ -71,21 +71,34 @@ def set_startup_at(epoch: float) -> bool:
 # watchdog may be off) and, finding emergency mode expired, restores the schedule.
 EMERGENCY_BACKSTOP_MARGIN_S = 3600
 EMERGENCY_BACKSTOP_RESTART_S = 600
+#: emergency_max_hours 0 ("no expiry") still ends after this long, so a forgotten
+#: emergency can't run a unit that nobody visits flat over the winter.
+#: Same value as tools/max_awake.EMERGENCY_NO_LIMIT_CAP_HOURS.
+EMERGENCY_NO_LIMIT_CAP_HOURS = 72
+
+
+def emergency_hours(max_hours):
+    """emergency_max_hours as it applies: a bad value is the 24 h default and
+    0 (or less) is EMERGENCY_NO_LIMIT_CAP_HOURS."""
+    import math
+    try:
+        hours = float(max_hours)
+    except (TypeError, ValueError):
+        return 24.0
+    if not math.isfinite(hours) or hours <= 0:     # NaN, inf, 0 or negative
+        return float(EMERGENCY_NO_LIMIT_CAP_HOURS)
+    return hours
 _backstop_armed_for = {'deadline': None}
 
 
 def emergency_backstop_deadline(since, max_hours, now=None):
-    """When the backstop should fire: the emergency's end plus the margin, or None
-    when emergency mode never expires (max_hours 0). A start time from an earlier,
-    already ended emergency (or none) counts from now, so it is never in the past."""
+    """When the backstop should fire: the emergency's end plus the margin
+    (max_hours 0 ends after EMERGENCY_NO_LIMIT_CAP_HOURS). A start time from an
+    earlier, already ended emergency (or none) counts from now, so it is never in
+    the past."""
     import time
     now = time.time() if now is None else float(now)
-    try:
-        hours = float(max_hours)
-    except (TypeError, ValueError):
-        hours = 24.0
-    if hours <= 0:
-        return None
+    hours = emergency_hours(max_hours)
     try:
         start = float(since)
     except (TypeError, ValueError):
@@ -97,8 +110,8 @@ def emergency_backstop_deadline(since, max_hours, now=None):
 
 def arm_emergency_backstop(since=None, max_hours=None):
     """Set the shutdown alarm for the current emergency, and the startup alarm
-    shortly after it (or, for an emergency that never expires, clear the shutdown). Reads emergency_since / emergency_max_hours when not
-    given. Writes the alarm only when the deadline changes. Returns the deadline."""
+    shortly after it (emergency_max_hours 0 ends after EMERGENCY_NO_LIMIT_CAP_HOURS).
+    Reads emergency_since / emergency_max_hours when not given. Writes the alarm only when the deadline changes. Returns the deadline."""
     if since is None or max_hours is None:
         from tools.lora_runtime_integration import get_parameter
         since = get_parameter('emergency_since', None) if since is None else since
@@ -112,7 +125,9 @@ def arm_emergency_backstop(since=None, max_hours=None):
     # within a minute counts as unchanged (each iteration recomputes it)
     last = _backstop_armed_for['deadline']
     if not (isinstance(last, float) and abs(last - deadline) < 60):
-        if set_shutdown_at(deadline) and set_startup_at(deadline + EMERGENCY_BACKSTOP_RESTART_S):
+        # Startup first: a shutdown alarm armed without its startup would cut
+        # power with no wake to follow
+        if set_startup_at(deadline + EMERGENCY_BACKSTOP_RESTART_S) and set_shutdown_at(deadline):
             _backstop_armed_for['deadline'] = deadline
     return deadline
 
@@ -123,17 +138,21 @@ def end_emergency_backstop():
     The backstop's shutdown alarm would otherwise still cut power at the old
     emergency's deadline, even on a unit that stays up for another reason (a
     remote session). With a schedule installed, its alarms are re-armed (they
-    replace both of the backstop's); without one, both alarms are cleared.
-    Never raises; returns what it did.
+    replace both of the backstop's). Without one, the fallback schedule is
+    installed and armed (install_fallback_schedule); if that fails, only the
+    shutdown alarm is cleared and the backstop's startup stays, so the unit is
+    never left powered off with no wake. Never raises; returns what it did.
     """
     try:
         _backstop_armed_for['deadline'] = None
         if installed_schedule_exists():
             return f"schedule re-armed, next startup {rearm_schedule()}"
+        source = install_fallback_schedule()
+        if source:
+            return f"fallback schedule {source} installed, next startup {rearm_schedule()}"
         _require_wittypi()
         witty_pi_4.clear_shutdown_time()
-        witty_pi_4.clear_startup_time()
-        return "alarms cleared (no schedule installed)"
+        return "shutdown alarm cleared; no schedule could be installed, startup alarm kept"
     except Exception as e:   # noqa: BLE001 - turning emergency off must not fail on this
         return f"backstop not replaced: {e}"
 

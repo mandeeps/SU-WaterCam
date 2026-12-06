@@ -1,4 +1,5 @@
 """tools/readiness_check.py: the read-only deployment readiness report, on a fake unit."""
+import datetime
 import json
 import time
 import os
@@ -17,10 +18,13 @@ ATI = "MultiTech mDot\nFirmware: 4.1.5-wc2610-sw9\nLibrary: 4.1.33"
 
 
 class FakeRunner:
-    def __init__(self, enabled=(), active=("lora_daemon.service", "segformer_daemon.service"),
-                 quectel="no\niot.1nce.net", throttled="0x0", storage="persistent", wittypi=None):
+    def __init__(self, enabled=(), active=("lora_daemon.service", "segformer_daemon.service", "systemd-resolved"),
+                 quectel="no\niot.1nce.net", throttled="0x0", storage="persistent", wittypi=None,
+                 tailscale=None, ts_prefs=None):
         self.enabled, self.active, self.quectel, self.throttled = set(enabled), set(active), quectel, throttled
         self.storage = storage
+        self.tailscale = tailscale if tailscale is not None else dict(TS_OK)
+        self.ts_prefs = ts_prefs if ts_prefs is not None else {"RunSSH": True}
         # Witty Pi registers as a deployed unit has them (None = the read fails)
         self.wittypi = {7: 0, 17: 1, 21: 70, 41: 0, 47: 10}
         self.wittypi.update(wittypi or {})
@@ -33,6 +37,10 @@ class FakeRunner:
             out = "enabled" if argv[2] in self.enabled else "disabled"
         elif argv[:2] == ["systemctl", "is-active"]:
             out = "active" if argv[2] in self.active else "inactive"
+        elif argv[:3] == ["tailscale", "status", "--json"]:
+            out, rc_ = (json.dumps(self.tailscale), 0) if self.tailscale != "missing" else ("", 127)
+        elif argv[:3] == ["tailscale", "debug", "prefs"]:
+            out = json.dumps(self.ts_prefs)
         elif argv[0] == "nmcli" and "gsm.apn" in " ".join(argv):
             out, rc_ = (self.quectel, 0) if self.quectel is not None else ("", 10)
         elif argv[0] == "nmcli":
@@ -46,6 +54,13 @@ class FakeRunner:
             out = f"throttled={self.throttled}"
         return subprocess.CompletedProcess(argv, rc_, out, "")
 
+
+def _in_days(n):
+    t = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=n)
+    return t.strftime("%Y-%m-%dT%H:%M:%S.123456789Z")
+
+
+TS_OK = {"BackendState": "Running", "Self": {"KeyExpiry": _in_days(300)}}
 
 SERVICES = {"max-awake.timer", "watercam-firewall.service", "rtc-early-clock.service",
             "wittypi-next-wake.service", "remote-debug.path"}
@@ -74,6 +89,8 @@ def unit(tmp_path, monkeypatch):
     (root / "home/pi/wittypi").mkdir(parents=True)
     (root / "home/pi/segformer_type_pool").mkdir(parents=True)
     (root / "home/pi/segformer_type_pool/type_pool_b0_dyn_meta.onnx").write_bytes(b"m")
+    (root / "etc").mkdir()
+    (root / "etc/resolv.conf").symlink_to("/run/systemd/resolve/stub-resolv.conf")
     monkeypatch.setattr(rc, "ROOT", str(root))
     monkeypatch.setattr(node_version, "software_version", lambda use_cache=True: {
         "describe": "v2026.11.0", "release": (2026, 11, 0), "ahead": 0, "dirty": False, "commit": "2af2c09a"})
@@ -435,3 +452,74 @@ def test_real_difference_still_fails_beside_an_unreadable_file(unit, monkeypatch
     checks = {c.name: c for c in real_check_system_files(make(unit))}
     assert checks["system files"].status == "fail" and "1 differ: other.conf" in checks["system files"].detail
     assert checks["system files (not read)"].status == "warn"
+
+
+# --- installation-day checks: bench leftovers, DNS, Tailscale -----------------------------------
+
+def test_no_shutdown_leftovers_pass_and_each_fail_case(unit):
+    repo, root = unit
+    cfg = json.loads((repo / "runtime_config.json").read_text())
+    cfg["hold_awake"] = False
+    (repo / "runtime_config.json").write_text(json.dumps(cfg))
+    assert by_name(rc.run_checks(make(unit, stage="deployed")), "no-shutdown leftovers").status == "pass"
+    # hold_awake in runtime_config.json
+    cfg["hold_awake"] = True
+    (repo / "runtime_config.json").write_text(json.dumps(cfg))
+    c = by_name(rc.run_checks(make(unit, stage="deployed")), "no-shutdown leftovers")
+    assert c.status == "fail" and "hold_awake" in c.detail
+    assert by_name(rc.run_checks(make(unit)), "no-shutdown leftovers").status == "warn"   # bench: intended
+    cfg["hold_awake"] = False
+    (repo / "runtime_config.json").write_text(json.dumps(cfg))
+    # the old flag file, then the drop-in
+    for path in (rc.HOLD_FLAG, rc.NO_SHUTDOWN_DROPIN):
+        f = root / path.lstrip("/")
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("")
+        c = by_name(rc.run_checks(make(unit, stage="deployed")), "no-shutdown leftovers")
+        assert c.status == "fail" and path in c.detail
+        f.unlink()
+
+
+def test_resolved_must_be_active_and_resolv_conf_the_stub(unit):
+    repo, root = unit
+    ok = rc.run_checks(make(unit))
+    assert by_name(ok, "systemd-resolved").status == "pass" and by_name(ok, "resolv.conf").status == "pass"
+    down = rc.run_checks(make(unit, active=("lora_daemon.service", "segformer_daemon.service")))
+    assert by_name(down, "systemd-resolved").status == "fail"
+    resolv = root / "etc/resolv.conf"
+    resolv.unlink()
+    resolv.write_text("nameserver 127.0.0.53\noptions edns0\n")           # a copy of the stub address is accepted
+    assert by_name(rc.run_checks(make(unit)), "resolv.conf").status == "pass"
+    resolv.write_text("nameserver 192.168.1.1\n")
+    assert by_name(rc.run_checks(make(unit)), "resolv.conf").status == "fail"
+    resolv.unlink()
+    assert by_name(rc.run_checks(make(unit)), "resolv.conf").status == "fail"
+    resolv.symlink_to("/run/NetworkManager/no-stub-resolv.conf")
+    assert by_name(rc.run_checks(make(unit)), "resolv.conf").status == "fail"
+
+
+def test_tailscale_running_ssh_and_key_expiry(unit):
+    ok = rc.run_checks(make(unit))
+    for n in ("tailscale", "tailscale SSH", "tailscale key expiry"):
+        assert by_name(ok, n).status == "pass", n
+    stopped = rc.run_checks(make(unit, tailscale={"BackendState": "Stopped", "Self": {}}))
+    assert by_name(stopped, "tailscale").status == "fail"
+    no_ssh = rc.run_checks(make(unit, ts_prefs={"RunSSH": False}))
+    assert by_name(no_ssh, "tailscale SSH").status == "fail"
+    soon = rc.run_checks(make(unit, tailscale={"BackendState": "Running", "Self": {"KeyExpiry": _in_days(100)}}))
+    assert by_name(soon, "tailscale key expiry").status == "fail"
+    never = rc.run_checks(make(unit, tailscale={"BackendState": "Running", "Self": {"KeyExpiry": None}}))
+    assert by_name(never, "tailscale key expiry").status == "pass"
+    absent = rc.run_checks(make(unit, tailscale={"BackendState": "Running", "Self": {}}))
+    assert by_name(absent, "tailscale key expiry").status == "pass"
+
+
+def test_tailscale_missing_or_hanging_fails_without_raising(unit):
+    missing = rc.run_checks(make(unit, tailscale="missing"))
+    assert by_name(missing, "tailscale").status == "fail"
+    ctx = make(unit)
+
+    def hang(argv, timeout=30):
+        raise subprocess.TimeoutExpired(argv, timeout)
+    ctx.run = hang
+    assert by_name(rc.check_tailscale(ctx), "tailscale").status == "fail"

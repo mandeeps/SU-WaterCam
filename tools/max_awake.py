@@ -25,7 +25,7 @@ Never shuts down while
   (emergency_sleep false in runtime_config, or an emergency_frequency under
   tools/emergency_sleep.MIN_SLEEP_INTERVAL_MIN), until its deadline:
   emergency_since + emergency_max_hours
-  (runtime_config; 24 h when unset, as `21 91 00` leaves it; 0 = no expiry) plus
+  (runtime_config; 24 h when unset, as `21 91 00` leaves it; 0 = 72 h) plus
   EMERGENCY_MARGIN_MIN. call_shutdown() normally ends emergency mode at
   emergency_max_hours, but only while the TickTalk graph runs; emergency mode
   clears the Witty Pi shutdown alarm, so a hung graph would otherwise keep the
@@ -71,6 +71,9 @@ HOLD_FLAG = "/etc/watercam/hold-awake"   # old switch, still honored; hold_awake
 DEFAULT_MAX_MINUTES = 60
 # Same default as RuntimeParameterManager.EMERGENCY_MAX_HOURS and call_shutdown()
 EMERGENCY_DEFAULT_HOURS = 24
+# emergency_max_hours 0 ("no expiry") still ends after this long
+# (same value as tools/wittypi_control.EMERGENCY_NO_LIMIT_CAP_HOURS)
+EMERGENCY_NO_LIMIT_CAP_HOURS = 72
 # Past the deadline the graph's own expiry (once per iteration) gets this long first,
 # plus one emergency_frequency: that is how far apart the iterations are
 EMERGENCY_MARGIN_MIN = 15
@@ -124,13 +127,13 @@ def emergency_elapsed_min(cfg: dict, now: float, uptime_min: Optional[float]) ->
 
 
 def emergency_limit_min(cfg: dict) -> Optional[float]:
-    """emergency_max_hours + margin in minutes; None for 0 (no expiry). A bad value
-    falls back to the 24 h default."""
+    """emergency_max_hours + margin in minutes; 0 (no expiry) counts as
+    EMERGENCY_NO_LIMIT_CAP_HOURS. A bad value falls back to the 24 h default."""
     hours = _number(cfg.get("emergency_max_hours", EMERGENCY_DEFAULT_HOURS))
     if hours is None or hours < 0:
         hours = EMERGENCY_DEFAULT_HOURS
     if hours == 0:
-        return None
+        hours = EMERGENCY_NO_LIMIT_CAP_HOURS
     every = _number(cfg.get("emergency_frequency"))
     if every is None or every < 1:
         every = EMERGENCY_DEFAULT_FREQUENCY_MIN

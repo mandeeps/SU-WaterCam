@@ -39,6 +39,19 @@ def _record_cellular_failure() -> None:
         print(f"⚠️ IP backlog: could not record the failed attempt: {exc}")
 
 
+def _bring_up_spent() -> str:
+    """Why this wake shouldn't bring up cellular again, "" if it may: an upload's
+    bring-up failed this wake, or past the data cap the day's connection was
+    made or its tries are used (tools/cellular_health.py). "" if unknown."""
+    try:
+        from tools import cellular_health
+        if cellular_health.failed_recently():
+            return "a cellular bring-up failed this wake"
+        return cellular_health.capped_day_spent()
+    except Exception:   # noqa: BLE001
+        return ""
+
+
 def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
     """Send the IP queue on a wake where LoRa is healthy and no live IP upload runs.
 
@@ -87,6 +100,8 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
         users.join()
         started = False
         opened = False      # record_start ran and no record_attempt closed it yet
+        skipped = False     # chose not to connect (a limit): not a failed attempt
+        judged = False      # the attempt's failure was recorded, or found not to be one
         try:
             # Connecting runs without the power lock (captures don't wait behind it,
             # #381), under the connect lock (one bring-up at a time); each request
@@ -108,6 +123,7 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
                 # cellular try, so blocking on it would never let a success reset it
                 print(f"📶 IP backlog: not bringing up {cell} ({pol.reason}) — sending later")
                 reachable = False
+                skipped = True
             else:
                 from tools.lock_utils import cellular_connect_lock
                 hold = cellular_connect_lock(tx.cellular_connect_timeout_s + 40)
@@ -125,6 +141,12 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
                         reachable = False
                     elif cellular_status(cell)["active"]:
                         reachable = tx.wait_tailnet(30)     # another upload brought it up
+                    elif (why := _bring_up_spent()):
+                        # Checked under the connect lock: an upload's bring-up may have
+                        # ended while this waited for it
+                        print(f"📶 IP backlog: not bringing up {cell} ({why}) — sending later")
+                        reachable = False
+                        skipped = True
                     else:
                         print(f"📶 IP backlog ages out in {max(0, left_s) / 3600:.0f} h — bringing up {cell} to send it")
                         t0 = time.monotonic()
@@ -164,10 +186,12 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
             tx.lock_posts = True
             if reachable:
                 drain = tx._drain_queue(metered=True, stop_at=drain_deadline())
-            else:
+            elif not skipped:
                 print(f"⚠️ IP backlog: server not reachable over {cell}")
-            if not drain or drain["failed"]:
+            # A skip isn't a failed attempt: it doesn't start the CELLULAR_RETRY_S wait
+            if not skipped and (not drain or drain["failed"]):
                 _record_cellular_failure()
+            judged = True
             # The link worked if anything was delivered or nothing failed (a drain
             # stopped by the time limit before sending); also over a session already up
             link_ok = bool(drain and (drain.get("drained") or not drain["failed"]))
@@ -175,13 +199,18 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
                 try:
                     from tools import cellular_health
                     cellular_health.record_attempt(link_ok, time.monotonic() - t0 if started else 0.0,
-                                                   close_open=started)
+                                                   close_open=started,
+                                                   delivered=bool(drain and drain.get("drained")))
                     if started:
                         opened = False
                 except Exception:
                     pass
 
         finally:
+            if not judged and not skipped:
+                # An exception (cellular_up, wait_tailnet, the drain) is a failed
+                # attempt too: start the CELLULAR_RETRY_S wait
+                _record_cellular_failure()
             if opened:      # an exception skipped the outcome: close the attempt as failed
                 try:
                     from tools import cellular_health

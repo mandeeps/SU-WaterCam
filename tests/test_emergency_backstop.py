@@ -32,8 +32,12 @@ def test_a_missing_stale_or_future_start_counts_from_now(since):
     assert wc.emergency_backstop_deadline(since, 24, now=NOW) == NOW + 24 * H + wc.EMERGENCY_BACKSTOP_MARGIN_S
 
 
-def test_no_time_limit_means_no_backstop_and_bad_hours_mean_24():
-    assert wc.emergency_backstop_deadline(NOW, 0, now=NOW) is None
+def test_no_time_limit_means_72_hours_and_bad_hours_mean_24():
+    cap = NOW + wc.EMERGENCY_NO_LIMIT_CAP_HOURS * H + wc.EMERGENCY_BACKSTOP_MARGIN_S
+    assert wc.EMERGENCY_NO_LIMIT_CAP_HOURS == 72
+    assert wc.emergency_backstop_deadline(NOW, 0, now=NOW) == cap
+    assert wc.emergency_backstop_deadline(NOW, -1, now=NOW) == cap
+    assert wc.emergency_backstop_deadline(NOW, float("nan"), now=NOW) == cap
     assert wc.emergency_backstop_deadline(NOW, "?", now=NOW) == NOW + 24 * H + wc.EMERGENCY_BACKSTOP_MARGIN_S
 
 
@@ -62,11 +66,12 @@ def test_a_failed_write_is_retried_next_iteration():
     assert down.call_count == 2
 
 
-def test_no_time_limit_clears_the_shutdown_alarm_once():
-    with patch.object(wc, "clear_shutdown_time") as clear, patch.object(wc, "set_shutdown_at") as down:
-        assert wc.arm_emergency_backstop(NOW, 0) is None
-        wc.arm_emergency_backstop(NOW, 0)
-    assert clear.call_count == 1 and not down.called
+def test_no_time_limit_still_arms_a_backstop():
+    with patch.object(wc, "clear_shutdown_time") as clear, \
+            patch.object(wc, "set_shutdown_at", return_value=True) as down, \
+            patch.object(wc, "set_startup_at", return_value=True):
+        deadline = wc.arm_emergency_backstop(NOW, 0)
+    assert deadline is not None and down.called and not clear.called
 
 
 def test_emergency_on_sets_the_backstop_instead_of_clearing():
@@ -111,3 +116,17 @@ def test_each_emergency_iteration_rearms_the_backstop():
     body = src[src.index("    if emergency_mode:\n        # Keep the hardware backstop"):]
     body = body[:body.index("\"emergency_mode_active\")")]
     assert "arm_emergency_backstop(emergency_since, emergency_max_hours)" in body
+
+
+def test_infinite_hours_mean_72():
+    assert wc.emergency_hours(float("inf")) == wc.EMERGENCY_NO_LIMIT_CAP_HOURS
+
+
+def test_backstop_arms_the_startup_first_and_no_shutdown_without_it():
+    wc._backstop_armed_for['deadline'] = None
+    order = []
+    with patch.object(wc, "set_startup_at", side_effect=lambda t: order.append("startup") or False), \
+            patch.object(wc, "set_shutdown_at", side_effect=lambda t: order.append("shutdown") or True):
+        wc.arm_emergency_backstop(NOW, 0)
+    assert order == ["startup"]          # the startup failed: no shutdown alarm armed
+    wc._backstop_armed_for['deadline'] = None

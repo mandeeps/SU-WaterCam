@@ -32,7 +32,7 @@ Defaults are the code's (`tools/lora_runtime_integration.py` `_DEFAULT_PARAMS`, 
 | `photo_interval` | 60; 30–1440 s | 60 | ticktalk_main, photo_interval_watcher | local | guide 1.5 |
 | `neighborhood_emergency_frequency` (the neighborhood emergency interval; remote `14 94` calls it the flood-code interval) | 30; 1–1440 min in the file, the remote command accepts 1–240 | 30 | ticktalk_main | remote `14 94` | guide 1.5 |
 | `emergency_mode` | false | false | ticktalk_main, emergency_sleep, max_awake, bitmap_policy, lora handler | remote `21 91` on, `99 99` off | REMOTE_START_AND_EMERGENCY, IP_TRANSMISSION |
-| `emergency_max_hours` | 24; 0–168 (0 = no expiry) | — | wittypi_control, max_awake, emergency_sleep | remote, in `21 91` (a nonzero HH also overwrites it) | REMOTE_START_AND_EMERGENCY, guide |
+| `emergency_max_hours` | 24; 0–168 (0 = 72 h) | — | wittypi_control, max_awake, emergency_sleep | remote, in `21 91` (a nonzero HH also overwrites it) | REMOTE_START_AND_EMERGENCY, guide |
 | `emergency_since` | (timestamp) | — | wittypi_control, max_awake, emergency_sleep | set by `21 91` | REMOTE_START_AND_EMERGENCY |
 | `emergency_sleep` | true | — | emergency_sleep | local | REMOTE_START_AND_EMERGENCY, POWER_ANALYSIS (not in the guide 1.5 table) |
 | `debug_mode` | false | false | ticktalk_main (status prints, read live), debug_status_command | local | guide 1.5 |
@@ -77,7 +77,7 @@ Described in IP_TRANSMISSION "Configuration", except where noted.
 | `cellular_connection` | "Quectel" | |
 | `cellular_connect_timeout_s` | 90 | |
 | `wifi_grace_s` | 45 | |
-| `max_queue_depth` | 48 | Template only; not in IP_TRANSMISSION |
+| `max_queue_depth` | 400 | Template only; not in IP_TRANSMISSION |
 | `max_queue_age_days` | 7 | Template only; not in IP_TRANSMISSION |
 | `downlink_poll_interval_s` | 60 | **Reserved:** for deployments without Tailscale, where the node polls the server for commands. Nothing reads it yet. |
 

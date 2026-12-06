@@ -85,6 +85,22 @@ except ImportError:
         sys.path.insert(0, _current_dir)
     import config_io
 
+# emergency_since further ahead of the clock than this is unusable
+# (as tools/max_awake.CLOCK_SLACK_S)
+EMERGENCY_SINCE_SLACK_S = 300
+
+
+def _usable_emergency_since(since, now=None) -> bool:
+    """A start time emergency mode's expiry can count from: a positive number no
+    more than EMERGENCY_SINCE_SLACK_S ahead of the clock."""
+    try:
+        t = float(since)
+    except (TypeError, ValueError):
+        return False
+    now = time.time() if now is None else now
+    return t == t and 0 < t <= now + EMERGENCY_SINCE_SLACK_S
+
+
 class LoRaRuntimeManager:
     """
     Manages runtime parameters that can be updated via LoRa commands
@@ -94,7 +110,7 @@ class LoRaRuntimeManager:
     # Emergency mode replaces the Witty Pi shutdown alarm with a backstop (and,
     # by default, sleeps between captures: tools/emergency_sleep.py);
     # call_shutdown() ends it after this many hours (runtime_config
-    # emergency_max_hours, 0 = never) so a stray command can't drain the battery.
+    # emergency_max_hours, 0 = 72 h) so a stray command can't drain the battery.
     EMERGENCY_MAX_HOURS = 24
 
     # Built from tools/config_schema.py, where each setting's default, range and
@@ -234,8 +250,9 @@ class LoRaRuntimeManager:
             cfg = self._read_for_update()
             new_count = cfg.get('iteration_count', 0) + 1
             cfg['iteration_count'] = new_count
-            if cfg.get('emergency_mode') and not cfg.get('emergency_since'):
-                # set before emergency_since existed, or by hand: start its clock now
+            if cfg.get('emergency_mode') and not _usable_emergency_since(cfg.get('emergency_since')):
+                # Set before emergency_since existed, by hand, or with the clock far
+                # ahead: start its clock now, so the emergency still ends on time
                 cfg['emergency_since'] = time.time()
             config_io.write_json(self.config_file, cfg)
             self.parameters['iteration_count'] = new_count  # keep cache consistent

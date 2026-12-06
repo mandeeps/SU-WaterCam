@@ -22,6 +22,7 @@ import argparse
 import hashlib
 import os
 import pickle
+import subprocess
 import time
 #import timedinput
 import logging
@@ -79,6 +80,46 @@ def unpack_graph(filename):
         graph = pickle.load(inpickle)
     assert isinstance(graph, Graph.TTGraph)
     return graph
+
+
+def shutdown_after_graph_load_failure(error, commands=None, now=None) -> bool:
+    """The graph can't be loaded (checksum mismatch, damaged pickle): power off
+    rather than exit for systemd to restart, which repeats the failure until the
+    Witty Pi cuts power at the end of the slot, every wake, all winter (SD wear,
+    energy). wittypi-next-wake.service arms the next wake on the way down
+    (tools/ensure_next_wake.py, which arms a fallback wake if no slot fits).
+
+    Stays up, as before, while the unit is held for bench work (hold_awake), in
+    a remote debug session or in the installer's grace after field setup.
+    Returns True once a shutdown command succeeded."""
+    import time as _time
+    print(f"ERROR: the graph could not be loaded: {error}", flush=True)
+    try:
+        from tools import max_awake as _ma
+        cfg = _ma._read_json(_ma.RUNTIME_CONFIG)
+        held = cfg.get("hold_awake") is True or os.path.exists(_ma.HOLD_FLAG)
+        session = _ma.remote_debug.session_in_force(_ma._read_json(_ma.SESSION_STATE))
+        grace = _ma.grace_left_min(_ma._read_json(_ma.GRACE_STATE),
+                                   _time.time() if now is None else now)
+        commands = commands or _ma.SHUTDOWN_COMMANDS
+    except Exception as e:      # noqa: BLE001 - can't tell: a field unit must still power off
+        print(f"Could not read the hold state ({e}); powering off", flush=True)
+        held, session, grace = False, False, None
+        commands = commands or (["doas", "/usr/sbin/shutdown", "-h", "now"],
+                                ["sudo", "-n", "/usr/sbin/shutdown", "-h", "now"])
+    if held or session or grace is not None:
+        why = "held (hold_awake)" if held else ("a remote debug session" if session
+                                                 else "the installer's grace")
+        print(f"Not powering off: {why}; exiting with the error", flush=True)
+        return False
+    print("Powering off; the next wake is armed on the way down", flush=True)
+    for cmd in commands:
+        try:
+            if subprocess.call(cmd, timeout=30) == 0:
+                return True
+        except (OSError, subprocess.SubprocessError) as e:
+            print(f"{cmd[0]} shutdown failed: {e}", flush=True)
+    return False
 
 
 # TODO: input values should be modifiable by the user.
@@ -159,7 +200,12 @@ def run_application_rtm(name,
         except Exception as _e:
             print(f"Warning: could not reset the wake gate: {_e}")
 
-        graph = unpack_graph(pickled_graph_file_path)
+        try:
+            graph = unpack_graph(pickled_graph_file_path)
+        except Exception as e:      # noqa: BLE001 - checksum, unpickling, a wrong type
+            if shutdown_after_graph_load_failure(e):
+                return              # powering off; a success, so systemd doesn't restart it
+            raise
         instantiate_graph_msg = Message(RuntimeMsg.InstantiateAndMapGraph,
                                         graph, Recipient.ProcessRuntimeManager)
         rtm.send_to_runtime(instantiate_graph_msg)

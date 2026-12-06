@@ -61,6 +61,15 @@ logger = DebugLogger.get_logger('SQSync')
 START_ON_ARRIVAL_LEAD_TICKS = 10_000
 
 
+def _root_ticks_per_second(clock):
+    """Ticks per second of the root clock (microseconds unless set otherwise)."""
+    try:
+        tps = clock.trace_to_root().root_ticks_per_second
+    except Exception:   # noqa: BLE001 - a clock without a root: the default
+        tps = None
+    return int(tps) if tps else 1_000_000
+
+
 class TTSQSync:
     '''
     The part of an SQ engaged in token synchronization. It will accept new
@@ -560,6 +569,18 @@ class TTSQSync:
                 retrigger_token = trigger_token.copy_token()
                 retrigger_token.time.start_tick = time_overlap.stop_tick
                 retrigger_token.time.stop_tick = next_trigger_time
+                if retrigger_token.time.start_tick >= next_trigger_time:
+                    # The clock stepped back (a fast RTC corrected): the next
+                    # trigger, timed from the new now, is before this one. An
+                    # interval that ends before it starts matches nothing, and
+                    # the stream would stop here. Start it just before now.
+                    ticks_per_s = _root_ticks_per_second(clock)
+                    logger.warning(
+                        'Clock stepped back for %s: next trigger %s is not after '
+                        'this one; restarting the retrigger interval at now',
+                        self.sq_name, clock.time_to_str(next_trigger_time))
+                    retrigger_token.time.start_tick = min(
+                        clock.now(), next_trigger_time) - ticks_per_s
 
                 execution_context = self.create_execution_context(
                     readied_tokens[:-1], data_time_overlap)
@@ -793,8 +814,8 @@ class TTSQSync:
         persist for more than one iteration; these may be optionally removed,
         but are not by default. We also do some time-based garbage collection by
         looking at the token overlap here, and removing anything particularly
-        old (by default, 30M ticks of the associated clock, which should be
-        equivalent to at least 30 seconds).
+        old (by default, 3600M ticks of the associated clock, at least an hour;
+        see time_based_garbage_collection).
 
         :param readied_tokens: The set of tokens to be executed on; these should
             be in a returned ``TTExecutionContext``
@@ -855,7 +876,7 @@ class TTSQSync:
 
     def time_based_garbage_collection(self,
                                       recent_time_overlap,
-                                      staleness_duration=30000000,
+                                      staleness_duration=3_600_000_000,
                                       remove_control=False,
                                       remove_sticky=False):
         '''
@@ -869,11 +890,13 @@ class TTSQSync:
 
         :param staleness_duration: A parameter to determine how old is too old
             for tokens to still be used. If they're too old, they're considereed
-            'stale' and are removed. By default, this is equivalent to 30
-            seconds in the root domain (assuming microsecond granularity). This
-            will be important to parameterize (perhap using the firing rule and
-            knowledge about timescales in the application) in certain types of
-            system/applications. Defaults to 30000000.
+            'stale' and are removed. By default, this is equivalent to 1 hour
+            in the root domain (assuming microsecond granularity). It must be
+            well over the graph's period (60 s on the nodes): at 30 s, a token
+            still waiting at a multi-input SQ was deleted when the next
+            iteration fired that SQ, and its iteration was lost (SU-WaterCam
+            #381). Tokens only match overlapping intervals, so an old token
+            never fires with a newer iteration's. Defaults to 3_600_000_000.
 
         :type staleness_duration: int
 

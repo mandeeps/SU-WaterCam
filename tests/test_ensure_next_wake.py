@@ -109,17 +109,33 @@ def test_an_earlier_wake_is_never_moved_later():
 
 
 @pytest.mark.parametrize("text", [None, "", "BEGIN 2026-01-01 08:00:00\nEND 2035-01-01 00:00:00\nON WAIT\nOFF M30\n"])
-def test_no_usable_schedule_leaves_the_alarm_alone(text):
-    wake, why = nw.decide(ts("2026-10-12 15:40:00"), None, text)
-    assert wake is None
-    assert "no usable schedule" in why
+def test_no_usable_schedule_arms_the_fallback_wake(text):
+    now = ts("2026-10-12 15:40:00")
+    wake, why = nw.decide(now, None, text)
+    assert wake == now + 120 * 60
+    assert "no usable schedule" in why and "fallback" in why
 
 
-def test_ended_schedule_leaves_the_alarm_alone():
+def test_ended_schedule_arms_the_fallback_wake():
     ended = "BEGIN 2020-01-01 08:00:00\nEND 2021-01-01 00:00:00\nON M15\nOFF H1 M45\n"
-    wake, why = nw.decide(ts("2026-10-12 15:40:00"), None, ended)
-    assert wake is None
+    now = ts("2026-10-12 15:40:00")
+    wake, why = nw.decide(now, None, ended)
+    assert wake == now + 120 * 60
     assert "no slot left" in why
+
+
+def test_no_schedule_and_a_past_alarm_arms_the_fallback_wake():
+    now = ts("2026-10-12 15:40:00")
+    wake, _ = nw.decide(now, ts("2026-10-12 15:00:00"), None, fallback_s=30 * 60)
+    assert wake == now + 30 * 60
+
+
+def test_no_schedule_keeps_a_future_alarm():
+    # An emergency or remote-debug wake someone armed stays as it is.
+    now = ts("2026-10-12 15:40:00")
+    wake, why = nw.decide(now, ts("2026-10-13 09:00:00"), None)
+    assert wake is None
+    assert "left as it is" in why
 
 
 # ── reading the alarm registers ────────────────────────────────────────────
@@ -161,7 +177,15 @@ def node(tmp_path, monkeypatch):
     monkeypatch.setattr(rb, "RECOVERY_MARK", str(tmp_path / "recovery-mark"))
     monkeypatch.setattr(rb, "rtc_now", lambda: state["now"])
     monkeypatch.setattr(rb, "i2c_get", lambda reg: state["regs"][rb.ALARM1_REGS.index(reg)])
-    monkeypatch.setattr(rb, "arm_startup", lambda wake: state["armed"].append(wake))
+
+    def arm(wake):
+        state["armed"].append(wake)
+        state["regs"] = regs(stamp(wake))
+    monkeypatch.setattr(rb, "arm_startup", arm)
+    monkeypatch.setattr(rb, "load_settings", lambda: dict(rb.DEFAULTS))
+    (tmp_path / "runtime_config.json").write_text('{"hold_awake": false}')
+    monkeypatch.setattr(rb, "RUNTIME_CONFIG", str(tmp_path / "runtime_config.json"))
+    monkeypatch.setattr(nw, "HOLD_FLAG", str(tmp_path / "hold-awake"))
     state["dir"] = tmp_path
     return state
 
@@ -187,15 +211,128 @@ def test_main_dry_run_changes_nothing(node):
     assert (node["dir"] / "wittyPi.log").read_text() == ""
 
 
-def test_main_without_a_schedule_changes_nothing(node):
+def test_main_without_a_schedule_arms_the_fallback_wake(node):
+    # The stranding test: no schedule.wpi, no alarm armed
+    (node["dir"] / "schedule.wpi").unlink()
+    node["regs"] = [0, 0, 0, 0]
+    assert nw.main([]) == 0
+    assert node["armed"] == [node["now"] + 120 * 60]
+    assert "fallback" in (node["dir"] / "wittyPi.log").read_text()
+
+
+def test_main_without_a_schedule_keeps_a_future_alarm(node):
     (node["dir"] / "schedule.wpi").unlink()
     assert nw.main([]) == 0
     assert node["armed"] == []
 
 
-def test_main_survives_an_unreadable_wittypi(node, monkeypatch):
-    def broken(reg):
+def test_main_uses_the_configured_fallback_delay(node, monkeypatch):
+    (node["dir"] / "schedule.wpi").unlink()
+    node["regs"] = [0, 0, 0, 0]
+    monkeypatch.setattr(rb, "load_settings", lambda: dict(rb.DEFAULTS, fallback_delay_minutes=45))
+    assert nw.main([]) == 0
+    assert node["armed"] == [node["now"] + 45 * 60]
+
+
+def test_main_with_an_unreadable_rtc_arms_by_the_system_clock(node, monkeypatch):
+    def broken():
         raise OSError("i2c")
+    monkeypatch.setattr(rb, "rtc_now", broken)
+    monkeypatch.setattr(nw.time, "time", lambda: ts("2026-10-12 15:40:00"))
+    node["regs"] = [0, 0, 0, 0]
+    assert nw.main([]) == 0
+    # The fallback delay, not a slot: slot times need a trusted clock
+    assert node["armed"] == [ts("2026-10-12 17:40:00")]
+
+
+def test_main_with_an_unreadable_rtc_keeps_a_future_alarm(node, monkeypatch):
+    def broken():
+        raise OSError("i2c")
+    monkeypatch.setattr(rb, "rtc_now", broken)
+    monkeypatch.setattr(nw.time, "time", lambda: ts("2026-10-12 15:40:00"))
+    assert nw.main([]) == 0                 # 2026-10-13 09:00 is armed
+    assert node["armed"] == []
+
+
+def test_main_with_no_wittypi_at_all_fails_after_a_retry(node, monkeypatch):
+    def broken(*a):
+        raise OSError("i2c")
+    monkeypatch.setattr(rb, "rtc_now", broken)
     monkeypatch.setattr(rb, "i2c_get", broken)
+    monkeypatch.setattr(rb, "arm_startup", broken)
+    monkeypatch.setattr(nw.time, "time", lambda: ts("2026-10-12 15:40:00"))
+    assert nw.main([]) == 1
+    assert "FAILED" in (node["dir"] / "wittyPi.log").read_text()
+
+
+def test_main_retries_an_alarm_that_does_not_read_back_in_the_future(node, monkeypatch):
+    # The first arm leaves the registers holding a past time (as a write that
+    # didn't take would); the second holds.
+    writes = []
+
+    def arm(wake):
+        writes.append(wake)
+        node["regs"] = regs("2026-10-12 15:00:00") if len(writes) == 1 else regs(stamp(wake))
+    monkeypatch.setattr(rb, "arm_startup", arm)
+    node["regs"] = [0, 0, 0, 0]
+    assert nw.main([]) == 0
+    assert [stamp(w) for w in writes] == ["2026-10-12 17:00:00"] * 2
+
+
+def test_main_reports_failure_when_the_alarm_never_reads_back_in_the_future(node, monkeypatch):
+    def arm(wake):
+        node["regs"] = regs("2026-10-12 15:00:00")
+    monkeypatch.setattr(rb, "arm_startup", arm)
+    node["regs"] = [0, 0, 0, 0]
+    assert nw.main([]) == 1
+
+
+def test_main_dry_run_without_a_schedule_changes_nothing(node):
+    (node["dir"] / "schedule.wpi").unlink()
+    node["regs"] = [0, 0, 0, 0]
+    assert nw.main(["--dry-run"]) == 0
+    assert node["armed"] == []
+
+
+def test_a_stale_alarm_read_as_next_month_is_not_kept():
+    # The alarm holds only a day of the month: one left from two days ago reads as
+    # next month. With no slot to arm, keeping it would sleep a month.
+    now = ts("2026-12-06 12:00:00")
+    stale = nw.armed_startup(regs("2026-12-04 10:00:00"), now)
+    assert stamp(stale) == "2027-01-04 10:00:00"
+    wake, why = nw.decide(now, stale, None)
+    assert wake == now + 120 * 60 and "fallback" in why
+
+
+def test_main_ignores_a_nan_fallback_delay(node, monkeypatch):
+    (node["dir"] / "schedule.wpi").unlink()
+    node["regs"] = [0, 0, 0, 0]
+    monkeypatch.setattr(rb, "load_settings", lambda: dict(rb.DEFAULTS, fallback_delay_minutes=float("nan")))
+    assert nw.main([]) == 0
+    assert node["armed"] == [node["now"] + 120 * 60]
+
+
+def test_main_leaves_a_parked_unit_alone(node):
+    # Pre-deployment mode: hold_awake on, schedule.wpi moved aside, alarms cleared.
+    # A fallback wake would boot it in storage and the hold would keep it up.
+    (node["dir"] / "schedule.wpi").unlink()
+    (node["dir"] / "runtime_config.json").write_text('{"hold_awake": true}')
+    node["regs"] = [0, 0, 0, 0]
     assert nw.main([]) == 0
     assert node["armed"] == []
+
+
+def test_main_leaves_a_unit_with_the_old_hold_flag_alone(node):
+    (node["dir"] / "schedule.wpi").unlink()
+    (node["dir"] / "hold-awake").write_text("")
+    node["regs"] = [0, 0, 0, 0]
+    assert nw.main([]) == 0
+    assert node["armed"] == []
+
+
+def test_main_still_arms_the_next_slot_while_held(node):
+    # Held with a schedule (bench work): the slot is still armed, as before
+    (node["dir"] / "runtime_config.json").write_text('{"hold_awake": true}')
+    node["regs"] = [0, 0, 0, 0]
+    assert nw.main([]) == 0
+    assert [stamp(w) for w in node["armed"]] == ["2026-10-12 17:00:00"]

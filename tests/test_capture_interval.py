@@ -182,4 +182,7 @@ def test_max_awake_waits_one_capture_interval_past_the_emergency_deadline():
     base = 24 * 60 + max_awake.EMERGENCY_MARGIN_MIN
     assert max_awake.emergency_limit_min({"emergency_max_hours": 24}) == base + 10
     assert max_awake.emergency_limit_min({"emergency_max_hours": 24, "emergency_frequency": 240}) == base + 240
-    assert max_awake.emergency_limit_min({"emergency_max_hours": 0}) is None
+    assert max_awake.emergency_limit_min({"emergency_max_hours": 0}) == \
+        max_awake.emergency_limit_min({"emergency_max_hours": 72})
+    from tools import wittypi_control
+    assert max_awake.EMERGENCY_NO_LIMIT_CAP_HOURS == wittypi_control.EMERGENCY_NO_LIMIT_CAP_HOURS

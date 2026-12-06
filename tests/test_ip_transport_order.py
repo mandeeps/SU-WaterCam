@@ -1506,3 +1506,147 @@ def test_backlog_bring_up_that_raises_still_takes_cellular_down(tmp_path, monkey
     with pytest.raises(RuntimeError):
         ip_backlog.drain_on_lora_wake(tx, "Quectel", on_demand=True, cellular_active=False)
     down.assert_called_once_with("Quectel")
+
+
+def _backlog_cellular(tmp_path, monkeypatch, drain=None, failed_recently=None, while_waiting=None,
+                      used_bytes=0, policy=None, up=True, up_effect=None, drain_effect=None):
+    """drain_on_lora_wake over cellular with the real cellular_health state;
+    returns (cellular_up mock, the state file's path)."""
+    import json
+    import time as _t
+    from unittest.mock import MagicMock
+    from tools import ip_backlog, lock_utils, cellular_health
+    import tools.transmit_ip as tip
+    monkeypatch.setattr(lock_utils, "CELLULAR_USERS_LOCK", str(tmp_path / "users.lock"))
+    monkeypatch.setattr(lock_utils, "CELLULAR_TEARDOWN_OWED", str(tmp_path / "owed"))
+    monkeypatch.setattr(lock_utils, "CELLULAR_CONNECT_LOCK", str(tmp_path / "connect.lock"))
+    monkeypatch.setattr(lock_utils, "PowerHold", MagicMock())
+    monkeypatch.setattr(ip_backlog, "STATE_PATH", str(tmp_path / "ip_backlog.json"))
+    state = tmp_path / "cellular_health.json"
+    monkeypatch.setattr(cellular_health, "STATE_PATH", str(state))
+    monkeypatch.setattr(cellular_health, "_boot", lambda: "t1")
+    from tools import cellular_usage
+    usage = tmp_path / "cellular_usage.json"
+    usage.write_text(json.dumps({"total_bytes": used_bytes}))
+    monkeypatch.setattr(cellular_usage, "STATE_PATH", str(usage))
+    monkeypatch.setattr(cellular_health, "_today", lambda: "2026-12-06")
+
+    pol = policy or cellular_health.Policy(True, False, False, "")
+    monkeypatch.setattr(cellular_health, "policy", lambda *a, **k: pol)
+    if failed_recently is not None:
+        monkeypatch.setattr(cellular_health, "failed_recently", lambda *a, **k: failed_recently)
+    monkeypatch.setattr(tip, "wifi_connected", lambda: False)
+    monkeypatch.setattr(tip, "drain_deadline", lambda *a, **k: None)
+    def status(c):
+        # Called once the connect lock is held: another upload's bring-up ended
+        # while this waited for the lock
+        if while_waiting:
+            while_waiting(cellular_health)
+        return {"active": False}
+    monkeypatch.setattr(tip, "cellular_status", status)
+    monkeypatch.setattr(tip, "power_on_modem", lambda: None)
+    monkeypatch.setattr(tip, "cellular_down", MagicMock())
+    up = MagicMock(return_value=up, side_effect=up_effect)
+    monkeypatch.setattr(tip, "cellular_up", up)
+    tx = MagicMock()
+    tx.backlog_oldest.return_value = _t.time() - 7 * 86400 + 3600     # ages out in an hour
+    tx.max_queue_age_days = 7
+    tx.cellular_connect_timeout_s = 90
+    tx.wait_tailnet.return_value = True
+    tx._drain_queue.return_value = drain
+    tx._drain_queue.side_effect = drain_effect
+    ip_backlog.drain_on_lora_wake(tx, "Quectel", on_demand=True, cellular_active=False)
+    return up, state
+
+
+def test_backlog_drain_out_of_time_does_not_use_the_days_capped_connection(tmp_path, monkeypatch):
+    # The link came up but the wake's time ran out before anything was sent:
+    # past the data cap, that isn't the day's connection (#383 review)
+    import json
+    _, state = _backlog_cellular(tmp_path, monkeypatch, drain={
+        "drained": 0, "failed": False, "failed_file": None, "drained_ts": [], "out_of_time": True})
+    st = json.loads(state.read_text())
+    assert not st.get("cap_done")
+    assert st.get("consecutive_failures", 0) == 0       # the link itself worked
+
+
+def test_backlog_drain_that_sends_uses_the_days_capped_connection(tmp_path, monkeypatch):
+    import json
+    _, state = _backlog_cellular(tmp_path, monkeypatch, drain={
+        "drained": 2, "failed": False, "failed_file": None, "drained_ts": [1, 2], "out_of_time": False})
+    assert json.loads(state.read_text())["cap_done"] is True
+
+
+def test_backlog_does_not_bring_up_cellular_after_a_failure_this_wake(tmp_path, monkeypatch):
+    # An upload's bring-up already failed this wake: the backlog doesn't spend
+    # another (past the data cap, another of the day's tries)
+    up, _ = _backlog_cellular(tmp_path, monkeypatch, failed_recently=True)
+    up.assert_not_called()
+
+
+def test_backlog_rechecks_under_the_lock_for_a_failure_while_it_waited(tmp_path, monkeypatch):
+    # An upload's bring-up was still open when the backlog looked, and failed
+    # while the backlog waited for the connect lock (#383 review)
+    def upload_fails(ch):
+        ch.record_start()
+        ch.record_attempt(False, 90.0)
+    up, _ = _backlog_cellular(tmp_path, monkeypatch, while_waiting=upload_fails)
+    up.assert_not_called()
+
+
+def test_backlog_rechecks_under_the_lock_for_the_days_capped_connection(tmp_path, monkeypatch):
+    # Past the data cap, an upload delivered while the backlog waited for the lock
+    def upload_delivers(ch):
+        ch.record_start()
+        ch.record_attempt(True, 30.0)
+    up, _ = _backlog_cellular(tmp_path, monkeypatch, while_waiting=upload_delivers,
+                              used_bytes=451_000_000)
+    up.assert_not_called()
+
+
+def test_backlog_under_the_cap_is_not_held_by_an_earlier_delivery(tmp_path, monkeypatch):
+    def upload_delivers(ch):
+        ch.record_start()
+        ch.record_attempt(True, 30.0)
+    up, _ = _backlog_cellular(tmp_path, monkeypatch, while_waiting=upload_delivers, drain={
+        "drained": 1, "failed": False, "failed_file": None, "drained_ts": [1], "out_of_time": False})
+    up.assert_called_once()
+
+
+def _backlog_failure_recorded(tmp_path):
+    return (tmp_path / "ip_backlog.json").exists()
+
+
+def test_backlog_policy_skip_is_not_recorded_as_a_failure(tmp_path, monkeypatch):
+    # Choosing not to connect (a limit) isn't a failed attempt: it doesn't hold
+    # the backlog off cellular for CELLULAR_RETRY_S
+    from tools import cellular_health
+    up, _ = _backlog_cellular(tmp_path, monkeypatch,
+                              policy=cellular_health.Policy(False, False, False, "daily budget used"))
+    up.assert_not_called()
+    assert not _backlog_failure_recorded(tmp_path)
+
+
+def test_backlog_skip_under_the_lock_is_not_recorded_as_a_failure(tmp_path, monkeypatch):
+    up, _ = _backlog_cellular(tmp_path, monkeypatch, failed_recently=True)
+    up.assert_not_called()
+    assert not _backlog_failure_recorded(tmp_path)
+
+
+def test_backlog_failed_bring_up_is_still_recorded(tmp_path, monkeypatch):
+    up, _ = _backlog_cellular(tmp_path, monkeypatch, up=False)
+    up.assert_called_once()
+    assert _backlog_failure_recorded(tmp_path)
+
+
+def test_backlog_bring_up_that_raises_is_recorded_as_a_failure(tmp_path, monkeypatch):
+    # An exception is a failed attempt too: the CELLULAR_RETRY_S wait starts
+    with pytest.raises(RuntimeError):
+        _backlog_cellular(tmp_path, monkeypatch, up_effect=RuntimeError("nmcli crashed"))
+    assert _backlog_failure_recorded(tmp_path)
+
+
+def test_backlog_drain_that_raises_is_recorded_as_a_failure(tmp_path, monkeypatch):
+    with pytest.raises(RuntimeError):
+        _backlog_cellular(tmp_path, monkeypatch, drain_effect=RuntimeError("disk error"))
+    assert _backlog_failure_recorded(tmp_path)

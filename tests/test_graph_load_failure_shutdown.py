@@ -1,0 +1,102 @@
+"""runrtm.py powers off when the graph can't be loaded, unless the unit is held.
+
+Before, the error escaped run_application_rtm: systemd restarted ticktalk, which
+failed the same way until the Witty Pi cut power at the end of the slot, every
+wake. Now it shuts down (the next wake is armed on the way down by
+wittypi-next-wake.service), and stays up only while held for bench work, in a
+remote debug session or in the installer's grace.
+"""
+import json
+import os
+import sys
+from unittest.mock import MagicMock
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import runrtm  # noqa: E402
+from tools import max_awake  # noqa: E402
+
+NOW = 1_800_000_000.0
+CMDS = (["doas", "/usr/sbin/shutdown", "-h", "now"], ["sudo", "-n", "/usr/sbin/shutdown", "-h", "now"])
+
+
+@pytest.fixture
+def node(tmp_path, monkeypatch):
+    cfg = tmp_path / "runtime_config.json"
+    cfg.write_text(json.dumps({"hold_awake": False}))
+    monkeypatch.setattr(max_awake, "RUNTIME_CONFIG", str(cfg))
+    monkeypatch.setattr(max_awake, "HOLD_FLAG", str(tmp_path / "hold-awake"))
+    monkeypatch.setattr(max_awake, "SESSION_STATE", str(tmp_path / "remote_debug.json"))
+    monkeypatch.setattr(max_awake, "GRACE_STATE", str(tmp_path / "grace.json"))
+    calls = MagicMock(return_value=0)
+    monkeypatch.setattr(runrtm.subprocess, "call", calls)
+    # run_application_rtm's boot steps before the load touch real state: stub them
+    from tools import config_io, wake_gate
+    monkeypatch.setattr(config_io, "reset_iteration_count_once_per_boot", lambda path: None)
+    monkeypatch.setattr(wake_gate, "reset", lambda *a, **k: None)
+    return {"dir": tmp_path, "cfg": cfg, "calls": calls}
+
+
+def test_a_field_unit_powers_off(node):
+    assert runrtm.shutdown_after_graph_load_failure(RuntimeError("checksum"), now=NOW) is True
+    assert node["calls"].call_args_list[0].args[0] == list(CMDS[0])
+
+
+def test_the_sudo_fallback_is_tried_when_doas_fails(node):
+    node["calls"].side_effect = [1, 0]
+    assert runrtm.shutdown_after_graph_load_failure(RuntimeError("checksum"), now=NOW) is True
+    assert [c.args[0] for c in node["calls"].call_args_list] == [list(c) for c in CMDS]
+
+
+def test_no_working_shutdown_command_reports_failure(node):
+    node["calls"].return_value = 1
+    assert runrtm.shutdown_after_graph_load_failure(RuntimeError("checksum"), now=NOW) is False
+
+
+def test_hold_awake_keeps_it_up(node):
+    node["cfg"].write_text(json.dumps({"hold_awake": True}))
+    assert runrtm.shutdown_after_graph_load_failure(RuntimeError("x"), now=NOW) is False
+    node["calls"].assert_not_called()
+
+
+def test_the_old_hold_flag_keeps_it_up(node):
+    (node["dir"] / "hold-awake").write_text("")
+    assert runrtm.shutdown_after_graph_load_failure(RuntimeError("x"), now=NOW) is False
+    node["calls"].assert_not_called()
+
+
+def test_a_remote_debug_session_keeps_it_up(node, monkeypatch):
+    monkeypatch.setattr(max_awake.remote_debug, "session_in_force", lambda state: True)
+    assert runrtm.shutdown_after_graph_load_failure(RuntimeError("x"), now=NOW) is False
+    node["calls"].assert_not_called()
+
+
+def test_the_installers_grace_keeps_it_up(node, monkeypatch):
+    monkeypatch.setattr(max_awake, "grace_left_min", lambda state, now: 25.0)
+    assert runrtm.shutdown_after_graph_load_failure(RuntimeError("x"), now=NOW) is False
+    node["calls"].assert_not_called()
+
+
+def test_a_damaged_graph_file_powers_off_instead_of_raising(node, tmp_path, monkeypatch):
+    # The whole path: a pickle whose checksum doesn't match
+    bad = tmp_path / "ticktalk_main.pickle"
+    bad.write_bytes(b"not a graph")
+    (tmp_path / "ticktalk_main.pickle.sha256").write_text("0" * 64 + "\n")
+    rtm = MagicMock()
+    monkeypatch.setattr(runrtm.RuntimeManager, "TTRuntimeManagerPhysical", lambda *a, **k: rtm)
+    monkeypatch.setattr(runrtm, "send_input_tokens", MagicMock())
+    runrtm.run_application_rtm("n", str(bad), "127.0.0.1", 0, None, "log", MagicMock(), 0, 0)
+    assert node["calls"].called
+    rtm.send_to_runtime.assert_not_called()      # nothing was instantiated
+
+
+def test_a_damaged_graph_file_still_raises_when_held(node, tmp_path, monkeypatch):
+    node["cfg"].write_text(json.dumps({"hold_awake": True}))
+    bad = tmp_path / "ticktalk_main.pickle"
+    bad.write_bytes(b"not a graph")
+    (tmp_path / "ticktalk_main.pickle.sha256").write_text("0" * 64 + "\n")
+    monkeypatch.setattr(runrtm.RuntimeManager, "TTRuntimeManagerPhysical", lambda *a, **k: MagicMock())
+    with pytest.raises(RuntimeError):
+        runrtm.run_application_rtm("n", str(bad), "127.0.0.1", 0, None, "log", MagicMock(), 0, 0)
+    node["calls"].assert_not_called()

@@ -1176,11 +1176,15 @@ def call_shutdown(state):
     # between (tools/emergency_sleep.py), and moves the Witty Pi shutdown alarm
     # to a backstop an hour after its end (tools/wittypi_control.py), so a stray
     # or forgotten command can't run the battery flat. End it after
-    # emergency_max_hours (0 = never).
+    # emergency_max_hours (0 = 72 h, wittypi_control.EMERGENCY_NO_LIMIT_CAP_HOURS).
+    # atomic_increment_iteration_count restarts a missing or future emergency_since
+    # at now, so the emergency always ends.
     try:
-        expired = (emergency_mode and emergency_since and float(emergency_max_hours) > 0
-                   and time.time() - float(emergency_since) > float(emergency_max_hours) * 3600)
-    except (TypeError, ValueError):
+        from tools.wittypi_control import emergency_hours
+        emergency_max_hours = emergency_hours(emergency_max_hours)
+        expired = bool(emergency_mode and emergency_since
+                       and time.time() - float(emergency_since) > emergency_max_hours * 3600)
+    except (TypeError, ValueError, ImportError):
         expired = False
     if expired:
         print(f"⏱️ Emergency mode has run {emergency_max_hours} h: ending it and restoring the schedule")

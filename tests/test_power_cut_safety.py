@@ -189,10 +189,42 @@ def test_expired_emergency_ends_and_shuts_down(shutdown_env):
     exit_.assert_called_once_with(0)
 
 
-def test_emergency_max_hours_zero_never_expires(shutdown_env):
+def test_emergency_max_hours_zero_runs_72_hours(shutdown_env):
+    import time
     result, schedule, calls, exit_, cfg = shutdown_env(
-        dict(IDENTITY, iteration_count=5, emergency_mode=True, emergency_since=1.0, emergency_max_hours=0))
+        dict(IDENTITY, iteration_count=5, emergency_mode=True,
+             emergency_since=time.time() - 71 * 3600, emergency_max_hours=0))
     assert result == "emergency_mode_active" and cfg["emergency_mode"] is True
+
+
+def test_emergency_max_hours_zero_ends_after_72_hours(shutdown_env):
+    import time
+    result, schedule, calls, exit_, cfg = shutdown_env(
+        dict(IDENTITY, iteration_count=5, emergency_mode=True,
+             emergency_since=time.time() - 73 * 3600, emergency_max_hours=0))
+    assert cfg["emergency_mode"] is False
+    exit_.assert_called_once_with(0)
+
+
+@pytest.mark.parametrize("since", [None, "garbage", 10 * 365 * 86400 * 1000.0])
+def test_missing_or_future_emergency_since_restarts_the_clock(shutdown_env, since):
+    # A start the clock can't count from (missing, or set while the clock ran far
+    # ahead) would never expire: it starts now and is saved, so the emergency ends
+    import time
+    before = time.time()
+    result, schedule, calls, exit_, cfg = shutdown_env(
+        dict(IDENTITY, iteration_count=5, emergency_mode=True, emergency_since=since))
+    assert result == "emergency_mode_active"
+    assert before - 1 <= cfg["emergency_since"] <= time.time() + 1
+
+
+def test_emergency_since_slightly_ahead_is_kept(tmp_path):
+    # Within the clock slack: not restarted (a resend must not keep moving the end)
+    import time
+    p = tmp_path / "runtime_config.json"
+    since = time.time() + 60
+    config_io.write_json(str(p), dict(IDENTITY, emergency_mode=True, emergency_since=since))
+    assert _manager(p).atomic_increment_iteration_count()["emergency_since"] == since
 
 
 # --- photos -----------------------------------------------------------------------------

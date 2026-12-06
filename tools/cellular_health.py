@@ -27,6 +27,12 @@ so this uses what can be seen:
 3. Daily budget. Time spent bringing cellular up (cellular_up) and in the warm-up's
    registration wait is added up per local day; past DAILY_BUDGET_S (default
    20 min, ip_upload.cellular_daily_budget_min) only short tries are made.
+4. Data cap. Once the unit's lifetime cellular total (tools/cellular_usage.py,
+   data/cellular_usage.json) passes DATA_CAP_BYTES (450 MB of the SIM's 500 MB;
+   ip_upload.cellular_data_cap_mb), cellular is for emergency and server-requested
+   uploads, plus one short connection a day for a routine upload (a reading, the
+   backlog within the metered cap, and the server's commands); everything else
+   queues. A missing or unreadable counter counts as 0.
 Emergency mode and a server-requested upload are never skipped (they keep the
 normal timeout, not the wake-long wait, once backoff, brownout or budget applies).
 
@@ -42,6 +48,9 @@ STATE_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file
 BACKOFF_AFTER = 2
 SKIP_AFTER = 6
 DAILY_BUDGET_S = 20 * 60
+DATA_CAP_BYTES = 450_000_000
+#: Past the data cap: routine bring-ups a day until one delivers a reading
+CAP_TRIES_PER_DAY = 3
 #: get_throttled: 0 = under-voltage now, 16 = under-voltage since boot
 UNDERVOLT_BITS = (1 << 0) | (1 << 16)
 
@@ -145,6 +154,63 @@ def _daily_budget_s(get_param=None) -> float:
     return DAILY_BUDGET_S
 
 
+def _data_cap_bytes() -> int:
+    try:
+        from tools.transmit_ip import _load_ip_config
+        v = _load_ip_config(None).get("cellular_data_cap_mb")
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+            return int(v * 1_000_000)
+    except Exception:   # noqa: BLE001
+        pass
+    return DATA_CAP_BYTES
+
+
+def _cap_reason() -> str:
+    """Why the lifetime data cap stops routine cellular use; "" if under it or
+    the counter can't be read (the cap only limits cellular). Never raises."""
+    try:
+        from tools import cellular_usage
+        total = int(cellular_usage._read(cellular_usage.STATE_PATH).get("total_bytes", 0) or 0)
+        cap = _data_cap_bytes()
+        if total > cap:
+            return (f"cellular data cap reached ({total / 1e6:.0f} MB used of "
+                    f"{cap / 1e6:.0f} MB); emergency, requested and one routine connection a day")
+    except Exception:   # noqa: BLE001
+        pass
+    return ""
+
+
+def _capped_policy(capped: str, path: Optional[str], decide_skip: bool) -> Policy:
+    """Past the data cap: one short connection a day for a routine upload, so a
+    unit with no LoRa or WiFi still sends a reading, its backlog within the
+    metered cap, and receives the server's commands (a raised cap, a schedule
+    change). A try that delivers nothing (a modem fault, no signal) doesn't use
+    the day's connection: later wakes try again, up to CAP_TRIES_PER_DAY tries.
+    The warm-up never connects."""
+    if not decide_skip:
+        return Policy(False, False, False, capped)
+
+    def decide(st: Dict) -> Policy:
+        # The counts are kept by record_start (when a bring-up really starts: a
+        # wake that then skips it doesn't count) and record_attempt (a delivery)
+        _roll_cap_day(st)
+        if st.get("cap_done"):
+            return Policy(False, False, False, capped + "; today's connection was made")
+        tries = int(st.get("cap_tries", 0) or 0)
+        if tries >= CAP_TRIES_PER_DAY:
+            return Policy(False, False, False,
+                          capped + f"; today's {CAP_TRIES_PER_DAY} tries failed")
+        return Policy(True, False, False,
+                      capped + f"; today's connection (try {tries + 1} of {CAP_TRIES_PER_DAY})")
+    # Unreadable state: no connection (the state is repaired for the next wake)
+    return _update(decide, path, on_error=lambda: Policy(False, False, False, capped))
+
+
+def _roll_cap_day(st: Dict) -> None:
+    if st.get("cap_day") != _today():
+        st["cap_day"], st["cap_tries"], st["cap_done"] = _today(), 0, False
+
+
 def _roll_day(st: Dict) -> None:
     if st.get("day") != _today():
         st["day"] = _today()
@@ -169,6 +235,10 @@ def policy(emergency: bool = False, requested: bool = False, path: Optional[str]
     """How this wake may use cellular. Never raises. decide_skip=False (the
     warm-up) leaves the every-other-wake decision to the upload, which makes
     it once per boot."""
+    if not (emergency or requested):
+        capped = _cap_reason()
+        if capped:
+            return _capped_policy(capped, path, decide_skip)
     boot = _boot()
     uv = throttled_undervolt() if undervolt is None else undervolt
     budget = _daily_budget_s()
@@ -234,15 +304,22 @@ def record_start(count_failure: bool = True, path: Optional[str] = None) -> None
         st["open_boot" if count_failure else "warmup_open_boot"] = boot
         if count_failure:
             _count_failure(st, boot)
+            _roll_cap_day(st)
+            st["cap_tries"] = int(st.get("cap_tries", 0) or 0) + 1   # past the data cap: a try
 
     _update(rec, path)
 
 
 def record_attempt(ok: bool, seconds: float, path: Optional[str] = None,
-                   close_open: bool = True) -> None:
+                   close_open: bool = True, delivered: Optional[bool] = None) -> None:
     """The end of a cellular attempt: ok once a reading was delivered over it.
     A failure counts once per boot (already, if record_start ran); a success
-    resets the count and clears the failure record_start counted."""
+    resets the count and clears the failure record_start counted. `delivered`
+    (default: ok) is whether a reading actually went: only that uses the day's
+    connection past the data cap (a link that worked but ran out of time
+    before sending anything doesn't)."""
+    if delivered is None:
+        delivered = ok
     boot = _boot()
 
     def rec(st: Dict) -> None:
@@ -258,8 +335,27 @@ def record_attempt(ok: bool, seconds: float, path: Optional[str] = None,
         else:
             _count_failure(st, boot)
             st["last_fail"] = time.time()   # failed_recently times from the latest failure
+        if delivered:
+            _roll_cap_day(st)
+            st["cap_done"] = True       # past the data cap: the day's connection was made
 
     _update(rec, path)
+
+
+def capped_day_spent(path: Optional[str] = None) -> str:
+    """Past the data cap, why no routine bring-up is left today ("" if one is, or
+    under the cap). Read only, for a check made after waiting on the connect lock."""
+    capped = _cap_reason()
+    if not capped:
+        return ""
+    st = _load(path or STATE_PATH)
+    if st.get("cap_day") != _today():
+        return ""
+    if st.get("cap_done"):
+        return "past the data cap, today's connection was made"
+    if int(st.get("cap_tries", 0) or 0) >= CAP_TRIES_PER_DAY:
+        return f"past the data cap, today's {CAP_TRIES_PER_DAY} tries failed"
+    return ""
 
 
 #: A bring-up that failed this recently in this boot isn't repeated by an
