@@ -56,6 +56,10 @@ try:
     from tools.field_setup_steps import HOLD_FLAG          # one definition with field_setup
 except Exception:  # noqa: BLE001 - an older release: the same path
     HOLD_FLAG = "/etc/watercam/hold-awake"
+NO_SHUTDOWN_DROPIN = "/etc/systemd/system/ticktalk.service.d/zz-no-shutdown-test.conf"   # bench leftover
+RESOLV_CONF = "/etc/resolv.conf"
+RESOLVED_STUB = "/run/systemd/resolve/stub-resolv.conf"
+TAILSCALE_MIN_KEY_DAYS = 200    # the node key must outlast the deployment
 MODEL_RGB = "/home/pi/segformer_type_pool/type_pool_b0_dyn_meta.onnx"
 #: mDot builds with the 20 s reset loop after any software reset (mDot-AT-firmware #30).
 MDOT_BANNED = re.compile(r"-wc\d+-sw[3-7]\b")
@@ -240,6 +244,93 @@ def check_deployment_switches(ctx: Context) -> List[Check]:
         if not held and tick != "enabled":
             out.append(Check("bench hold", "warn", "ticktalk disabled without hold_awake: max-awake.timer powers the "
                              "unit off once it has been up max_awake_minutes", "set hold_awake while it is on the bench"))
+    return out
+
+
+def check_bench_leftovers(ctx: Context) -> List[Check]:
+    """hold_awake, the old hold flag and the no-shutdown drop-in each keep a unit from shutting down."""
+    found = []
+    if ctx.config.get("hold_awake") is True:
+        found.append("hold_awake is true in runtime_config.json")
+    if os.path.exists(node_path(HOLD_FLAG)):
+        found.append(f"{HOLD_FLAG} exists")
+    if os.path.exists(node_path(NO_SHUTDOWN_DROPIN)):
+        found.append(f"{NO_SHUTDOWN_DROPIN} exists")
+    if not found:
+        return [Check("no-shutdown leftovers", "pass", "none")]
+    # on the bench holding the unit up is intended: it only blocks the deployed stage
+    return [Check("no-shutdown leftovers", must(ctx), "; ".join(found) + " (the unit would not shut down)",
+                  "field_setup.py --step finish; remove the file(s) and set hold_awake false")]
+
+
+def check_dns(ctx: Context) -> List[Check]:
+    out = []
+    state = ctx.unit_active("systemd-resolved")
+    out.append(Check("systemd-resolved", "pass" if state == "active" else "fail", state,
+                     "sudo systemctl enable --now systemd-resolved"))
+    resolv = node_path(RESOLV_CONF)
+    ok, how = False, "missing"
+    try:
+        if os.path.islink(resolv):
+            target = os.readlink(resolv)
+            ok = target.endswith("run/systemd/resolve/stub-resolv.conf")
+            how = f"symlink to {target}"
+        if not ok and os.path.exists(resolv):
+            with open(resolv) as f:
+                text = f.read()
+            ok = re.search(r"^\s*nameserver\s+127\.0\.0\.53\b", text, re.M) is not None
+            if ok:
+                how = "nameserver 127.0.0.53"
+            elif how == "missing":
+                how = "no nameserver 127.0.0.53"
+    except OSError as e:
+        how = f"unreadable: {e}"
+    out.append(Check("resolv.conf", "pass" if ok else "fail", how if ok else f"not the resolved stub ({how})",
+                     f"sudo ln -sf {RESOLVED_STUB} /etc/resolv.conf"))
+    return out
+
+
+def tailscale_json(ctx: Context, argv: List[str]) -> Optional[Dict[str, Any]]:
+    """A read-only tailscale command's JSON output, or None (not installed, failed, timed out, not JSON)."""
+    try:
+        r = ctx.run(argv, timeout=10)
+        data = json.loads(r.stdout) if r.returncode == 0 else None
+    except Exception:  # noqa: BLE001 - never raise out of a check
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def check_tailscale(ctx: Context) -> List[Check]:
+    status = tailscale_json(ctx, ["tailscale", "status", "--json"])
+    if status is None:
+        return [Check("tailscale", "fail", "not installed or not answering", "install and `sudo tailscale up --ssh`")]
+    out = []
+    state = status.get("BackendState")
+    out.append(Check("tailscale", "pass" if state == "Running" else "fail", str(state),
+                     "sudo tailscale up --ssh"))
+    prefs = tailscale_json(ctx, ["tailscale", "debug", "prefs"])
+    ssh = prefs.get("RunSSH") if prefs else None
+    out.append(Check("tailscale SSH", "pass" if ssh is True else "fail",
+                     "on" if ssh is True else ("off" if prefs else "prefs unreadable"),
+                     "sudo tailscale set --ssh"))
+    me = status.get("Self")
+    expiry = me.get("KeyExpiry") if isinstance(me, dict) else None
+    if not expiry:
+        out.append(Check("tailscale key expiry", "pass", "no expiry"))
+    else:
+        try:
+            # Go writes nanoseconds; older Pythons parse at most 6 fractional digits
+            stamp = re.sub(r"(\.\d{6})\d+", r"\1", str(expiry).replace("Z", "+00:00"))
+            when = datetime.datetime.fromisoformat(stamp)
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=datetime.timezone.utc)
+            days = (when - datetime.datetime.now(datetime.timezone.utc)).total_seconds() / 86400
+            ok = days >= TAILSCALE_MIN_KEY_DAYS
+            out.append(Check("tailscale key expiry", "pass" if ok else "fail", f"{days:.0f} days left",
+                             f"disable key expiry or re-authenticate (need >= {TAILSCALE_MIN_KEY_DAYS} days)"))
+        except ValueError:
+            out.append(Check("tailscale key expiry", "fail", f"unreadable timestamp {expiry!r}",
+                             "check `tailscale status --json`"))
     return out
 
 
@@ -566,7 +657,8 @@ def check_disk_and_clock(ctx: Context) -> List[Check]:
     return out
 
 
-CHECKS = [check_release, check_system_files, check_services, check_deployment_switches, check_config,
+CHECKS = [check_release, check_system_files, check_services, check_deployment_switches, check_bench_leftovers, check_dns,
+          check_tailscale, check_config,
           check_transport, check_mdot, check_imu, check_camera_and_models, check_nir, check_schedule,
           check_wittypi_settings, check_power, check_journal, check_disk_and_clock]
 
