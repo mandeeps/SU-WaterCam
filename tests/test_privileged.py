@@ -130,3 +130,39 @@ def test_two_runs_saving_the_same_session_at_once_dont_crash(tmp_path, monkeypat
     a.data["values"]["from"] = "a"
     a.save()
     assert fs.Session.load(a.path).values["from"] == "a"
+
+
+def test_the_scp_hint_is_relative_to_the_sessions_owners_home(monkeypatch):
+    monkeypatch.setattr(fs.os, "geteuid", lambda: 0)
+    assert fs.scp_path("/home/pi/field_setup/x/reference.jpg") == "field_setup/x/reference.jpg"
+    monkeypatch.setattr(fs.os, "geteuid", lambda: 1001)
+    monkeypatch.setenv("HOME", "/home/someone")
+    assert fs.scp_path("/home/someone/field_setup/x/reference.jpg") == "field_setup/x/reference.jpg"
+    assert fs.scp_path("/srv/fs/x/reference.jpg") == "/srv/fs/x/reference.jpg"     # outside it: absolute
+
+
+def test_a_file_written_under_sudo_between_saves_goes_to_pi_at_the_next_log(tmp_path, monkeypatch):
+    """A sudo run killed after a tool wrote a file but before the next save left it
+    root's, and a plain run then couldn't write it. Every command run is logged."""
+    monkeypatch.setattr(fs, "SESSIONS_DIR", str(tmp_path / "field_setup"))
+    s = fs.Session.new()
+    s.log("first")
+    monkeypatch.setattr(fs.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(pwd, "getpwnam", lambda name: type("P", (), {"pw_uid": 1000, "pw_gid": 1000})())
+    owned = {}
+    monkeypatch.setattr(fs.os, "chown", lambda p, u, g, follow_symlinks=True: owned.__setitem__(p, (u, g)))
+    photo = os.path.join(s.path, "reference.jpg")
+    open(photo, "w").close()                         # written by a tool, as root
+    s.log("run: next command")
+    assert owned.get(photo) == (1000, 1000)
+
+
+def test_setup_log_is_never_written_through_a_symlink(tmp_path, monkeypatch):
+    monkeypatch.setattr(fs, "SESSIONS_DIR", str(tmp_path / "field_setup"))
+    s = fs.Session.new()
+    target = tmp_path / "elsewhere"
+    target.write_text("")
+    os.symlink(target, os.path.join(s.path, "setup.log"))
+    with pytest.raises(OSError):
+        s.log("x")
+    assert target.read_text() == ""

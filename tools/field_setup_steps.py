@@ -185,6 +185,14 @@ SESSIONS_DIR = os.path.normpath(os.path.expanduser(os.environ.get("FIELD_SETUP_D
                                                 "field_setup"))
 
 
+def scp_path(path: str) -> str:
+    """path as scp from a laptop names it: relative to the home of the user who owns the
+    sessions (pi under sudo), or absolute when it isn't under that home."""
+    home = PI_HOME if os.geteuid() == 0 else os.path.expanduser("~")
+    rel = os.path.relpath(path, home)
+    return path if rel.startswith("..") else rel
+
+
 def hand_to_pi(path: str) -> None:
     """Under sudo, give pi the session folder and everything in it (and the sessions
     folder itself), so a later plain run can write it and pi's jobs can read it.
@@ -273,12 +281,14 @@ class Session:
         self.save()
 
     def log(self, text: str) -> None:
-        path = os.path.join(self.path, "setup.log")
-        new = not os.path.exists(path)
-        with open(path, "a") as f:
+        # Never through a symlink (root appends here under sudo, in a folder pi owns)
+        fd = os.open(os.path.join(self.path, "setup.log"),
+                     os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o644)
+        with os.fdopen(fd, "a") as f:
             f.write(f"{_now()} {text}\n")
-        if new:
-            hand_to_pi(self.path)
+        # Every command run is logged: under sudo, hand pi whatever was written since the
+        # last save, so a run killed now leaves nothing pi can't write (nothing as pi)
+        hand_to_pi(self.path)
 
 
 def _now() -> str:
@@ -1130,7 +1140,7 @@ def step_reference_photo(ctx: Context) -> StepResult:
         problems.append("it looks blurred (fogged window, or out of focus)")
     host = os.uname().nodename
     ui.say(f"  Saved as {path}")
-    ui.say(f"  To look at it on your laptop: scp {host}:{os.path.relpath(path, PI_HOME)} .")
+    ui.say(f"  To look at it on your laptop: scp {host}:{scp_path(path)} .")
     if problems:
         return StepResult("warn", "Check the photo: " + "; ".join(problems) + ". Fix it and repeat this step.", vals)
 
