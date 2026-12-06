@@ -1056,6 +1056,7 @@ def test_coverage_names_a_silent_mdot_instead_of_weak_lora(env):
     res = fs.step_coverage(ctx)
     assert res.status == "warn"
     assert "LoRa transceiver (mDot)" in res.message and "weak" not in res.message
+    assert "rely on cellular" in res.message                 # no site Wi-Fi configured
 
 
 def test_declining_the_rejoin_says_the_checks_are_of_the_current_link(env):

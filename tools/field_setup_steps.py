@@ -773,7 +773,9 @@ def step_coverage(ctx: Context) -> StepResult:
     if lora.get("mdot_answers") is False:
         return StepResult("warn", "Can't reach the LoRa transceiver (mDot), so LoRa wasn't tested here: "
                                   + MDOT_SILENT_HELP + "."
-                                  + (" The site Wi-Fi is seen." if any(v for v in wifi.values()) else ""), vals)
+                                  + (" The site Wi-Fi is seen." if any(v for v in wifi.values()) else
+                                     " No known Wi-Fi is good here either: the unit will rely on cellular."),
+                          vals)
     if any(v for v in wifi.values()):
         return StepResult("warn", "LoRa is weak here; the unit will send over the site Wi-Fi instead. "
                                   "A higher or more open spot may help LoRa.", vals)
