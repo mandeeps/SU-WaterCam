@@ -73,11 +73,13 @@ CONFIG_PATH = REPO / "config" / "camera_calibration.json"
 
 
 # --------------------------------------------------------------------------- capture
-def capture_one(path: Path, width: int, height: int, timeout_ms: int = 2000) -> bool:
-    """One still through rpicam-still. libcamera stack, not cv2.VideoCapture."""
-    cmd = ["rpicam-still", "-n", "-o", str(path),
-           "--width", str(width), "--height", str(height),
-           "-t", str(timeout_ms)]
+def capture_one(path: Path, width: int, height: int) -> bool:
+    """One still through rpicam-still. libcamera stack, not cv2.VideoCapture.
+
+    --immediate: rpicam-still's default settle-then-capture washes the photo
+    out on some units (#357), and the corners are lost in a white frame."""
+    cmd = ["rpicam-still", "-n", "--immediate", "-o", str(path),
+           "--width", str(width), "--height", str(height)]
     try:
         r = subprocess.run(cmd, capture_output=True, timeout=60)
     except FileNotFoundError:

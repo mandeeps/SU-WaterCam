@@ -204,3 +204,19 @@ def test_stream_videos_stops_its_background_servers(tmp_path):
         time.sleep(0.1)
     os.kill(pid, signal.SIGKILL)
     pytest.fail("stream_videos.sh left video.py running")
+
+
+def test_calibrate_node_stills_use_immediate(tmp_path):
+    # Default rpicam-still auto exposure washes the checkerboard out (#357).
+    import subprocess
+    pytest.importorskip("cv2")
+    from tools import calibrate_node
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen["cmd"] = cmd
+        return subprocess.CompletedProcess(cmd, 1, b"", b"")
+    with patch.object(calibrate_node.subprocess, "run", side_effect=fake_run):
+        calibrate_node.capture_one(tmp_path / "x.jpg", 2592, 1944)
+    assert seen["cmd"][0] == "rpicam-still"
+    assert "--immediate" in seen["cmd"] and "-t" not in seen["cmd"]
