@@ -232,6 +232,7 @@ def main(argv=None) -> int:
         for sig, h in saved.items():
             signal.signal(sig, h)
         sys.stdout, sys.stderr = out, err
+        fs._HANGUP.update(pending=None, signalled=None)     # a caller's later prompts are its own
 
 
 def _run(ui: fs.TerminalUI, args, bench: bool) -> int:

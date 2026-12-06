@@ -159,7 +159,8 @@ class TerminalUI:
             if not _HANGUP["signalled"] and self.hangup_grace_s:
                 time.sleep(self.hangup_grace_s)     # the handler raises Hangup in here
             if _HANGUP["signalled"] or isinstance(e, OSError):
-                raise Hangup(_HANGUP["signalled"] or "terminal lost") from None
+                _HANGUP["signalled"] = _HANGUP["signalled"] or "SIGHUP"   # EIO: the terminal is gone
+                raise Hangup(_HANGUP["signalled"]) from None
             raise Abort() from None
         answer = (answer or "").strip()
         if answer.lower() in ("q", "quit"):

@@ -1699,6 +1699,17 @@ def test_a_lost_terminal_is_a_hangup(monkeypatch, _clear_hangup):
     monkeypatch.setattr(fs.time, "sleep", lambda s: None)
     with pytest.raises(fs.Hangup):
         fs.TerminalUI(inp=eio, out=lambda t: None).ask("Ready?")
+    # and a clean-up prompt after it that sees plain EOF is a hangup too, not q
+    with pytest.raises(fs.Hangup):
+        fs.TerminalUI(inp=_eof, out=lambda t: None).ask("Put it back?")
+
+
+def test_main_leaves_no_hangup_behind(env, monkeypatch):
+    def fn(ctx):
+        os.kill(os.getpid(), sig.SIGHUP)
+    argv, sig = _one_step_setup(env, monkeypatch, fn)
+    assert cli.main(argv) == 129
+    assert fs._HANGUP == {"saving": 0, "pending": None, "signalled": None}
 
 
 def test_a_hangup_while_a_step_starts_still_notes_it(env, monkeypatch):
