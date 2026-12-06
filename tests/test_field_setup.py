@@ -1652,3 +1652,78 @@ def test_a_hangup_during_a_save_waits_until_the_file_is_in_place(env, monkeypatc
     monkeypatch.setattr(fs.json, "dump", real_dump)
     assert fs.Session.load(s.path).data["note"] == "before"
     assert not [n for n in os.listdir(s.path) if n.endswith(".tmp")]
+
+
+@pytest.fixture
+def _clear_hangup():
+    fs._HANGUP.update(pending=None, signalled=None)
+    yield
+    fs._HANGUP.update(pending=None, signalled=None)
+
+
+def _eof(prompt):
+    raise EOFError
+
+
+def test_end_of_input_followed_by_sighup_is_a_hangup_not_a_stop(monkeypatch, _clear_hangup):
+    """A dropped SSH session can give EOF just before its SIGHUP; taken as q, power at
+    the mount would read it as a deliberate stop (a planned power-off)."""
+    waited = []
+
+    def sleep(s):                                  # the SIGHUP arrives during the grace
+        waited.append(s)
+        fs.hangup("SIGHUP")
+    monkeypatch.setattr(fs.time, "sleep", sleep)
+    with pytest.raises(fs.Hangup):
+        fs.TerminalUI(inp=_eof, out=lambda t: None).ask("Ready?")
+    assert waited == [fs.TerminalUI.hangup_grace_s]
+
+
+def test_end_of_input_alone_is_still_a_stop(monkeypatch, _clear_hangup):
+    monkeypatch.setattr(fs.time, "sleep", lambda s: None)
+    with pytest.raises(fs.Abort):
+        fs.TerminalUI(inp=_eof, out=lambda t: None).ask("Ready?")
+
+
+def test_a_prompt_after_a_hangup_is_a_hangup_too(monkeypatch, _clear_hangup):
+    """A step's clean-up that asks something after the SIGHUP must not turn it into q."""
+    monkeypatch.setattr(fs.time, "sleep", lambda s: pytest.fail("no wait: the signal came already"))
+    fs._HANGUP["signalled"] = "SIGHUP"
+    with pytest.raises(fs.Hangup):
+        fs.TerminalUI(inp=_eof, out=lambda t: None).ask("Ready?")
+
+
+def test_a_lost_terminal_is_a_hangup(monkeypatch, _clear_hangup):
+    def eio(prompt):
+        raise OSError(5, "Input/output error")
+    monkeypatch.setattr(fs.time, "sleep", lambda s: None)
+    with pytest.raises(fs.Hangup):
+        fs.TerminalUI(inp=eio, out=lambda t: None).ask("Ready?")
+
+
+def test_a_hangup_while_a_step_starts_still_notes_it(env, monkeypatch):
+    """start_step's save can raise a held hangup: the note still says how the run ended."""
+    real = fs.Session.start_step
+
+    def start_step(self, step_id):
+        real(self, step_id)
+        raise fs.Hangup("SIGHUP")
+    monkeypatch.setattr(fs.Session, "start_step", start_step)
+    argv, _ = _one_step_setup(env, monkeypatch, lambda c: fs.StepResult("pass", "ok"))
+    assert cli.main(argv) == 129
+    assert fs.Session.latest_unfinished().data["running"]["ended"] == "SIGHUP"
+
+
+def test_a_hangup_while_a_bench_session_opens_is_closed_properly(env, monkeypatch):
+    real = fs.Session.save
+    calls = []
+
+    def save(self):
+        real(self)
+        calls.append(1)
+        if self.data.get("bench") and len(calls) == 2:      # the save marking it a bench run
+            raise fs.Hangup("SIGHUP")
+    monkeypatch.setattr(fs.Session, "save", save)
+    monkeypatch.setattr(fs, "BENCH_STEPS", [fs.Step("wiggle", "A", "Wiggle", lambda c: fs.StepResult("pass", "ok"))])
+    monkeypatch.setattr(fs, "BENCH_STEP_IDS", ["wiggle"])
+    assert cli.main(["--step", "wiggle"]) == 129

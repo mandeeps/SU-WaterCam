@@ -50,8 +50,8 @@ def run_step(ctx: fs.Context, step: fs.Step, number: Optional[int]) -> str:
     while True:
         ui.heading(f"Step {number} of {len(fs.STEPS)}: {step.title}" if number is not None else step.title)
         ui.can_skip = step.skippable
-        ctx.session.start_step(step.id)
         try:
+            ctx.session.start_step(step.id)
             result = step.fn(ctx)
         except fs.Abort:
             # Stopped on purpose (q): the resume note says so, not that it was cut short
@@ -221,6 +221,7 @@ def main(argv=None) -> int:
     ui.say("Type q at any prompt to stop, or s to skip the current step. Progress is saved;")
     ui.say("run this again to continue.")
     bench = args.step in fs.BENCH_STEP_IDS
+    fs._HANGUP.update(pending=None, signalled=None)
     saved = {sig: signal.getsignal(sig) for sig in (signal.SIGHUP, signal.SIGTERM)}
     out, err = sys.stdout, sys.stderr
     for sig in saved:
@@ -242,6 +243,13 @@ def _run(ui: fs.TerminalUI, args, bench: bool) -> int:
         return 1
     except (fs.Hangup, KeyboardInterrupt) as e:
         return 128 + {"SIGHUP": 1, "SIGTERM": 15}.get(getattr(e, "signame", ""), 2)
+    try:
+        return _work(ui, args, bench, session)
+    except (fs.Hangup, KeyboardInterrupt) as e:
+        return _ended(session, e)
+
+
+def _work(ui: fs.TerminalUI, args, bench: bool, session: fs.Session) -> int:
     if bench:
         session.data["bench"] = True
         session.save()
@@ -251,13 +259,6 @@ def _run(ui: fs.TerminalUI, args, bench: bool) -> int:
         # restart from here on is a power fault, not the power-off a stop may be for
         session.values.pop("stopped_after_mount")
         session.save()
-    try:
-        return _work(ui, args, bench, session)
-    except (fs.Hangup, KeyboardInterrupt) as e:
-        return _ended(session, e)
-
-
-def _work(ui: fs.TerminalUI, args, bench: bool, session: fs.Session) -> int:
     ctx = fs.Context(ui, session, dry_run=args.dry_run, upload=not args.no_upload)
     ui.say(f"Session folder: {session.path}")
 

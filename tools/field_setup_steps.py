@@ -90,11 +90,14 @@ class Hangup(BaseException):
         self.signame = signame
 
 
-_HANGUP: Dict[str, Any] = {"saving": 0, "pending": None}
+#: saving: saves in progress; pending: a hangup held until they end; signalled: the
+#: signal that ended the run, so a later prompt (in a step's clean-up) is a hangup too
+_HANGUP: Dict[str, Any] = {"saving": 0, "pending": None, "signalled": None}
 
 
 def hangup(signame: str) -> None:
     """Raise Hangup for a signal now, or, in the middle of a save, as soon as it ends."""
+    _HANGUP["signalled"] = signame
     if _HANGUP["saving"]:
         _HANGUP["pending"] = signame
         return
@@ -135,6 +138,9 @@ class TerminalUI:
         #: Set by field_setup.run_step: 's' at a prompt skips the step
         self.can_skip = False
 
+    #: How long end of input waits for a SIGHUP that may follow it
+    hangup_grace_s = 0.5
+
     def say(self, text: str = "") -> None:
         self._print(text)
 
@@ -146,7 +152,14 @@ class TerminalUI:
     def _ask(self, prompt: str) -> str:
         try:
             answer = self._input(prompt + " ")
-        except EOFError:
+        except (EOFError, OSError) as e:
+            # A dropped SSH session can show as end of input (or EIO) just before its
+            # SIGHUP: give the signal a moment, so the run ends as a hangup and not as
+            # a stop on purpose (q), which power at the mount reads as a planned power-off
+            if not _HANGUP["signalled"] and self.hangup_grace_s:
+                time.sleep(self.hangup_grace_s)     # the handler raises Hangup in here
+            if _HANGUP["signalled"] or isinstance(e, OSError):
+                raise Hangup(_HANGUP["signalled"] or "terminal lost") from None
             raise Abort() from None
         answer = (answer or "").strip()
         if answer.lower() in ("q", "quit"):
@@ -195,6 +208,8 @@ class ScriptedUI(TerminalUI):
     answers: a list, taken in order; or a dict from a piece of the prompt's text
     to the answer, where a prompt that matches nothing gets Enter (its default),
     which doesn't depend on how many warnings a unit happens to give."""
+
+    hangup_grace_s = 0      # running out of answers is a stop (q), with no signal to wait for
 
     def __init__(self, answers):
         self.answers = answers if isinstance(answers, dict) else list(answers)
