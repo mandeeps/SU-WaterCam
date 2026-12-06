@@ -264,7 +264,7 @@ class TestConfigLoading:
     def test_max_queue_depth_default(self, tmp_path):
         cfg_path = self._write_config(tmp_path)
         tx = IPTransmitter(config_path=cfg_path, queue_dir=str(tmp_path / "q"))
-        assert tx.max_queue_depth == 48
+        assert tx.max_queue_depth == 400
 
     def test_max_queue_age_days_default(self, tmp_path):
         cfg_path = self._write_config(tmp_path)

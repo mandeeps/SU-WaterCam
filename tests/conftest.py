@@ -486,7 +486,7 @@ def runtime_config(tmp_path):
             "retry_backoff_s": 0,
             "fallback_to_lora": False,
             "downlink_poll_interval_s": 60,
-            "max_queue_depth": 48,
+            "max_queue_depth": 400,
             "max_queue_age_days": 7,
         },
     }

@@ -77,7 +77,7 @@ Described in IP_TRANSMISSION "Configuration", except where noted.
 | `cellular_connection` | "Quectel" | |
 | `cellular_connect_timeout_s` | 90 | |
 | `wifi_grace_s` | 45 | |
-| `max_queue_depth` | 48 | Template only; not in IP_TRANSMISSION |
+| `max_queue_depth` | 400 | Template only; not in IP_TRANSMISSION |
 | `max_queue_age_days` | 7 | Template only; not in IP_TRANSMISSION |
 | `downlink_poll_interval_s` | 60 | **Reserved:** for deployments without Tailscale, where the node polls the server for commands. Nothing reads it yet. |
 

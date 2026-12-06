@@ -161,7 +161,7 @@ SETTINGS: List[Setting] = [
     S("wifi_grace_s", 45, "Wait for the server over WiFi before cellular", section="ip_upload", settable=False, readers=("transmit_ip",), in_template=True),
     S("downlink_poll_interval_s", 60, "Reserved: polling the server for commands, for deployments without Tailscale",
       section="ip_upload", settable=False, readers=(), status=RESERVED, in_template=True),
-    S("max_queue_depth", 48, "IP upload queue depth", section="ip_upload", settable=False, readers=("transmit_ip",), in_template=True),
+    S("max_queue_depth", 400, "IP upload queue depth (about a week at 2 readings an hour)", section="ip_upload", settable=False, readers=("transmit_ip",), in_template=True),
     S("max_queue_age_days", 7.0, "IP upload queue age limit", section="ip_upload", settable=False, readers=("transmit_ip",),
       template=7, in_template=True),
 

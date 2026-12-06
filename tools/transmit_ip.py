@@ -325,7 +325,7 @@ class IPTransmitter:
         self.retry_attempts: int = max(1, _coerce_int(cfg.get("retry_attempts"), 3))
         self.retry_backoff_s: float = _coerce_float(cfg.get("retry_backoff_s"), 2.0)
         self.fallback_to_lora: bool = cfg.get("fallback_to_lora", True)
-        self.max_queue_depth: int = max(1, _coerce_int(cfg.get("max_queue_depth"), 48))
+        self.max_queue_depth: int = max(1, _coerce_int(cfg.get("max_queue_depth"), 400))
         self.max_queue_age_days: float = max(0.0, _coerce_float(cfg.get("max_queue_age_days"), 7.0))
         # Transport order LoRa -> WiFi -> cellular: skip the IP uplink while
         # the mDot is joined, and use the named NetworkManager connection only
