@@ -38,10 +38,11 @@ normal timeout, not the wake-long wait, once backoff, brownout or budget applies
 
 State: data/cellular_health.json on the card, so it carries across wakes.
 """
+import math
 import os
 import subprocess
 import time
-from typing import Dict, NamedTuple, Optional
+from typing import Dict, NamedTuple, Optional, Tuple
 
 STATE_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                           "data", "cellular_health.json")
@@ -49,6 +50,12 @@ BACKOFF_AFTER = 2
 SKIP_AFTER = 6
 DAILY_BUDGET_S = 20 * 60
 DATA_CAP_BYTES = 450_000_000
+# Downlink 1B 9B NN raises the cap after a SIM top-off: NN is the SIM's total volume in
+# 500 MB blocks (1NCE's lifetime SIM is one block; each top-off adds one), and the cap is
+# 90% of it, as the default 450 MB is of 500 MB. Raise-only, at most MAX_SIM_BLOCKS.
+SIM_BLOCK_MB = 500
+CAP_FRACTION = 0.9
+MAX_SIM_BLOCKS = 20             # 10 GB: catches a garbled byte, far above any plan in use
 #: Past the data cap: routine bring-ups a day until one delivers a reading
 CAP_TRIES_PER_DAY = 3
 #: get_throttled: 0 = under-voltage now, 16 = under-voltage since boot
@@ -154,15 +161,49 @@ def _daily_budget_s(get_param=None) -> float:
     return DAILY_BUDGET_S
 
 
+def _cap_mb_or_none(v) -> Optional[float]:
+    """A usable cellular_data_cap_mb value, else None (the default applies)."""
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0:
+        return float(v)
+    return None
+
+
 def _data_cap_bytes() -> int:
     try:
         from tools.transmit_ip import _load_ip_config
-        v = _load_ip_config(None).get("cellular_data_cap_mb")
-        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+        v = _cap_mb_or_none(_load_ip_config(None).get("cellular_data_cap_mb"))
+        if v is not None:
             return int(v * 1_000_000)
     except Exception:   # noqa: BLE001
         pass
     return DATA_CAP_BYTES
+
+
+def raise_data_cap(blocks, config_path: Optional[str] = None) -> Tuple[bool, str]:
+    """Downlink 1B 9B: set ip_upload.cellular_data_cap_mb to 90% of a SIM of `blocks`
+    x 500 MB, only if that raises the cap now in force. (applied, message); never raises."""
+    if not isinstance(blocks, int) or isinstance(blocks, bool) or not 1 <= blocks <= MAX_SIM_BLOCKS:
+        return False, f"data cap: {blocks!r} SIM blocks is outside 1-{MAX_SIM_BLOCKS}; not changed"
+    new_mb = int(blocks * SIM_BLOCK_MB * CAP_FRACTION)
+    try:
+        from tools import config_io
+        from tools import transmit_ip
+        path = config_path or transmit_ip._DEFAULT_CONFIG_PATH
+        with config_io.locked(path):
+            cfg = config_io.read_json(path)
+            ip = cfg.setdefault("ip_upload", {})
+            if not isinstance(ip, dict):
+                return False, "data cap: ip_upload in runtime_config.json is not an object; not changed"
+            cur = _cap_mb_or_none(ip.get("cellular_data_cap_mb"))
+            cur = DATA_CAP_BYTES / 1e6 if cur is None else cur
+            if new_mb <= cur:
+                return False, (f"data cap: {new_mb} MB ({blocks} x {SIM_BLOCK_MB} MB SIM) would not raise "
+                               f"the cap of {cur:.0f} MB; not changed")
+            ip["cellular_data_cap_mb"] = new_mb
+            config_io.write_json(path, cfg)
+    except Exception as e:      # noqa: BLE001 - a command must never crash the wake
+        return False, f"data cap: could not write runtime_config.json ({e}); not changed"
+    return True, f"data cap raised from {cur:.0f} MB to {new_mb} MB ({blocks} x {SIM_BLOCK_MB} MB SIM)"
 
 
 def _cap_reason() -> str:

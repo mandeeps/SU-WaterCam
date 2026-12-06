@@ -1041,6 +1041,7 @@ DOWNLINK_CODE_LENGTHS: Dict[str, int] = {
     "18 98": 1,    # remote debug session: NN x 10 min, 0 = end (docs/REMOTE_DEBUG_SESSION.md)
     "18 99": 1,    # the same session over WiFi only, never cellular
     "18 9A": 1,    # the same session over WiFi if a known network answers, else cellular
+    "1B 9B": 1,    # cellular data cap: SIM total in 500 MB blocks, cap = 90% of it, raise-only (tools/cellular_health.py)
     "1A 9A": 2,    # session action: id u8 (1-255), action u8 (1 status check); remote debug sessions only
     "21 91": 1,    # emergency on for HH hours (00 = emergency_max_hours)
     "50 01": 0,    # status request: the ack is the node's status reply
@@ -1338,6 +1339,18 @@ def apply_downlink_command(
                 import gps_window
             gps_window.request()
             applied.append("gps_fix_requested")
+
+        elif code == "1B 9B":  # cellular data cap, after a SIM top-off: SIM total in 500 MB blocks
+            try:
+                from tools import cellular_health
+            except ImportError:
+                import cellular_health
+            ok, msg = cellular_health.raise_data_cap(payload_bytes[0])
+            logger.info("%s", msg)
+            if ok:
+                applied.append(f"cellular_data_cap_mb={payload_bytes[0] * cellular_health.SIM_BLOCK_MB * 9 // 10}")
+            else:
+                skipped.append(code)
 
         elif code == "19 9A":  # orientation reference reset, after re-georeferencing
             try:

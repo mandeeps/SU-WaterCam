@@ -1,4 +1,5 @@
 """tools/cellular_health.py: backoff, brownout guard and daily budget for cellular-only wakes."""
+import json
 from unittest.mock import patch
 
 import pytest
@@ -336,3 +337,72 @@ def test_missing_or_corrupt_counter_is_zero(boot, usage_file):
     usage_file.write_text("{not json")
     p = ch.policy()
     assert p.try_cellular and "cap" not in p.reason
+
+
+# --- 1B 9B: raising the data cap after a SIM top-off -------------------------
+
+@pytest.fixture
+def runtime_cfg(tmp_path, monkeypatch):
+    from tools import transmit_ip
+    p = tmp_path / "runtime_config.json"
+    p.write_text(json.dumps({"area_threshold": 10, "ip_upload": {"enabled": True}}))
+    monkeypatch.setattr(transmit_ip, "_DEFAULT_CONFIG_PATH", str(p))
+    return p
+
+
+def _cap(p):
+    return json.loads(p.read_text())["ip_upload"].get("cellular_data_cap_mb")
+
+
+def test_one_top_off_raises_the_cap_to_900_and_lifts_the_block(boot, usage_file, runtime_cfg, monkeypatch):
+    usage_file.write_text('{"total_bytes": 451000000}')
+    monkeypatch.setattr(ch, "_today", lambda: "2026-12-06")
+    ch.record_start()
+    ch.record_attempt(True, 30.0)
+    assert not ch.policy().try_cellular                         # capped, today's connection made
+    ok, msg = ch.raise_data_cap(2)                               # SIM: 2 x 500 MB
+    assert ok and "450 MB to 900 MB" in msg
+    assert _cap(runtime_cfg) == 900
+    assert json.loads(runtime_cfg.read_text())["area_threshold"] == 10     # the rest kept
+    p = ch.policy()
+    assert p.try_cellular and p.long_wait and p.reason == ""    # the next wake is uncapped
+
+
+def test_the_cap_is_only_raised(runtime_cfg):
+    assert ch.raise_data_cap(1) == (False, ch.raise_data_cap(1)[1])        # 450 = the default
+    assert _cap(runtime_cfg) is None
+    assert ch.raise_data_cap(3)[0] and _cap(runtime_cfg) == 1350
+    ok, msg = ch.raise_data_cap(2)                               # 900 < 1350
+    assert not ok and "would not raise" in msg and _cap(runtime_cfg) == 1350
+    assert not ch.raise_data_cap(3)[0]                           # a repeat changes nothing
+
+
+def test_absurd_values_are_refused(runtime_cfg):
+    for bad in (0, ch.MAX_SIM_BLOCKS + 1, 255, True, 2.0, "2", None):
+        ok, msg = ch.raise_data_cap(bad)
+        assert not ok and "not changed" in msg, bad
+    assert _cap(runtime_cfg) is None
+    assert ch.raise_data_cap(ch.MAX_SIM_BLOCKS)[0]
+    assert _cap(runtime_cfg) == ch.MAX_SIM_BLOCKS * 450
+
+
+def test_a_hand_set_cap_counts_as_the_one_in_force(runtime_cfg):
+    runtime_cfg.write_text(json.dumps({"ip_upload": {"cellular_data_cap_mb": 1000}}))
+    assert not ch.raise_data_cap(2)[0]                           # 900 < 1000
+    assert ch.raise_data_cap(3)[0] and _cap(runtime_cfg) == 1350
+    runtime_cfg.write_text(json.dumps({"ip_upload": {"cellular_data_cap_mb": "junk"}}))
+    assert ch.raise_data_cap(2)[0] and _cap(runtime_cfg) == 900   # unusable value: the default applied
+
+
+def test_no_config_file_is_not_created(tmp_path, monkeypatch):
+    from tools import transmit_ip
+    p = tmp_path / "runtime_config.json"
+    monkeypatch.setattr(transmit_ip, "_DEFAULT_CONFIG_PATH", str(p))
+    ok, msg = ch.raise_data_cap(2)
+    assert not ok and "could not write" in msg and not p.exists()
+
+
+def test_a_non_object_ip_upload_is_left_alone(runtime_cfg):
+    runtime_cfg.write_text(json.dumps({"ip_upload": [1, 2]}))
+    assert not ch.raise_data_cap(2)[0]
+    assert json.loads(runtime_cfg.read_text())["ip_upload"] == [1, 2]

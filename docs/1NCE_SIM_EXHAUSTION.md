@@ -146,6 +146,17 @@ journalctl -u tailscaled --since "30 days ago" | grep -i "update\|upgrade\|downl
 | Verify cellular route metric | `sudo nmcli con mod Quectel ipv4.route-metric 100` |
 | Avoid `apt upgrade` / `rpi-update` over SSH on cellular | Do package updates only when device is on a wired/WiFi connection |
 
+## After a top-off: raising the node's data cap
+
+The node stops routine cellular use at `ip_upload.cellular_data_cap_mb` (default
+450 MB, 90% of the 500 MB SIM), counted in `data/cellular_usage.json`. Past it, only
+emergency and server-requested uploads, plus one short routine try a day, use cellular.
+After topping off the SIM, send downlink `1B 9B NN`, where NN is the SIM's total
+volume in 500 MB blocks (one top-off: `02`). The node sets the cap to 90% of it
+(900 MB for `02`). The node refuses a value that would not raise the cap in force, or one
+outside 1-20. A capped unit picks the command up when its day's upload is delivered,
+or in a remote debug session (`18 98`), which uses cellular past the cap.
+
 ---
 
 ## Related documents
