@@ -1774,3 +1774,27 @@ def test_a_full_card_doesnt_turn_the_hangup_exit_into_a_traceback(env, monkeypat
         os.kill(os.getpid(), sig.SIGHUP)
     argv, sig = _one_step_setup(env, monkeypatch, fn)
     assert cli.main(argv) == 129
+
+
+def test_signals_during_the_close_dont_cut_it_short(env, monkeypatch):
+    """Ctrl-C, then a second Ctrl-C or the connection dropping while the run closes
+    (GLM review of 7adb1e8): the close finishes and the handlers are put back."""
+    import signal as _signal
+    real_log = fs.Session.log
+    sent = []
+
+    def log(self, text):
+        if text.startswith("ended by") and not sent:
+            sent.append(1)
+            os.kill(os.getpid(), _signal.SIGINT)
+            os.kill(os.getpid(), _signal.SIGHUP)
+        real_log(self, text)
+    monkeypatch.setattr(fs.Session, "log", log)
+
+    def fn(ctx):
+        raise KeyboardInterrupt
+    argv, _ = _one_step_setup(env, monkeypatch, fn)
+    before = {s: _signal.getsignal(s) for s in (_signal.SIGINT, _signal.SIGHUP, _signal.SIGTERM)}
+    assert cli.main(argv) == 130
+    assert os.path.exists(os.path.join(fs.Session.latest_unfinished().path, "summary.txt"))
+    assert {s: _signal.getsignal(s) for s in before} == before

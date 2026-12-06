@@ -175,6 +175,10 @@ def _ended(session: fs.Session, e: BaseException) -> int:
     """Close a run ended by a hangup, SIGTERM or Ctrl-C: save, log and hand to pi; no
     questions (nobody may be there to answer). The exit status of the signal."""
     name = getattr(e, "signame", "Ctrl-C")
+    # A second Ctrl-C, or a hangup after a Ctrl-C, must not cut the close short
+    # (main puts the handlers back)
+    for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
+        signal.signal(sig, signal.SIG_IGN)
 
     def log(text: str) -> None:
         try:
@@ -243,9 +247,9 @@ def main(argv=None) -> int:
     ui.say("run this again to continue.")
     bench = args.step in fs.BENCH_STEP_IDS
     fs._HANGUP.update(pending=None, signalled=None)
-    saved = {sig: signal.getsignal(sig) for sig in (signal.SIGHUP, signal.SIGTERM)}
+    saved = {sig: signal.getsignal(sig) for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT)}
     out, err = sys.stdout, sys.stderr
-    for sig in saved:
+    for sig in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(sig, _on_signal(ui))
     try:
         return _run(ui, args, bench)
