@@ -281,8 +281,8 @@ everything that needs the box in hand comes before it is fixed in place:
 | A. Before mounting | 0 | Start: hold the unit awake (`hold_awake`, `ticktalk` stopped and disabled), record the setup network | 0 |
 | | 1 | Check the node (`initial_health_check.py`, throttle flags) | 1 |
 | | 2 | New site or new angle: back up, then clear GPS home, flood baseline, orientation reference | 2 |
-| | 3 | Power wiggle test: 60 s watching the Witty Pi output, throttle flags and restarts | 5 (moved before mounting: tugging and tilting needs the box in hand) |
-| | 4 | Magnetometer, at a clean spot, then a log check | 3 |
+| | (bench) | Power wiggle test: 60 s watching the Witty Pi output, throttle flags and restarts | 5; moved to the bench in 2026-12 (`--step wiggle`), so the steps after it are numbered one lower in field_setup.py |
+| | 4 | Magnetometer, at a clean spot and before tightening (skipped if the unit is already fixed), then a log check | 3 |
 | | 5 | Signal at the chosen spot: LoRa health, site Wi-Fi seen | 6 (a first look, so a unit isn't mounted out of range) |
 | B. Mounting | 6 | Mount and record (height, heading, pole, magnetic sources, RTK camera position); pose reference reset | 4 |
 | C. Final position | 7 | Connectivity: LoRa sub-band rejoin and 3 health checks, site Wi-Fi, cellular | 6 |

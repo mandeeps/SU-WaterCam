@@ -8,7 +8,7 @@ serial console:
 
 It walks through the field procedure (docs/FIELD_DEPLOYMENT_GUIDE.md Phase 2,
 docs/SETUP_MODE_DESIGN.md section 8) in the order you handle the unit:
-A. before mounting (power wiggle test, compass calibration, signal check),
+A. before mounting (health check, compass calibration, signal check),
 B. mounting, C. at the final position (connectivity, reference photo, first
 capture, back on the schedule). Each step checks something or changes
 something, says plainly whether it passed, and what to do if not.
@@ -20,7 +20,8 @@ stop; it then offers to put the unit back on its schedule.
 
 Options:
     --dry-run       check everything, change nothing (says what it would do)
-    --step NAME     run one step (see --list), e.g. --step reference_photo
+    --step NAME     run one step (see --list), e.g. --step reference_photo; the bench
+                    checks before the trip run this way too: --step wiggle
     --list          the steps, in order
     --new           start a new session instead of continuing the last one
     --no-upload     don't send the reference photo and calibration to the server
@@ -33,6 +34,7 @@ import argparse
 import json
 import os
 import sys
+from typing import Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import field_setup_steps as fs  # noqa: E402
@@ -40,25 +42,41 @@ import field_setup_steps as fs  # noqa: E402
 MARK = {"pass": "[ OK ]", "warn": "[WARN]", "fail": "[FAIL]", "skip": "[SKIP]"}
 
 
-def run_step(ctx: fs.Context, step: fs.Step, number: int) -> str:
-    """Run one step until it passes, or the person moves on; its final status."""
+def run_step(ctx: fs.Context, step: fs.Step, number: Optional[int]) -> str:
+    """Run one step until it passes, or the person moves on; its final status.
+    number: its place in the site sequence (None for a bench check)."""
     ui = ctx.ui
     while True:
-        ui.heading(f"Step {number} of {len(fs.STEPS)}: {step.title}")
+        ui.heading(f"Step {number} of {len(fs.STEPS)}: {step.title}" if number is not None else step.title)
+        ui.can_skip = step.skippable
         try:
             result = step.fn(ctx)
         except fs.Abort:
             raise
+        except fs.Skip:
+            result = fs.StepResult("skip", "Skipped (s at a prompt).")
         except Exception as e:  # noqa: BLE001 - a bug in one step must not end the session
             result = fs.StepResult("fail", f"The step stopped with an error: {e}")
+        finally:
+            ui.can_skip = False
         ctx.session.record(step.id, result)
         ctx.session.log(f"{step.id}: {result.status}: {result.message}")
         ui.say(f"{MARK[result.status]} {result.message}")
         if result.status in ("pass", "skip"):
             return result.status
-        # A warning carries on unless asked to repeat; a failure repeats unless told to carry on
+        # A warning carries on unless asked to repeat; a failure repeats unless told to carry on.
+        # c keeps the result (a failure is offered again when the session is resumed);
+        # s records the step as skipped, so it isn't
         default = "c" if result.status == "warn" else "r"
-        choice = ui.ask("  r = repeat this step, c = carry on, q = stop here.", default=default).lower()
+        choice = ui.ask("  r = repeat this step, c = carry on"
+                        + (", s = skip it (not offered again)" if step.skippable else "")
+                        + ", q = stop here.", default=default).lower()
+        if choice.startswith("s") and step.skippable:
+            skipped = fs.StepResult("skip", f"Skipped after: {result.message}")
+            ctx.session.record(step.id, skipped)
+            ctx.session.log(f"{step.id}: skip: {skipped.message}")
+            ui.say(f"{MARK['skip']} {skipped.message}")
+            return "skip"
         if choice.startswith("c"):
             return result.status
 
@@ -89,7 +107,7 @@ def pick_session(ui: fs.TerminalUI, args) -> fs.Session:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Guided installation of a HazMapper unit at its site.")
     ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--step", choices=fs.STEP_IDS)
+    ap.add_argument("--step", choices=fs.STEP_IDS + fs.BENCH_STEP_IDS)
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--new", action="store_true")
     ap.add_argument("--no-upload", action="store_true")
@@ -102,6 +120,9 @@ def main(argv=None) -> int:
     if args.list:
         for i, s in enumerate(fs.STEPS):
             print(f"{i:2d}. {s.id:16s} {s.title}  (phase {s.phase})")
+        print("Bench checks, before the trip (--step NAME):")
+        for s in fs.BENCH_STEPS:
+            print(f"    {s.id:16s} {s.title}")
         return 0
 
     if args.answers:
@@ -117,7 +138,8 @@ def main(argv=None) -> int:
         ui = fs.TerminalUI()
 
     ui.say("HazMapper field setup" + ("  -- DRY RUN: checks only, nothing on the unit is changed" if args.dry_run else ""))
-    ui.say("Type q at any prompt to stop. Progress is saved; run this again to continue.")
+    ui.say("Type q at any prompt to stop, or s to skip the current step. Progress is saved;")
+    ui.say("run this again to continue.")
     try:
         session = pick_session(ui, args)
     except fs.Abort:
@@ -125,7 +147,7 @@ def main(argv=None) -> int:
     ctx = fs.Context(ui, session, dry_run=args.dry_run, upload=not args.no_upload)
     ui.say(f"Session folder: {session.path}")
 
-    steps = [s for s in fs.STEPS if s.id == args.step] if args.step else fs.STEPS
+    steps = [s for s in fs.STEPS + fs.BENCH_STEPS if s.id == args.step] if args.step else fs.STEPS
     try:
         phase = None
         for step in steps:
@@ -135,7 +157,7 @@ def main(argv=None) -> int:
             if step.phase != phase and not args.step:
                 phase = step.phase
                 ui.heading(fs.PHASES[phase])
-            run_step(ctx, step, fs.STEP_IDS.index(step.id))
+            run_step(ctx, step, fs.STEP_IDS.index(step.id) if step.id in fs.STEP_IDS else None)
         if not args.step and "finish" in session.data["steps"]:
             session.data["finished"] = fs._now()
             session.save()

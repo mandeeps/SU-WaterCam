@@ -178,10 +178,11 @@ def test_wiggle_fails_on_a_dip_and_passes_when_steady(env, monkeypatch):
     assert r.status == "fail" and "4.52" in r.message
 
 
-def test_power_at_the_mount_catches_a_restart_since_the_wiggle_test(env):
+def test_power_at_the_mount_catches_a_restart_since_setup_started(env):
     (env / "wittyPi.log").write_text("System starts up\n")
-    ctx, _ = ctx_for([], FakeRunner(NODE))
-    ctx.session.values.update(restarts_before_mount=1, wiggle_boot_id=fs.boot_id())
+    ctx, _ = ctx_for(["y"], FakeRunner(NODE))
+    fs.step_start(ctx)                              # the baseline: one restart logged, this boot
+    assert ctx.session.values["restarts_before_mount"] == 1
     assert fs.step_power_mount(ctx).status == "pass"
     (env / "wittyPi.log").write_text("System starts up\nSystem starts up\n")
     assert fs.step_power_mount(ctx).status == "fail"
@@ -189,11 +190,11 @@ def test_power_at_the_mount_catches_a_restart_since_the_wiggle_test(env):
 
 def test_magnetometer_reads_the_last_calibration_status(env):
     runner = FakeRunner([("--mode log", "cal=2/3/3/2\ncal=3/3/2/3\n", 124)] + NODE)
-    ctx, _ = ctx_for([""], runner)
+    ctx, _ = ctx_for(["y", ""], runner)              # still loose; at a clear spot
     r = fs.step_magnetometer(ctx)
     assert r.status == "pass" and r.values["imu_cal"] == {"sys": 3, "gyro": 3, "accel": 2, "mag": 3}
     runner = FakeRunner([("--mode log", "cal=3/3/3/1\n", 124)] + NODE)
-    ctx, _ = ctx_for([""], runner)
+    ctx, _ = ctx_for(["y", ""], runner)
     assert fs.step_magnetometer(ctx).status == "warn"
 
 
@@ -504,8 +505,7 @@ def test_a_full_dry_run_rehearsal_changes_nothing(env, monkeypatch):
     monkeypatch.setattr(fs.Context, "__init__", init)
     answers = ["y",                         # start: that's my hotspot
                "n",                         # not a new site
-               "",                          # wiggle: Enter
-               "",                          # magnetometer: at a clear spot
+               "y", "",                     # magnetometer: still loose, at a clear spot
                "",                          # coverage: at the spot
                "", "2.5", "45", "wood post", "", "n",   # mount
                "y", "y",                    # connectivity: rejoin, cellular
@@ -1024,3 +1024,81 @@ def test_cellular_mtu_left_alone_at_1500_already_set_or_unmeasured(env):
         ctx, ui = ctx_for([], runner)
         fs._set_cellular_mtu(ctx, ui, "Quectel", out)
         assert not runner.ran("gsm.mtu 1"), (setting, out)
+
+
+# ── step order and skipping (007, 2026-12-06) ───────────────────────────────
+
+def test_the_wiggle_test_is_a_bench_check_not_a_site_step(env):
+    assert "wiggle" not in fs.STEP_IDS and "wiggle" in fs.BENCH_STEP_IDS
+    assert fs.STEP_IDS.index("magnetometer") < fs.STEP_IDS.index("mount")
+
+
+def test_the_wiggle_test_runs_on_its_own_with_step(env, monkeypatch):
+    monkeypatch.setattr(fs, "WIGGLE_S", 0.05)
+    runner = FakeRunner(NODE)
+    real_init = fs.Context.__init__
+    monkeypatch.setattr(fs.Context, "__init__", lambda self, ui, session, **kw: real_init(
+        self, ui, session, **dict(kw, runner=runner)))
+    f = env / "answers.txt"
+    f.write_text("\n")
+    assert cli.main(["--dry-run", "--step", "wiggle", "--answers", str(f)]) == 0
+    session = fs.Session.load(sorted((env / "field_setup").iterdir())[-1])
+    assert session.data["steps"]["wiggle"]["status"] == "pass"
+
+
+def test_a_secured_unit_skips_the_compass_calibration(env):
+    runner = FakeRunner(NODE)
+    ctx, ui = ctx_for(["n"], runner)                # not loose any more
+    r = fs.step_magnetometer(ctx)
+    assert r.status == "skip" and "before tightening" in r.message
+    assert not runner.ran("bno055_calibration.py")
+    assert any("loose" in line and "tightened" in line for line in ui.output)
+
+
+def _step(fn, skippable=True):
+    return fs.Step("demo", "A", "Demo", fn, skippable=skippable)
+
+
+def test_s_at_a_prompt_skips_the_step_and_resume_doesnt_offer_it_again(env):
+    def needs_the_spot(ctx):
+        ctx.ui.pause("  Press Enter when you are there.")
+        return fs.StepResult("pass", "done")
+    ctx, _ = ctx_for(["s"], FakeRunner(NODE))
+    assert cli.run_step(ctx, _step(needs_the_spot), 1) == "skip"
+    assert ctx.session.data["steps"]["demo"]["status"] == "skip"
+    assert ctx.ui.can_skip is False                 # only while the step runs
+
+
+def test_s_after_a_failure_records_a_skip(env):
+    ctx, ui = ctx_for(["s"], FakeRunner(NODE))
+    assert cli.run_step(ctx, _step(lambda c: fs.StepResult("fail", "no signal")), 1) == "skip"
+    st = ctx.session.data["steps"]["demo"]
+    assert st["status"] == "skip" and "no signal" in st["message"]
+    assert any("s = skip it" in line for line in ui.output)
+
+
+def test_start_and_finish_cant_be_skipped(env):
+    assert {s.id for s in fs.STEPS if not s.skippable} == {"start", "finish"}
+    seen = []
+
+    def asks(ctx):
+        seen.append(ctx.ui.ask("  What is it mounted on?"))
+        return fs.StepResult("fail", "x")
+    ctx, ui = ctx_for(["s", "c"], FakeRunner(NODE))
+    assert cli.run_step(ctx, _step(asks, skippable=False), 0) == "fail"
+    assert seen == ["s"]                            # an answer, not a skip
+    assert not any("s = skip it" in line for line in ui.output)
+
+
+def test_finish_removes_the_bench_unit_marker(env, monkeypatch):
+    flag = env / "bench-unit"
+    flag.write_text("")
+    monkeypatch.setattr(fs, "BENCH_FLAG", str(flag))
+    wittypi = env / "wittypi"
+    wittypi.mkdir()
+    monkeypatch.setattr(fs, "WITTYPI_DIR", str(wittypi))
+    runner = FakeRunner(NODE)
+    ctx, _ = ctx_for(["n"], runner)
+    fs.step_finish(ctx)
+    assert runner.ran(f"sudo rm -f {flag}")
+    assert [c for c in ctx.session.data["changes"] if "bench-unit" in c["what"]]
