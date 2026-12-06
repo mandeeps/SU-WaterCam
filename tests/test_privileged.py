@@ -68,6 +68,8 @@ def test_another_user_keeps_their_own_sessions():
 def test_a_leftover_tmp_file_doesnt_stop_saving(tmp_path, monkeypatch):
     """A run killed mid-save under sudo leaves a root-owned session.json.tmp,
     which pi can't open for writing; it is removed first (pi owns the folder)."""
+    if os.geteuid() == 0:
+        pytest.skip("root can write a 0400 file: nothing to show")
     monkeypatch.setattr(fs, "SESSIONS_DIR", str(tmp_path / "field_setup"))
     s = fs.Session.new()
     tmp = os.path.join(s.path, "session.json.tmp")
@@ -99,3 +101,32 @@ def test_a_session_saved_as_pi_changes_no_owner(tmp_path, monkeypatch):
     monkeypatch.setattr(fs.os, "geteuid", lambda: 1000)
     monkeypatch.setattr(fs.os, "chown", lambda *a, **k: pytest.fail("chown as pi"))
     fs.Session.new().save()
+
+
+def test_saving_leaves_no_temporary_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(fs, "SESSIONS_DIR", str(tmp_path / "field_setup"))
+    s = fs.Session.new()
+    s.save()
+    s.save()
+    assert sorted(os.listdir(s.path)) == ["session.json"]
+    assert os.stat(os.path.join(s.path, "session.json")).st_mode & 0o777 == 0o644
+
+
+def test_two_runs_saving_the_same_session_at_once_dont_crash(tmp_path, monkeypatch):
+    """After a dropped connection the old run may still be alive when the new one
+    resumes the same session: B saves while A is half way through its save."""
+    monkeypatch.setattr(fs, "SESSIONS_DIR", str(tmp_path / "field_setup"))
+    a = fs.Session.new()
+    b = fs.Session.load(a.path)
+    real_dump = fs.json.dump
+    nested = {"done": False}
+
+    def dump(obj, f, **kw):
+        if not nested["done"]:
+            nested["done"] = True
+            b.save()                            # B's whole save, inside A's
+        real_dump(obj, f, **kw)
+    monkeypatch.setattr(fs.json, "dump", dump)
+    a.data["values"]["from"] = "a"
+    a.save()
+    assert fs.Session.load(a.path).values["from"] == "a"

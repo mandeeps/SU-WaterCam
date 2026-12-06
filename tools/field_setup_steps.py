@@ -244,14 +244,22 @@ class Session:
         return None
 
     def save(self) -> None:
-        tmp = os.path.join(self.path, "session.json.tmp")
+        # A temporary file of its own each time: one left by a killed run (perhaps
+        # root's, under sudo) is never written into, and two runs saving at once
+        # (an old one still alive after the connection dropped) don't share one
+        import tempfile
+        fd, tmp = tempfile.mkstemp(dir=self.path, prefix="session.json.", suffix=".tmp")
         try:
-            os.remove(tmp)      # one left by a killed run, perhaps root's: never written into
-        except FileNotFoundError:
-            pass
-        with open(tmp, "w") as f:
-            json.dump(self.data, f, indent=2, default=str)
-        os.replace(tmp, os.path.join(self.path, "session.json"))
+            os.fchmod(fd, 0o644)
+            with os.fdopen(fd, "w") as f:
+                json.dump(self.data, f, indent=2, default=str)
+            os.replace(tmp, os.path.join(self.path, "session.json"))
+        except BaseException:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
         hand_to_pi(self.path)
 
     @property
