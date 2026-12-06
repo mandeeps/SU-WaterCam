@@ -1755,7 +1755,9 @@ def lift_link_mtu(iface: str = "wwan0", mtu: int = MTU_PROBE_SIZES[0]) -> int:
 
 def probe_path_mtu(iface: str = "wwan0", host: str = "1.1.1.1") -> Optional[int]:
     """The largest of MTU_PROBE_SIZES that reaches `host` through `iface` with
-    "don't fragment" set; None if none does (no link, or ICMP blocked). A path
+    "don't fragment" set; None if none does (no link, or ICMP blocked). Sizes
+    above the link's own MTU fail on the unit, so the answer is at most the
+    link's MTU: call lift_link_mtu first to measure the path itself. A path
     that carries less than the link's MTU drops the larger packets without an
     error, which stalls TLS and SSH key exchanges (#377). A few KB of data."""
     for mtu in MTU_PROBE_SIZES:

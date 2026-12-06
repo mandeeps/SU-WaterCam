@@ -801,13 +801,23 @@ def _cellular_test_code(conn: str) -> str:
             "    print('link_mtu', (up and t.lift_link_mtu()) or 0)\n"
             "    print('mtu', (up and t.probe_path_mtu()) or 0)\n"
             "finally:\n"
-            "    if before and t.link_mtu() != before:\n"
-            "        t.set_link_mtu('wwan0', before)\n"
+            "    if before and t.link_mtu() != before and not t.set_link_mtu('wwan0', before):\n"
+            "        print('link MTU not restored:', t.link_mtu())\n"
             "    try:\n"
             f"        t.cellular_down({conn!r})\n"
             "    except Exception as e:\n"
             "        print('cellular may still be up:', e)\n"
             "print('reachable' if ok else ('up' if up else 'down'))")
+
+
+def _warn_cellular_left_up(ui, conn: str, out: str) -> None:
+    """Warnings from the cellular test's output (_cellular_test_code)."""
+    if "cellular may still be up" not in out:
+        return
+    ui.say(f"  Warning: '{conn}' could not be taken down and may still be using data.")
+    if "link MTU not restored" in out:
+        ui.say("  Warning: its link is still at the test's MTU of 1500, above the path's: TLS and SSH "
+               f"over it may stall until it is taken down (sudo nmcli connection down {conn}).")
 
 
 def _set_cellular_mtu(ctx: "Context", ui, conn: str, out: str) -> None:
@@ -881,8 +891,7 @@ def step_connectivity(ctx: Context) -> StepResult:
             state = ((r.stdout or "").strip().splitlines() or ["down"])[-1]
             results["cellular"] = state == "reachable"
             ui.say(f"  Cellular: {'reaches the server' if results['cellular'] else 'did not reach the server'} ({state})")
-            if "cellular may still be up" in (r.stdout or ""):
-                ui.say(f"  Warning: '{conn}' could not be taken down and may still be using data.")
+            _warn_cellular_left_up(ui, conn, r.stdout or "")
             _set_cellular_mtu(ctx, ui, conn, r.stdout or "")
 
     paths = [n for n, ok in (("LoRa", results["lora_healthy"]), ("site Wi-Fi", (results["wifi"] or {}).get("ok")),

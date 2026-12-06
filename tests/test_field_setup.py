@@ -1038,8 +1038,9 @@ def test_cellular_mtu_link_not_raised_is_not_reported_as_measured(env):
 class _FakeTransmitIp:
     """tools.transmit_ip as the cellular test's snippet sees it on a unit."""
 
-    def __init__(self, down_fails=False):
+    def __init__(self, down_fails=False, sudo_ok=True, restore_ok=True):
         self.mtu, self.calls, self.down_fails = 1420, [], down_fails
+        self.sudo_ok, self.restore_ok = sudo_ok, restore_ok
 
     def cellular_up(self, conn, timeout):
         self.calls.append("up")
@@ -1053,6 +1054,8 @@ class _FakeTransmitIp:
 
     def set_link_mtu(self, iface, mtu):
         self.calls.append(f"set {mtu}")
+        if not self.sudo_ok or (mtu < 1500 and not self.restore_ok):
+            return False
         self.mtu = mtu
         return True
 
@@ -1070,7 +1073,7 @@ class _FakeTransmitIp:
             raise RuntimeError("nmcli timed out")
 
 
-def test_cellular_test_snippet_tears_down_when_the_probe_raises(monkeypatch, capsys):
+def test_cellular_test_snippet_tears_down_when_the_probe_raises(monkeypatch):
     import tools
     fake = _FakeTransmitIp()
     fake.probe_path_mtu = lambda: (_ for _ in ()).throw(RuntimeError("ping crashed"))
@@ -1098,6 +1101,38 @@ def test_cellular_test_snippet_puts_the_link_back_before_teardown(monkeypatch, c
     ctx, ui = ctx_for([], runner)
     fs._set_cellular_mtu(ctx, ui, "Quectel", out)
     assert runner.ran("sudo -n nmcli connection modify Quectel gsm.mtu 1460")
+
+
+def _run_snippet(monkeypatch, capsys, fake):
+    import tools
+    monkeypatch.setattr(tools, "transmit_ip", fake, raising=False)
+    monkeypatch.setitem(sys.modules, "tools.transmit_ip", fake)
+    exec(fs._cellular_test_code("Quectel"), {})
+    return capsys.readouterr().out
+
+
+def test_cellular_test_without_sudo_leaves_the_profile(monkeypatch, capsys):
+    out = _run_snippet(monkeypatch, capsys, _FakeTransmitIp(sudo_ok=False))
+    assert "link_mtu 1420\n" in out           # the lift failed: the probe was capped by the link
+    runner = FakeRunner([("-g gsm.mtu", "1420\n", 0)])
+    ctx, ui = ctx_for([], runner)
+    fs._set_cellular_mtu(ctx, ui, "Quectel", out)
+    assert not runner.ran("gsm.mtu 1")
+    assert any("larger sizes weren't tried" in o for o in ui.output)
+
+
+def test_cellular_test_reports_a_link_left_at_1500(monkeypatch, capsys):
+    out = _run_snippet(monkeypatch, capsys, _FakeTransmitIp(down_fails=True, restore_ok=False))
+    assert "link MTU not restored: 1500" in out and "cellular may still be up" in out
+    ctx, ui = ctx_for([], FakeRunner([]))
+    fs._warn_cellular_left_up(ui, "Quectel", out)
+    assert any("may still be using data" in o for o in ui.output)
+    assert any("still at the test's MTU of 1500" in o for o in ui.output)
+    # restored: only the data warning
+    ctx, ui = ctx_for([], FakeRunner([]))
+    fs._warn_cellular_left_up(ui, "Quectel", _run_snippet(monkeypatch, capsys, _FakeTransmitIp(down_fails=True)))
+    assert any("may still be using data" in o for o in ui.output)
+    assert not any("MTU of 1500" in o for o in ui.output)
 
 
 def test_cellular_mtu_left_alone_at_1500_already_set_or_unmeasured(env):
