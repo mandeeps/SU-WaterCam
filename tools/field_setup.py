@@ -164,6 +164,7 @@ def main(argv=None) -> int:
     ui.say(summary(session))
     with open(os.path.join(session.path, "summary.txt"), "w") as f:
         f.write(summary(session) + "\n")
+    fs.hand_to_pi(session.path)
     return 0
 
 
