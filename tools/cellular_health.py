@@ -311,10 +311,15 @@ def record_start(count_failure: bool = True, path: Optional[str] = None) -> None
 
 
 def record_attempt(ok: bool, seconds: float, path: Optional[str] = None,
-                   close_open: bool = True) -> None:
+                   close_open: bool = True, delivered: Optional[bool] = None) -> None:
     """The end of a cellular attempt: ok once a reading was delivered over it.
     A failure counts once per boot (already, if record_start ran); a success
-    resets the count and clears the failure record_start counted."""
+    resets the count and clears the failure record_start counted. `delivered`
+    (default: ok) is whether a reading actually went: only that uses the day's
+    connection past the data cap (a link that worked but ran out of time
+    before sending anything doesn't)."""
+    if delivered is None:
+        delivered = ok
     boot = _boot()
 
     def rec(st: Dict) -> None:
@@ -327,11 +332,12 @@ def record_attempt(ok: bool, seconds: float, path: Optional[str] = None,
             st["last_fail_boot"] = None
             st["last_ok_boot"] = boot
             st["last_ok"] = time.time()
-            _roll_cap_day(st)
-            st["cap_done"] = True       # past the data cap: the day's connection was made
         else:
             _count_failure(st, boot)
             st["last_fail"] = time.time()   # failed_recently times from the latest failure
+        if delivered:
+            _roll_cap_day(st)
+            st["cap_done"] = True       # past the data cap: the day's connection was made
 
     _update(rec, path)
 

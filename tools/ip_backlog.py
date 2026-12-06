@@ -99,6 +99,11 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
                     from tools import cellular_health
                     # decide_skip: on a LoRa-healthy wake nothing else makes the every-other-wake call
                     pol = cellular_health.policy()
+                    if pol.try_cellular and cellular_health.failed_recently():
+                        # An upload's bring-up already failed this wake: don't spend
+                        # another (past the data cap, another of the day's tries)
+                        pol = pol._replace(try_cellular=False,
+                                           reason="a cellular bring-up failed this wake")
                 except Exception:
                     pol = None
             if cellular_active:
@@ -175,7 +180,8 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
                 try:
                     from tools import cellular_health
                     cellular_health.record_attempt(link_ok, time.monotonic() - t0 if started else 0.0,
-                                                   close_open=started)
+                                                   close_open=started,
+                                                   delivered=bool(drain and drain.get("drained")))
                     if started:
                         opened = False
                 except Exception:
