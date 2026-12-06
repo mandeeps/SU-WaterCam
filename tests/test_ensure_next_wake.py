@@ -183,6 +183,9 @@ def node(tmp_path, monkeypatch):
         state["regs"] = regs(stamp(wake))
     monkeypatch.setattr(rb, "arm_startup", arm)
     monkeypatch.setattr(rb, "load_settings", lambda: dict(rb.DEFAULTS))
+    (tmp_path / "runtime_config.json").write_text('{"hold_awake": false}')
+    monkeypatch.setattr(rb, "RUNTIME_CONFIG", str(tmp_path / "runtime_config.json"))
+    monkeypatch.setattr(nw, "HOLD_FLAG", str(tmp_path / "hold-awake"))
     state["dir"] = tmp_path
     return state
 
@@ -307,3 +310,29 @@ def test_main_ignores_a_nan_fallback_delay(node, monkeypatch):
     monkeypatch.setattr(rb, "load_settings", lambda: dict(rb.DEFAULTS, fallback_delay_minutes=float("nan")))
     assert nw.main([]) == 0
     assert node["armed"] == [node["now"] + 120 * 60]
+
+
+def test_main_leaves_a_parked_unit_alone(node):
+    # Pre-deployment mode: hold_awake on, schedule.wpi moved aside, alarms cleared.
+    # A fallback wake would boot it in storage and the hold would keep it up.
+    (node["dir"] / "schedule.wpi").unlink()
+    (node["dir"] / "runtime_config.json").write_text('{"hold_awake": true}')
+    node["regs"] = [0, 0, 0, 0]
+    assert nw.main([]) == 0
+    assert node["armed"] == []
+
+
+def test_main_leaves_a_unit_with_the_old_hold_flag_alone(node):
+    (node["dir"] / "schedule.wpi").unlink()
+    (node["dir"] / "hold-awake").write_text("")
+    node["regs"] = [0, 0, 0, 0]
+    assert nw.main([]) == 0
+    assert node["armed"] == []
+
+
+def test_main_still_arms_the_next_slot_while_held(node):
+    # Held with a schedule (bench work): the slot is still armed, as before
+    (node["dir"] / "runtime_config.json").write_text('{"hold_awake": true}')
+    node["regs"] = [0, 0, 0, 0]
+    assert nw.main([]) == 0
+    assert [stamp(w) for w in node["armed"]] == ["2026-10-12 17:00:00"]

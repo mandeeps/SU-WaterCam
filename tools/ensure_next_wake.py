@@ -23,6 +23,8 @@ and no future startup is armed, it arms now + recovery_boot's
 fallback_delay_minutes (120 by default), timed by the system clock if the
 RTC can't be read. Every alarm it arms is read back and checked to lie in the
 future by the RTC's own clock; a failed arm or check is retried once.
+Exception: a held unit with no schedule.wpi (pre-deployment mode, parked for
+storage) is left alone, so nothing wakes it in its box.
 """
 
 import argparse
@@ -43,6 +45,22 @@ MARGIN_S = 120
 # the alarm holds only a day of the month, so one left from more than a day ago
 # reads as next month (armed_startup), and keeping it would sleep a month.
 KEEP_ARMED_MAX_S = 24 * 3600
+# Bench hold (as tools/max_awake.HOLD_FLAG; hold_awake in runtime_config replaces it)
+HOLD_FLAG = "/etc/watercam/hold-awake"
+
+
+def held() -> bool:
+    """The unit is held awake for bench work or parked in pre-deployment mode
+    (FIELD_DEPLOYMENT_GUIDE: hold_awake on, schedule.wpi moved aside, alarms
+    cleared, so nothing wakes it in storage)."""
+    if os.path.exists(HOLD_FLAG):
+        return True
+    try:
+        import json
+        with open(rb.RUNTIME_CONFIG) as f:
+            return json.load(f).get("hold_awake") is True
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 def _from_bcd(v: int) -> int:
@@ -157,6 +175,11 @@ def main(argv=None) -> int:
         with open(os.path.join(rb.WITTYPI_DIR, "schedule.wpi")) as f:
             schedule_text = f.read()
     except OSError:
+        if held():
+            # Parked for storage or shipping: a fallback wake would boot it in its box,
+            # where the hold keeps it up until the battery is flat
+            print("No schedule.wpi and the unit is held (pre-deployment or bench); leaving the alarm alone")
+            return 0
         print("No schedule.wpi")
         schedule_text = None
     try:
