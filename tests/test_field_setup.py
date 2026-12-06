@@ -163,6 +163,7 @@ def test_new_site_yes_backs_up_then_resets(env, monkeypatch):
 
 def test_wiggle_fails_on_a_dip_and_passes_when_steady(env, monkeypatch):
     monkeypatch.setattr(fs, "WIGGLE_S", 0.05)
+    (env / "repo" / "runtime_config.json").write_text(json.dumps({"hold_awake": True}))   # bench mode
     ctx, _ = ctx_for([""], FakeRunner(NODE))
     assert fs.step_wiggle(ctx).status == "pass"
 
@@ -178,10 +179,11 @@ def test_wiggle_fails_on_a_dip_and_passes_when_steady(env, monkeypatch):
     assert r.status == "fail" and "4.52" in r.message
 
 
-def test_power_at_the_mount_catches_a_restart_since_the_wiggle_test(env):
+def test_power_at_the_mount_catches_a_restart_while_mounting(env):
     (env / "wittyPi.log").write_text("System starts up\n")
-    ctx, _ = ctx_for([], FakeRunner(NODE))
-    ctx.session.values.update(restarts_before_mount=1, wiggle_boot_id=fs.boot_id())
+    ctx, _ = ctx_for(["", "2.5", "", "post", "", "n"], FakeRunner(NODE))
+    fs.step_mount(ctx)                              # the baseline: one restart logged, this boot
+    assert ctx.session.values["restarts_before_mount"] == 1
     assert fs.step_power_mount(ctx).status == "pass"
     (env / "wittyPi.log").write_text("System starts up\nSystem starts up\n")
     assert fs.step_power_mount(ctx).status == "fail"
@@ -189,11 +191,11 @@ def test_power_at_the_mount_catches_a_restart_since_the_wiggle_test(env):
 
 def test_magnetometer_reads_the_last_calibration_status(env):
     runner = FakeRunner([("--mode log", "cal=2/3/3/2\ncal=3/3/2/3\n", 124)] + NODE)
-    ctx, _ = ctx_for([""], runner)
+    ctx, _ = ctx_for(["y", ""], runner)              # still loose; at a clear spot
     r = fs.step_magnetometer(ctx)
     assert r.status == "pass" and r.values["imu_cal"] == {"sys": 3, "gyro": 3, "accel": 2, "mag": 3}
     runner = FakeRunner([("--mode log", "cal=3/3/3/1\n", 124)] + NODE)
-    ctx, _ = ctx_for([""], runner)
+    ctx, _ = ctx_for(["y", ""], runner)
     assert fs.step_magnetometer(ctx).status == "warn"
 
 
@@ -504,8 +506,7 @@ def test_a_full_dry_run_rehearsal_changes_nothing(env, monkeypatch):
     monkeypatch.setattr(fs.Context, "__init__", init)
     answers = ["y",                         # start: that's my hotspot
                "n",                         # not a new site
-               "",                          # wiggle: Enter
-               "",                          # magnetometer: at a clear spot
+               "y", "",                     # magnetometer: still loose, at a clear spot
                "",                          # coverage: at the spot
                "", "2.5", "45", "wood post", "", "n",   # mount
                "y", "y",                    # connectivity: rejoin, cellular
@@ -1239,3 +1240,532 @@ def test_cellular_mtu_cut_short_probe_never_lowers_a_set_value(env):
     ctx, ui = ctx_for([], runner)
     fs._set_cellular_mtu(ctx, ui, "Quectel", "mtu 1430\nmtu_note out of time before trying 1440\n")
     assert runner.ran("sudo -n nmcli connection modify Quectel gsm.mtu 1430")
+
+
+# ── resume, and starting over without losing finished steps (007, 2026-12-06) ─
+
+class Args:
+    dry_run = False
+    new = False
+
+
+def _unfinished(done=("start", "health", "new_site"), running=None):
+    old = fs.Session.new()
+    for i in done:
+        old.data["steps"][i] = {"status": "pass", "message": "ok"}
+    old.values["initial"] = {"ticktalk_enabled": True, "hold_awake": None, "hold_flag": False}
+    old.values["site"] = {"mount_height_m": 2.5}
+    if running:
+        old.start_step(running)
+    old.save()
+    return old
+
+
+def test_the_resume_prompt_says_what_is_done_and_what_was_cut_short(env):
+    old = _unfinished(running="magnetometer")
+    ui = fs.ScriptedUI([""])                        # Enter: continue
+    assert cli.pick_session(ui, Args()).path == old.path
+    text = "\n".join(ui.output)
+    assert "start, health, new_site" in text and "Next step:" in text
+    assert "stopped during 'magnetometer'" in text
+
+
+def test_a_new_session_can_keep_the_finished_steps(env):
+    old = _unfinished()
+    ui = fs.ScriptedUI(["n", "y"])                  # don't continue; keep the finished steps
+    new = cli.pick_session(ui, Args())
+    assert new.path != old.path
+    assert new.done_steps() == ["start", "health", "new_site"]
+    assert new.values["site"] == {"mount_height_m": 2.5}
+    assert fs.Session.latest_unfinished().path == new.path      # the old one isn't offered again
+    assert fs.Session.load(old.path).data["set_aside"]["for"] == os.path.basename(new.path)
+
+
+def test_starting_over_says_what_runs_again_and_keeps_how_the_unit_was(env):
+    old = _unfinished()
+    ui = fs.ScriptedUI(["n", "n"])
+    new = cli.pick_session(ui, Args())
+    assert new.done_steps() == []
+    # Putting the unit back depends on how it was before setup, not how setup left it
+    assert new.values["initial"] == old.values["initial"] and "site" not in new.values
+    assert any("including start, health, new_site" in line for line in ui.output)
+    assert any("its steps run again" in line for line in ui.output)
+
+
+def test_new_on_the_command_line_still_says_what_it_sets_aside(env):
+    _unfinished()
+    args = Args()
+    args.new = True
+    ui = fs.ScriptedUI([""])                        # Enter at "Keep ...?": no, for --new
+    new = cli.pick_session(ui, args)
+    assert not [p for p in ui.output if "Continue it?" in p]
+    assert new.done_steps() == [] and new.values["initial"]
+
+
+def test_a_step_cut_short_leaves_a_note_and_a_finished_one_clears_it(env):
+    ctx, _ = ctx_for([], FakeRunner(NODE))
+
+    def killed(c):
+        assert c.session.data["running"]["step"] == "demo"
+        raise KeyboardInterrupt                     # stands in for the process ending
+    with pytest.raises(KeyboardInterrupt):
+        cli.run_step(ctx, fs.Step("demo", "A", "Demo", killed), 1)
+    assert fs.Session.load(ctx.session.path).data["running"]["step"] == "demo"
+    cli.run_step(ctx, fs.Step("demo", "A", "Demo", lambda c: fs.StepResult("pass", "ok")), 1)
+    assert "running" not in fs.Session.load(ctx.session.path).data
+
+
+def test_two_sessions_in_one_second_get_their_own_folders(env, monkeypatch):
+    monkeypatch.setattr(fs.time, "strftime", lambda fmt, *a: "20261206-150600")
+    a, b = fs.Session.new(), fs.Session.new()
+    assert a.path != b.path and os.path.basename(b.path) == "20261206-150600-2"
+
+
+def test_quitting_at_the_keep_question_leaves_the_old_session_offered(env):
+    old = _unfinished()
+    with pytest.raises(fs.Abort):
+        cli.pick_session(fs.ScriptedUI(["n", "q"]), Args())
+    assert fs.Session.latest_unfinished().path == old.path
+    assert len(list((env / "field_setup").iterdir())) == 1        # no empty session left behind
+
+
+def test_a_cut_short_step_that_already_has_a_result_isnt_said_to_run_again(env):
+    old = _unfinished(done=("start", "health"), running="health")    # e.g. r after a warn, then killed
+    ui = fs.ScriptedUI([""])
+    assert cli.pick_session(ui, Args()).path == old.path
+    text = "\n".join(ui.output)
+    assert "runs again" not in text and "--step health" in text
+
+
+def test_starting_over_sets_aside_every_older_unfinished_session(env):
+    older = _unfinished(done=("start",))
+    os.rename(older.path, os.path.join(os.path.dirname(older.path), "20200101-000000"))
+    newer = _unfinished()
+    new = cli.pick_session(fs.ScriptedUI(["n", "y"]), Args())
+    new.data["finished"] = "x"
+    new.save()
+    assert fs.Session.latest_unfinished() is None                   # the older one isn't offered later
+    assert fs.Session.load(os.path.join(os.path.dirname(newer.path), "20200101-000000")).data["set_aside"]
+
+
+def test_kept_steps_bring_their_changes_for_the_summary(env):
+    old = _unfinished()
+    old.data["changes"] = [{"what": "set hold_awake = True", "ok": True, "dry_run": False}]
+    old.save()
+    new = cli.pick_session(fs.ScriptedUI(["n", "y"]), Args())
+    assert [c["what"] for c in new.data["changes"]] == ["set hold_awake = True"]
+    assert "Changes made: 1" in cli.summary(new)
+
+
+def test_a_step_stopped_with_q_is_reported_as_stopped_not_cut_short(env):
+    ctx, _ = ctx_for([], FakeRunner(NODE))
+
+    def asks(c):
+        c.ui.ask("  Anything?")                     # no answers left: q
+        return fs.StepResult("pass", "ok")
+    with pytest.raises(fs.Abort):
+        cli.run_step(ctx, fs.Step("health", "A", "Check the node", asks), 1)
+    ui = fs.ScriptedUI([""])
+    cli.pick_session(ui, Args())
+    assert any("You stopped it during 'health'" in line for line in ui.output)
+
+
+# ── step order and skipping (007, 2026-12-06) ───────────────────────────────
+
+def test_the_wiggle_test_is_a_bench_check_not_a_site_step(env):
+    assert "wiggle" not in fs.STEP_IDS and "wiggle" in fs.BENCH_STEP_IDS
+    assert fs.STEP_IDS.index("magnetometer") < fs.STEP_IDS.index("mount")
+
+
+def test_the_wiggle_test_runs_on_its_own_with_step(env, monkeypatch):
+    monkeypatch.setattr(fs, "WIGGLE_S", 0.05)
+    (env / "repo" / "runtime_config.json").write_text(json.dumps({"hold_awake": True}))   # bench mode
+    runner = FakeRunner(NODE)
+    real_init = fs.Context.__init__
+    monkeypatch.setattr(fs.Context, "__init__", lambda self, ui, session, **kw: real_init(
+        self, ui, session, **dict(kw, runner=runner)))
+    f = env / "answers.txt"
+    f.write_text("\n")
+    assert cli.main(["--dry-run", "--step", "wiggle", "--answers", str(f)]) == 0
+    session = fs.Session.load(sorted((env / "field_setup").iterdir())[-1])
+    assert session.data["steps"]["wiggle"]["status"] == "pass"
+
+
+def test_a_secured_unit_skips_the_compass_calibration(env):
+    runner = FakeRunner(NODE)
+    ctx, ui = ctx_for(["n"], runner)                # not loose any more
+    r = fs.step_magnetometer(ctx)
+    assert r.status == "skip" and "before tightening" in r.message
+    assert not runner.ran("bno055_calibration.py")
+    assert any("loose" in line and "tightened" in line for line in ui.output)
+
+
+def _step(fn, skippable=True):
+    return fs.Step("demo", "A", "Demo", fn, skippable=skippable)
+
+
+def test_s_at_a_prompt_skips_the_step_and_resume_doesnt_offer_it_again(env):
+    def needs_the_spot(ctx):
+        ctx.ui.pause("  Press Enter when you are there.")
+        return fs.StepResult("pass", "done")
+    ctx, _ = ctx_for(["s"], FakeRunner(NODE))
+    assert cli.run_step(ctx, _step(needs_the_spot), 1) == "skip"
+    assert ctx.session.data["steps"]["demo"]["status"] == "skip"
+    assert ctx.ui.can_skip is False                 # only while the step runs
+
+
+def test_s_after_a_failure_records_a_skip(env):
+    ctx, ui = ctx_for(["s"], FakeRunner(NODE))
+    assert cli.run_step(ctx, _step(lambda c: fs.StepResult("fail", "no signal")), 1) == "skip"
+    st = ctx.session.data["steps"]["demo"]
+    assert st["status"] == "skip" and "no signal" in st["message"]
+    assert any("s = skip it" in line for line in ui.output)
+
+
+def test_start_and_finish_cant_be_skipped(env):
+    assert {s.id for s in fs.STEPS if not s.skippable} == {"start", "mount", "finish"}
+    seen = []
+
+    def asks(ctx):
+        seen.append(ctx.ui.ask("  What is it mounted on?"))
+        return fs.StepResult("fail", "x")
+    ctx, ui = ctx_for(["s", "c"], FakeRunner(NODE))
+    assert cli.run_step(ctx, _step(asks, skippable=False), 0) == "fail"
+    assert seen == ["s"]                            # an answer, not a skip
+    assert not any("s = skip it" in line for line in ui.output)
+
+
+def test_finish_removes_the_bench_unit_marker(env, monkeypatch):
+    flag = env / "bench-unit"
+    flag.write_text("")
+    monkeypatch.setattr(fs, "BENCH_FLAG", str(flag))
+    wittypi = env / "wittypi"
+    wittypi.mkdir()
+    monkeypatch.setattr(fs, "WITTYPI_DIR", str(wittypi))
+    runner = FakeRunner(NODE)
+    ctx, _ = ctx_for({"bench-unit marker": "y"}, runner)
+    fs.step_finish(ctx)
+    assert runner.ran(f"sudo rm -f {flag}")
+    assert [c for c in ctx.session.data["changes"] if "bench-unit" in c["what"]]
+    # A rehearsal on a bench unit keeps it
+    runner = FakeRunner(NODE)
+    ctx, ui = ctx_for({"bench-unit marker": "n"}, runner)
+    fs.step_finish(ctx)
+    assert not runner.ran(f"sudo rm -f {flag}")
+    assert any("remove it before this unit is deployed" in line for line in ui.output)
+
+
+def test_a_power_off_between_visits_isnt_taken_for_a_mounting_fault(env):
+    """Quit before mounting, sudo poweroff, resume another day: the restart was
+    before the mount, so power at the mount passes."""
+    (env / "wittyPi.log").write_text("System starts up\n")
+    ctx, _ = ctx_for(["y"], FakeRunner(NODE))
+    fs.step_start(ctx)
+    ctx.session.values["start_boot_id"] = "an-earlier-boot"         # what a baseline at start would hold
+    (env / "wittyPi.log").write_text("System starts up\nSystem starts up\n")   # the power-off and back on
+    ctx.ui = fs.ScriptedUI(["", "2.5", "", "post", "", "n"])
+    fs.step_mount(ctx)
+    assert fs.step_power_mount(ctx).status == "pass"
+
+
+def test_a_bench_check_has_its_own_session_never_offered_at_the_site(env, monkeypatch):
+    monkeypatch.setattr(fs, "WIGGLE_S", 0.05)
+    (env / "repo" / "runtime_config.json").write_text(json.dumps({"hold_awake": True}))   # bench mode
+    runner = FakeRunner(NODE)
+    real_init = fs.Context.__init__
+    monkeypatch.setattr(fs.Context, "__init__", lambda self, ui, session, **kw: real_init(
+        self, ui, session, **dict(kw, runner=runner)))
+    first = fs.Session.new()                        # an unfinished site session, from earlier
+    os.rename(first.path, os.path.join(os.path.dirname(first.path), "20200101-000000"))
+    site = fs.Session.load(os.path.join(os.path.dirname(first.path), "20200101-000000"))
+    f = env / "answers.txt"
+    f.write_text("q\n")                             # stop the bench check at once
+    cli.main(["--step", "wiggle", "--answers", str(f)])
+    assert "wiggle" not in fs.Session.load(site.path).data["steps"]
+    assert fs.Session.latest_unfinished().path == site.path
+    f.write_text("\n")
+    cli.main(["--step", "wiggle", "--answers", str(f)])
+    bench = max((d for d in (env / "field_setup").iterdir() if d.name != os.path.basename(site.path)))
+    text = (bench / "summary.txt").read_text()
+    assert "Power wiggle test (bench" in text and "[ OK ]" in text
+
+
+def _mounted(env):
+    (env / "wittyPi.log").write_text("System starts up\n")
+    ctx, _ = ctx_for(["", "2.5", "", "post", "", "n"], FakeRunner(NODE))
+    fs.step_mount(ctx)
+    return ctx
+
+
+def _restart(env, monkeypatch, n=1):
+    log = env / "wittyPi.log"
+    log.write_text(log.read_text() + "System starts up\n" * n)
+    monkeypatch.setattr(fs, "boot_id", lambda: "a-later-boot")
+
+
+def test_a_stop_and_power_off_after_mounting_warns_instead_of_failing(env, monkeypatch):
+    """Mounted, then q (the stop message suggests sudo poweroff), resumed another
+    day: power at the mount can't tell that from a wiring fault, so it warns."""
+    ctx = _mounted(env)
+    ctx.session.values["stopped_after_mount"] = {"boot": fs.boot_id(), "restarts": 1}   # what the stop saves
+    _restart(env, monkeypatch)
+    r = fs.step_power_mount(ctx)
+    assert r.status == "warn" and "If you didn't, treat this as a loose power connection" in r.message
+
+
+def test_a_stop_before_mounting_doesnt_excuse_a_restart_after_it(env, monkeypatch):
+    """q at coverage, resumed in the same boot, mounted, then a real power cut: fail."""
+    stop = {"boot": fs.boot_id(), "restarts": 1}
+    (env / "wittyPi.log").write_text("System starts up\n")
+    ctx, _ = ctx_for(["", "2.5", "", "post", "", "n"], FakeRunner(NODE))
+    ctx.session.values["stopped_after_mount"] = stop                # stopped before the mount
+    fs.step_mount(ctx)
+    _restart(env, monkeypatch)
+    assert fs.step_power_mount(ctx).status == "fail"
+
+
+def test_two_restarts_after_a_stop_fail(env, monkeypatch):
+    """Switched off after the stop (one restart), then a power cut (a second): fail."""
+    ctx = _mounted(env)
+    ctx.session.values["stopped_after_mount"] = {"boot": fs.boot_id(), "restarts": 1}
+    _restart(env, monkeypatch, n=2)
+    assert fs.step_power_mount(ctx).status == "fail"
+
+
+def test_resuming_in_the_stops_boot_means_a_later_restart_is_a_fault(env, monkeypatch):
+    """Stopped after mounting, continued without switching off (same boot), then a
+    real power cut before power at the mount: fail, not warn."""
+    runner = FakeRunner(NODE)
+    real_init = fs.Context.__init__
+    monkeypatch.setattr(fs.Context, "__init__", lambda self, ui, session, **kw: real_init(
+        self, ui, session, **dict(kw, runner=runner)))
+    (env / "wittyPi.log").write_text("System starts up\n")
+    s = fs.Session.new()
+    s.values.update(mount_boot_id=fs.boot_id(), restarts_before_mount=1,
+                    stopped_after_mount={"boot": fs.boot_id(), "restarts": 1})
+    s.save()
+    f = env / "answers.txt"
+    f.write_text(json.dumps({"Continue it?": "", "Rejoin": "q"}))       # continue, then stop again
+    cli.main(["--step", "connectivity", "--answers", str(f)])
+    # the second stop is in the mount's boot, so it is recorded again
+    values = fs.Session.load(s.path).values
+    assert values["stopped_after_mount"] == {"boot": fs.boot_id(), "restarts": 1}
+    f.write_text(json.dumps({"Continue it?": ""}))
+    s2 = fs.Session.load(s.path)
+    cli.main(["--step", "heading", "--answers", str(f)])               # continue in the same boot
+    assert "stopped_after_mount" not in fs.Session.load(s2.path).values
+    ctx = fs.Context(fs.ScriptedUI([]), fs.Session.load(s2.path), runner=runner)
+    _restart(env, monkeypatch)
+    assert fs.step_power_mount(ctx).status == "fail"
+
+
+def test_a_reset_wittypi_log_doesnt_excuse_a_restart(env, monkeypatch):
+    """The log missing or rotated since the stop: the count can't show one restart."""
+    ctx = _mounted(env)
+    ctx.session.values["stopped_after_mount"] = {"boot": fs.boot_id(), "restarts": 5}
+    _restart(env, monkeypatch)                      # the log now holds 2 lines
+    assert fs.step_power_mount(ctx).status == "fail"
+
+
+def test_stopping_after_mounting_records_the_boot_and_restarts(env, monkeypatch):
+    runner = FakeRunner(NODE)
+    real_init = fs.Context.__init__
+    monkeypatch.setattr(fs.Context, "__init__", lambda self, ui, session, **kw: real_init(
+        self, ui, session, **dict(kw, runner=runner)))
+    (env / "wittyPi.log").write_text("System starts up\n")
+    s = fs.Session.new()
+    s.values["mount_boot_id"] = fs.boot_id()
+    s.save()
+    f = env / "answers.txt"
+    f.write_text(json.dumps({"Continue it?": "", "Rejoin": "q"}))
+    cli.main(["--step", "connectivity", "--answers", str(f)])
+    assert fs.Session.load(s.path).values["stopped_after_mount"] == {"boot": fs.boot_id(), "restarts": 1}
+
+
+def test_stopping_a_bench_check_leaves_hold_awake_alone(env, monkeypatch):
+    (env / "repo" / "runtime_config.json").write_text(json.dumps({"hold_awake": True}))
+    monkeypatch.setattr(fs, "WIGGLE_S", 0.05)
+    runner = FakeRunner(NODE)
+    real_init = fs.Context.__init__
+    monkeypatch.setattr(fs.Context, "__init__", lambda self, ui, session, **kw: real_init(
+        self, ui, session, **dict(kw, runner=runner)))
+    f = env / "answers.txt"
+    f.write_text("q\ny\n")                          # stop; yes to anything asked after
+    cli.main(["--step", "wiggle", "--answers", str(f)])
+    assert not runner.ran("set_parameter('hold_awake', False)")
+    session = fs.Session.load(sorted((env / "field_setup").iterdir())[-1])
+    text = (session.path and open(os.path.join(session.path, "summary.txt")).read())
+    assert "Start: keep the unit awake" not in text
+
+
+def test_the_bench_wiggle_wont_run_on_a_unit_that_isnt_held(env, monkeypatch):
+    monkeypatch.setattr(fs, "WIGGLE_S", 0.05)
+    runner = FakeRunner(NODE)
+    ctx, _ = ctx_for([""], runner)
+    r = fs.step_wiggle(ctx)
+    assert r.status == "fail" and "held awake" in r.message
+    assert not runner.ran("vcgencmd")                   # the test didn't start
+
+
+def test_mount_cant_be_skipped(env):
+    assert not next(s for s in fs.STEPS if s.id == "mount").skippable
+
+
+def test_stop_at_the_r_c_s_q_question_isnt_a_skip(env):
+    ctx, _ = ctx_for(["stop", "c"], FakeRunner(NODE))
+    assert cli.run_step(ctx, _step(lambda c: fs.StepResult("fail", "x")), 1) == "fail"
+
+
+def _stop_main(env, monkeypatch, runner):
+    real_init = fs.Context.__init__
+    monkeypatch.setattr(fs.Context, "__init__", lambda self, ui, session, **kw: real_init(
+        self, ui, session, **dict(kw, runner=runner)))
+    f = env / "answers.txt"
+    f.write_text(json.dumps({"Continue it?": "", "Rejoin": "q"}))
+    cli.main(["--step", "connectivity", "--answers", str(f)])
+
+
+def test_a_second_stop_and_power_off_on_a_later_visit_still_only_warns(env, monkeypatch):
+    """Mount, q, power off; resume another day, q again, power off; resume: two
+    restarts, each after a stop, so power at the mount warns, not fails."""
+    runner = FakeRunner(NODE)
+    log = env / "wittyPi.log"
+    log.write_text("System starts up\n")
+    s = fs.Session.new()
+    s.values.update(mount_boot_id=fs.boot_id(), restarts_before_mount=1)
+    s.save()
+    _stop_main(env, monkeypatch, runner)                            # stop 1, in the mount's boot
+    log.write_text(log.read_text() + "System starts up\n")
+    monkeypatch.setattr(fs, "boot_id", lambda: "boot-2")            # power-off 1
+    _stop_main(env, monkeypatch, runner)                            # stop 2, on the later visit
+    assert fs.Session.load(s.path).values["stopped_after_mount"] == {"boot": "boot-2", "restarts": 2}
+    log.write_text(log.read_text() + "System starts up\n")
+    monkeypatch.setattr(fs, "boot_id", lambda: "boot-3")            # power-off 2
+    ctx = fs.Context(fs.ScriptedUI([]), fs.Session.load(s.path), runner=runner)
+    assert fs.step_power_mount(ctx).status == "warn"
+
+
+def test_a_power_cut_before_a_later_stop_isnt_excused_by_it(env, monkeypatch):
+    """Mount, then a power cut (no stop); resume, q, power off: the cut had no stop
+    before it, so the later stop is not recorded and power at the mount fails."""
+    runner = FakeRunner(NODE)
+    log = env / "wittyPi.log"
+    log.write_text("System starts up\n")
+    s = fs.Session.new()
+    s.values.update(mount_boot_id=fs.boot_id(), restarts_before_mount=1)
+    s.save()
+    log.write_text(log.read_text() + "System starts up\n")
+    monkeypatch.setattr(fs, "boot_id", lambda: "boot-2")            # the power cut
+    _stop_main(env, monkeypatch, runner)
+    assert "stopped_after_mount" not in fs.Session.load(s.path).values
+    log.write_text(log.read_text() + "System starts up\n")
+    monkeypatch.setattr(fs, "boot_id", lambda: "boot-3")
+    ctx = fs.Context(fs.ScriptedUI([]), fs.Session.load(s.path), runner=runner)
+    assert fs.step_power_mount(ctx).status == "fail"
+
+
+# ── connectivity: no mDot, no rejoin, Wi-Fi-only units (007, 2026-12-06) ────
+
+MDOT_SILENT = [("mdot_answers(get_lora_handler", "false\n", 0)]
+
+
+def _asked(ui):
+    asked = []
+    ui.yes_no = lambda prompt, default=None: (asked.append(prompt), False)[1]
+    return asked
+
+
+def test_connectivity_skips_the_rejoin_and_checks_when_the_mdot_is_silent(env):
+    runner = FakeRunner(MDOT_SILENT + NODE)
+    ctx, ui = ctx_for([], runner)
+    asked = _asked(ui)
+    res = fs.step_connectivity(ctx)
+    assert not [p for p in asked if "Rejoin" in p]
+    assert not runner.ran("h.assess(") and not runner.ran("--rejoin")
+    assert res.values["connectivity"]["mdot_answers"] is False
+    assert "LoRa transceiver (mDot)" in res.message and "weak" not in res.message
+
+
+def test_coverage_names_a_silent_mdot_instead_of_weak_lora(env):
+    silent = json.dumps({"healthy": False, "reason": "can't reach the LoRa transceiver (mDot): it doesn't answer",
+                         "mdot_answers": False, "gateways": 0}) + "\n"
+    runner = FakeRunner([("probe_mdot=True", silent, 0)] + NODE)
+    ctx, _ = ctx_for([""], runner)
+    res = fs.step_coverage(ctx)
+    assert res.status == "warn"
+    assert "LoRa transceiver (mDot)" in res.message and "weak" not in res.message
+    assert "rely on cellular" in res.message                 # no site Wi-Fi configured
+
+    # A Wi-Fi-only unit has no cellular to fall back on (null reads as Wi-Fi only too)
+    for cell in ("", None):
+        (env / "repo" / "runtime_config.json").write_text(json.dumps({"ip_upload": {"cellular_connection": cell}}))
+        ctx, _ = ctx_for([""], runner)
+        res = fs.step_coverage(ctx)
+        assert "cellular" not in res.message.replace("(no cellular)", "") and "no way to send data" in res.message
+
+
+def test_coverage_on_a_wifi_only_unit_with_no_signal_doesnt_promise_cellular(env):
+    (env / "repo" / "runtime_config.json").write_text(json.dumps({"ip_upload": {"cellular_connection": ""}}))
+    weak = json.dumps({"healthy": False, "reason": "not joined", "gateways": 0}) + "\n"
+    ctx, _ = ctx_for([""], FakeRunner([("probe_mdot=True", weak, 0)] + NODE))
+    res = fs.step_coverage(ctx)
+    assert "rely on cellular" not in res.message and "no way to send data" in res.message
+
+
+def test_declining_the_rejoin_says_the_checks_are_of_the_current_link(env):
+    runner = FakeRunner([("mdot_answers(get_lora_handler", "true\n", 0)] + NODE)
+    ctx, ui = ctx_for([], runner)
+    _asked(ui)
+    fs.step_connectivity(ctx)
+    assert not runner.ran("--rejoin")
+    assert any("Not rejoining: checking the link as it is now" in line for line in ui.output)
+
+
+def test_a_wifi_only_unit_isnt_offered_a_cellular_test(env):
+    (env / "repo" / "runtime_config.json").write_text(json.dumps({"ip_upload": {"cellular_connection": ""}}))
+    runner = FakeRunner(NODE)
+    ctx, ui = ctx_for([], runner)
+    asked = _asked(ui)
+    res = fs.step_connectivity(ctx)
+    assert not [p for p in asked if "cellular" in p.lower()]
+    assert not runner.ran("cellular_up")
+    assert "cellular" not in res.values["connectivity"]
+    assert any("Wi-Fi only" in line for line in ui.output)
+
+
+def test_a_unit_with_the_default_cellular_profile_is_still_offered_the_test(env):
+    runner = FakeRunner(NODE)
+    ctx, ui = ctx_for([], runner)
+    asked = _asked(ui)
+    fs.step_connectivity(ctx)
+    assert [p for p in asked if "Test cellular" in p]
+
+
+def test_when_the_mdot_cant_be_asked_connectivity_rejoins_and_checks_as_before(env):
+    """No daemon, or one that didn't reply: None, which is not 'silent'."""
+    runner = FakeRunner([("mdot_answers(get_lora_handler", "null\n", 0)] + NODE)
+    ctx, ui = ctx_for([], runner)
+    asked = []
+    ui.yes_no = lambda prompt, default=None: (asked.append(prompt), "Rejoin" in prompt)[1]
+    res = fs.step_connectivity(ctx)
+    assert [p for p in asked if "Rejoin" in p] and runner.ran("--rejoin")
+    assert len(runner.ran("h.assess(")) == 3
+    assert res.values["connectivity"]["mdot_answers"] is None
+
+
+@pytest.mark.parametrize("out,rc,want", [("true\n", 0, True), ("false\n", 0, False), ("null\n", 0, None),
+                                         ('{"a": 1}\n', 0, None), ("", 0, None), ("Traceback\n", 1, None),
+                                         ("noise\ntrue\n", 0, True)])
+def test_the_mdot_probe_reads_only_a_true_or_false_answer(env, out, rc, want):
+    ctx, _ = ctx_for([], FakeRunner([("mdot_answers(get_lora_handler", out, rc)] + NODE))
+    assert fs.mdot_answers(ctx) is want
+
+
+def test_a_silent_mdot_with_working_wifi_warns_and_names_the_path(env, monkeypatch):
+    runner = FakeRunner(MDOT_SILENT + NODE)
+    ctx, ui = ctx_for([], runner)
+    _asked(ui)
+    monkeypatch.setattr(fs, "_site_wifi_test", lambda c: {"site": "site", "ok": True})
+    res = fs.step_connectivity(ctx)
+    assert res.status == "warn"
+    assert "LoRa transceiver (mDot)" in res.message and "site Wi-Fi" in res.message

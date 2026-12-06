@@ -170,3 +170,12 @@ def test_network_time_uses_the_same_cap():
     nt = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(nt)
     assert nt.RETURN_LEG_MAX_S == transmit_ip.RETURN_LEG_MAX_S
+
+
+def test_root_runs_the_clock_helper_without_doas(monkeypatch):
+    monkeypatch.setattr(transmit_ip.os, "geteuid", lambda: 0)
+    with patch("tools.transmit_ip.os.path.exists", side_effect=lambda p: p == transmit_ip.SET_CLOCK), \
+         patch("tools.transmit_ip.time.time", return_value=2_000_000_000.0), \
+         patch("tools.transmit_ip.subprocess.run", return_value=MagicMock(returncode=0)) as run:
+        transmit_ip.correct_clock(_result(2_000_003_600))
+    assert run.call_args[0][0] == ["/usr/local/sbin/watercam-set-clock", "2000003600.700"]

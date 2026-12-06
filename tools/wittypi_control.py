@@ -78,11 +78,18 @@ EMERGENCY_NO_LIMIT_CAP_HOURS = 72
 
 
 def emergency_hours(max_hours):
-    """emergency_max_hours as it applies: a bad value is the 24 h default and
-    0 (or less) is EMERGENCY_NO_LIMIT_CAP_HOURS."""
+    """emergency_max_hours as it applies: a bad value (not a number, or a bool)
+    is the 24 h default, a numeric string counts as its number, and 0 (or less),
+    NaN, inf or an int too large for a float is EMERGENCY_NO_LIMIT_CAP_HOURS.
+    tools/max_awake.emergency_hours applies the same rule
+    (tests/test_emergency_backstop.py checks they agree)."""
     import math
+    if isinstance(max_hours, bool):     # float(True) would be 1 h
+        return 24.0
     try:
         hours = float(max_hours)
+    except OverflowError:       # an int past float's range: as inf (or -inf) would be
+        hours = math.inf
     except (TypeError, ValueError):
         return 24.0
     if not math.isfinite(hours) or hours <= 0:     # NaN, inf, 0 or negative

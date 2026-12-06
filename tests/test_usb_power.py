@@ -32,3 +32,14 @@ def test_wait_for(tmp_path):
     (tmp_path / "card0").touch()
     assert usb_power.wait_for(str(tmp_path / "card*"), 0) is True
     assert usb_power.wait_for(str(tmp_path / "nope*"), 0) is False
+
+
+def test_root_switches_usb_without_doas(monkeypatch):
+    """A root caller (field_setup.py under sudo): doas refuses root, so uhubctl runs directly."""
+    monkeypatch.setattr(usb_power.os, "geteuid", lambda: 0)
+    with patch("tools.usb_power.subprocess.run", return_value=MagicMock(returncode=0)) as run:
+        assert usb_power.usb_power_on() is True
+    assert [c.args[0] for c in run.call_args_list] == [
+        ["/usr/sbin/uhubctl", "-l", "1-1", "-a", "on"],
+        ["/usr/sbin/uhubctl", "-l", "2", "-a", "on"],
+    ]
