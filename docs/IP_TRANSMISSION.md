@@ -484,11 +484,14 @@ On by default. Each capture's IP uplink:
 because LoRa isn't healthy and there is no WiFi can otherwise keep the modem
 searching for most of every wake at a site with no usable signal or in a carrier
 outage (about 0.4 Wh a wake instead of 0.12 Wh). So:
-- after 2 wakes in a row whose cellular attempt failed, only the normal connect
+- after 2 wakes in a row whose cellular attempt failed (counted when the attempt
+  starts, so a wake cut off mid-attempt counts; nothing delivered is a failure),
+  only the normal connect
   timeout (no wake-long wait) and no warm-up; after 6, cellular is tried only on
   every other wake (readings wait in the queue). A delivered upload resets it;
 - if the Pi flagged under-voltage this boot or on the last wake, no warm-up and
-  no wake-long wait (there is no battery charge reading, so this stands in for
+  no wake-long wait; an attempt or warm-up that never finished (a power cut)
+  counts as under-voltage on the last wake (there is no battery charge reading, so this stands in for
   a pack near empty or a modem transmitting hard at the edge of coverage);
 - past `cellular_daily_budget_min` of connecting a day, only short tries.
 Emergency mode and a server-requested upload are never skipped. Every cellular

@@ -2424,6 +2424,11 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
             elif only_route and cell_policy is not None:
                 print(f"📶 Short cellular try only ({cell_policy.reason})")
             cell_t0 = _time.monotonic()
+            try:
+                from tools import cellular_health
+                cellular_health.record_start()  # counts as failed until a delivery
+            except Exception as e:
+                print(f"⚠️ Cellular health not recorded: {e}")
             cellular_started = cellular_up(cell, connect_s)
             cell_connect_s = _time.monotonic() - cell_t0
             if not cellular_started:
@@ -2441,7 +2446,9 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
                 print(f"⚠️ Cellular: modem state unreadable: {e}")
             try:
                 from tools import cellular_health
-                cellular_health.record_attempt(bool(reachable), _time.monotonic() - cell_t0)
+                cellular_health.note_brownout()
+                if not reachable:       # a reachable link is scored by the delivery below
+                    cellular_health.record_attempt(False, _time.monotonic() - cell_t0)
             except Exception as e:
                 print(f"⚠️ Cellular health not recorded: {e}")
             if cellular_started and not reachable:
@@ -2461,6 +2468,13 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
         result = tx.send_uplink(channels, device_ts=ts_now, want_command=True,
                                 ip_fallback=fallback)
         delivered = result["success"]
+        if cellular_started:
+            # Scored on the delivery, not on the tailnet answering (tools/cellular_health.py)
+            try:
+                from tools import cellular_health
+                cellular_health.record_attempt(delivered, _time.monotonic() - cell_t0)
+            except Exception as e:
+                print(f"⚠️ Cellular health not recorded: {e}")
         delivered_ts = []
         if delivered:
             tx.unqueue(live_entry)

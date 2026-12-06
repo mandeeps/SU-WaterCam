@@ -66,6 +66,11 @@ def _power_on() -> None:
                 return
             if acquire(HOLDER):
                 print("📶 Cellular warm-up: modem powered at wake start to register during capture")
+                try:
+                    from tools import cellular_health
+                    cellular_health.record_start(count_failure=False)   # open until the wait ends
+                except Exception:   # noqa: BLE001
+                    pass
                 started = time.monotonic()
                 state = _wait_registered(REGISTER_WAIT_S)
                 waited = time.monotonic() - started
@@ -80,6 +85,7 @@ def _power_on() -> None:
                 try:
                     from tools import cellular_health
                     cellular_health.record_searching(waited)
+                    cellular_health.note_brownout()
                 except Exception:   # noqa: BLE001
                     pass
                 return
@@ -142,7 +148,8 @@ def start(config_path=None, wait=False) -> str:
         try:
             from tools import cellular_health
             from tools.lora_runtime_integration import get_parameter
-            pol = cellular_health.policy(emergency=bool(get_parameter("emergency_mode", False)))
+            pol = cellular_health.policy(emergency=bool(get_parameter("emergency_mode", False)),
+                                         decide_skip=False)
             if not (pol.try_cellular and pol.warmup):
                 print(f"📶 Cellular warm-up skipped: {pol.reason}")
                 return "policy: " + pol.reason

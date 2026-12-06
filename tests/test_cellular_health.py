@@ -95,3 +95,57 @@ def test_undervolt_bits(monkeypatch):
                       ("throttled=0x10000", True), ("throttled=0x80000", False)):
         with patch("subprocess.run", return_value=SimpleNamespace(stdout=out)):
             assert ch.throttled_undervolt() is want
+
+
+def test_attempt_cut_off_still_counts_and_flags_a_brownout(boot):
+    ch.record_start()                      # power cut before record_attempt
+    boot["id"] = "boot-2"
+    ch.record_start()
+    boot["id"] = "boot-3"
+    p = ch.policy()
+    assert not p.long_wait and "2 failed" in p.reason and "last wake" in p.reason
+
+
+def test_start_then_success_clears_the_failure(boot):
+    ch.record_start()
+    ch.record_attempt(True, 25)
+    boot["id"] = "boot-2"
+    p = ch.policy()
+    assert p.long_wait and p.warmup and p.reason == ""
+
+
+def test_unfinished_warmup_counts_as_brownout_not_failure(boot):
+    ch.record_start(count_failure=False)   # warm-up wait cut off
+    boot["id"] = "boot-2"
+    p = ch.policy()
+    assert "last wake" in p.reason and "failed" not in p.reason
+    ch.record_start(count_failure=False)
+    ch.record_searching(18)                # this one finished
+    boot["id"] = "boot-3"
+    assert ch.policy().warmup
+
+
+def test_warmup_does_not_use_up_the_skip_decision(boot):
+    for i in range(ch.SKIP_AFTER):
+        boot["id"] = f"b{i}"
+        ch.record_attempt(False, 30)
+    seq = []
+    for i in range(4):
+        boot["id"] = f"later{i}"
+        ch.policy(decide_skip=False)       # warm-up at wake start
+        seq.append(ch.policy().try_cellular)
+    assert seq == [False, True, False, True]
+
+
+def test_last_wake_flag_follows_each_upload(boot):
+    ch.note_brownout(undervolt=True)       # boot A flagged
+    boot["id"] = "B"
+    ch.note_brownout(undervolt=False)      # boot B: an upload over WiFi, clean
+    boot["id"] = "C"
+    assert ch.policy(undervolt=False).warmup
+
+
+def test_boot_fallback_is_stable(monkeypatch):
+    monkeypatch.setattr("tools.config_io.current_boot_id", lambda: "")
+    a = ch._boot()
+    assert a.startswith("t") and ch._boot() == a
