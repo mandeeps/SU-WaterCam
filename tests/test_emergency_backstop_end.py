@@ -11,13 +11,28 @@ def test_with_a_schedule_the_schedule_is_rearmed(monkeypatch):
     assert wc.end_emergency_backstop() == "schedule re-armed, next startup 2026-10-23 08:00:00"
 
 
-def test_without_a_schedule_both_alarms_are_cleared(monkeypatch):
+def test_without_a_schedule_the_fallback_schedule_is_installed_and_armed(monkeypatch):
     wp = MagicMock()
     monkeypatch.setattr(wc, "witty_pi_4", wp)
     monkeypatch.setattr(wc, "installed_schedule_exists", lambda: False)
-    assert wc.end_emergency_backstop() == "alarms cleared (no schedule installed)"
+    monkeypatch.setattr(wc, "install_fallback_schedule", lambda: "/home/pi/wittypi/schedule.wpi.deployed")
+    monkeypatch.setattr(wc, "rearm_schedule", lambda: "2026-10-23 08:00:00")
+    out = wc.end_emergency_backstop()
+    assert out == ("fallback schedule /home/pi/wittypi/schedule.wpi.deployed installed, "
+                   "next startup 2026-10-23 08:00:00")
+    wp.clear_startup_time.assert_not_called()
+
+
+def test_without_any_schedule_the_startup_alarm_is_kept(monkeypatch):
+    # Never clear the only wake: the backstop's startup stays armed
+    wp = MagicMock()
+    monkeypatch.setattr(wc, "witty_pi_4", wp)
+    monkeypatch.setattr(wc, "_require_wittypi", lambda: None)
+    monkeypatch.setattr(wc, "installed_schedule_exists", lambda: False)
+    monkeypatch.setattr(wc, "install_fallback_schedule", lambda: None)
+    assert wc.end_emergency_backstop().startswith("shutdown alarm cleared")
     wp.clear_shutdown_time.assert_called_once()
-    wp.clear_startup_time.assert_called_once()
+    wp.clear_startup_time.assert_not_called()
 
 
 def test_a_failure_never_raises(monkeypatch):

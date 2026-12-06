@@ -123,17 +123,21 @@ def end_emergency_backstop():
     The backstop's shutdown alarm would otherwise still cut power at the old
     emergency's deadline, even on a unit that stays up for another reason (a
     remote session). With a schedule installed, its alarms are re-armed (they
-    replace both of the backstop's); without one, both alarms are cleared.
-    Never raises; returns what it did.
+    replace both of the backstop's). Without one, the fallback schedule is
+    installed and armed (install_fallback_schedule); if that fails, only the
+    shutdown alarm is cleared and the backstop's startup stays, so the unit is
+    never left powered off with no wake. Never raises; returns what it did.
     """
     try:
         _backstop_armed_for['deadline'] = None
         if installed_schedule_exists():
             return f"schedule re-armed, next startup {rearm_schedule()}"
+        source = install_fallback_schedule()
+        if source:
+            return f"fallback schedule {source} installed, next startup {rearm_schedule()}"
         _require_wittypi()
         witty_pi_4.clear_shutdown_time()
-        witty_pi_4.clear_startup_time()
-        return "alarms cleared (no schedule installed)"
+        return "shutdown alarm cleared; no schedule could be installed, startup alarm kept"
     except Exception as e:   # noqa: BLE001 - turning emergency off must not fail on this
         return f"backstop not replaced: {e}"
 

@@ -16,12 +16,20 @@ moves a wake later: an earlier alarm someone set on purpose stays.
 
 A recovery boot (tools/recovery_boot.py) deliberately skips slots to let the
 battery recharge; it leaves RECOVERY_MARK, and this then changes nothing.
+
+The Pi never powers off without a wake: when there is no slot to arm
+(schedule.wpi missing, unusable or past its END), or the RTC can't be read,
+and no future startup is armed, it arms now + recovery_boot's
+fallback_delay_minutes (120 by default), timed by the system clock if the
+RTC can't be read. Every alarm it arms is read back and checked to lie in the
+future by the RTC's own clock; a failed arm or check is retried once.
 """
 
 import argparse
 import os
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta
 from typing import Optional, Tuple
 
@@ -63,15 +71,27 @@ def armed_startup(regs, now: float) -> Optional[float]:
     return None
 
 
+def _fallback(now: float, armed: Optional[float], fallback_s: float, margin_s: float,
+              why: str) -> Tuple[Optional[float], str]:
+    """No slot to arm: keep a future armed startup, else arm now + fallback_s."""
+    if armed is not None and armed >= now + margin_s:
+        armed_text = f"{datetime.fromtimestamp(armed):%Y-%m-%d %H:%M:%S}"
+        return None, f"{why}; armed startup {armed_text} left as it is"
+    wake = now + fallback_s
+    return wake, (f"{why} and no future startup armed; arming the fallback wake, "
+                  f"{datetime.fromtimestamp(wake):%Y-%m-%d %H:%M:%S}")
+
+
 def decide(now: float, armed: Optional[float], schedule_text: Optional[str],
-           margin_s: float = MARGIN_S) -> Tuple[Optional[float], str]:
+           margin_s: float = MARGIN_S,
+           fallback_s: float = rb.DEFAULTS["fallback_delay_minutes"] * 60) -> Tuple[Optional[float], str]:
     """(wake to arm, or None to leave the alarm alone; why)."""
     schedule = rb.parse_schedule(schedule_text) if schedule_text else None
     if schedule is None:
-        return None, "no usable schedule.wpi; alarm left as it is"
+        return _fallback(now, armed, fallback_s, margin_s, "no usable schedule.wpi")
     slot = rb.next_on_start(schedule, now + margin_s)
     if slot is None:
-        return None, "schedule.wpi has no slot left; alarm left as it is"
+        return _fallback(now, armed, fallback_s, margin_s, "schedule.wpi has no slot left")
     slot_text = f"{datetime.fromtimestamp(slot):%Y-%m-%d %H:%M:%S}"
     if armed is None:
         return slot, f"no startup armed; arming the next slot, {slot_text}"
@@ -81,6 +101,42 @@ def decide(now: float, armed: Optional[float], schedule_text: Optional[str],
     if armed > slot + 60:
         return slot, f"armed startup {armed_text} skips the slot at {slot_text}; arming it"
     return None, f"armed startup {armed_text} is the next slot or earlier; left as it is"
+
+
+def _read_clock():
+    """(now, True) from the RTC, else (system clock, False)."""
+    try:
+        return rb.rtc_now(), True
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        print(f"Can't read the WittyPi RTC ({e}); timing by the system clock")
+        return time.time(), False
+
+
+def _read_armed(now: float) -> Optional[float]:
+    try:
+        return armed_startup([rb.i2c_get(r) for r in rb.ALARM1_REGS], now)
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        print(f"Can't read the armed startup ({e}); treating it as none")
+        return None
+
+
+def _arm_and_check(wake: float, margin_s: float = MARGIN_S) -> Optional[str]:
+    """Arm `wake`; None if it holds and lies in the future by the RTC, else the problem."""
+    try:
+        rb.arm_startup(wake)        # raises if the registers don't read back as written
+    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as e:
+        return f"could not arm the startup alarm ({e})"
+    try:
+        rtc = rb.rtc_now()
+        armed = armed_startup([rb.i2c_get(r) for r in rb.ALARM1_REGS], rtc)
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        print(f"Armed, but can't check it against the RTC ({e})")
+        return None                 # the registers read back right; nothing better to check with
+    if armed is None or armed < rtc + margin_s / 2:
+        when = "none" if armed is None else f"{datetime.fromtimestamp(armed):%Y-%m-%d %H:%M:%S}"
+        return (f"armed startup reads as {when}, not in the future by the RTC "
+                f"({datetime.fromtimestamp(rtc):%Y-%m-%d %H:%M:%S})")
+    return None
 
 
 def main(argv=None) -> int:
@@ -95,29 +151,43 @@ def main(argv=None) -> int:
         with open(os.path.join(rb.WITTYPI_DIR, "schedule.wpi")) as f:
             schedule_text = f.read()
     except OSError:
-        print("No schedule.wpi; leaving the alarm alone")
-        return 0
+        print("No schedule.wpi")
+        schedule_text = None
     try:
-        now = rb.rtc_now()
-        armed = armed_startup([rb.i2c_get(r) for r in rb.ALARM1_REGS], now)
-    except (OSError, subprocess.SubprocessError, ValueError) as e:
-        print(f"Can't read the WittyPi ({e}); leaving the alarm alone")
-        return 0
+        fallback_s = float(rb.load_settings()["fallback_delay_minutes"]) * 60
+    except (TypeError, ValueError):
+        fallback_s = rb.DEFAULTS["fallback_delay_minutes"] * 60
+    fallback_s = max(fallback_s, 2 * MARGIN_S)      # never too soon for the WittyPi to take
 
-    wake, why = decide(now, armed, schedule_text)
-    print(why)
-    if wake is None or args.dry_run:
-        return 0
-    try:
-        rb.arm_startup(wake)
-    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as e:
-        print(f"Could not arm the startup alarm ({e})")
+    for attempt in (1, 2):
+        now, from_rtc = _read_clock()
+        armed = _read_armed(now)
+        if from_rtc:
+            wake, why = decide(now, armed, schedule_text, fallback_s=fallback_s)
+        else:
+            # Slot times mean nothing on a clock that may be off; only make sure a wake is armed
+            wake, why = _fallback(now, armed, fallback_s, MARGIN_S, "the RTC can't be read")
+        print(why)
+        if wake is None or args.dry_run:
+            return 0
+        problem = _arm_and_check(wake)
+        if problem is None:
+            break
+        print(problem + ("; retrying" if attempt == 1 else ""))
+    else:
+        try:
+            rb.log_to_wittypi(f"Shutdown check: {why}; FAILED: {problem}.", now)
+        except OSError:
+            pass
         return 1
     wake_text = f"{datetime.fromtimestamp(wake):%Y-%m-%d %H:%M:%S}"
-    rb.log_to_wittypi(f"Shutdown check: {why}.", now)
-    # Same wording as runScript.sh, so the next boot's previously_armed_startup()
-    # finds this alarm and treats a brownout at it as a scheduled wake.
-    rb.log_to_wittypi(f"Schedule next startup at:  {wake_text}", now)
+    try:
+        rb.log_to_wittypi(f"Shutdown check: {why}.", now)
+        # Same wording as runScript.sh, so the next boot's previously_armed_startup()
+        # finds this alarm and treats a brownout at it as a scheduled wake.
+        rb.log_to_wittypi(f"Schedule next startup at:  {wake_text}", now)
+    except OSError as e:
+        print(f"Armed {wake_text}, but could not log it ({e})")
     return 0
 
 
