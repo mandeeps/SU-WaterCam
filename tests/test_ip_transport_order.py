@@ -286,13 +286,35 @@ class TestWiFiThenCellular:
         assert seen.get("power_free") is True
         assert tx.lock_posts is True        # each POST attempt takes its turn instead
 
-    def test_backlog_waits_for_the_last_upload(self):
+    def test_backlog_waits_for_the_last_upload_on_cellular(self):
+        tx = _tx(reachable=False)
+        tx._drain_queue.return_value = {"drained": 2, "failed": False, "failed_file": None, "drained_ts": []}
+        with patch("tools.wake_gate.count_upload", return_value=False):
+            m = _run(tx)
+        m["up"].assert_called_once()
+        tx._drain_queue.assert_not_called()
+        assert m["result"]["success"] is True
+
+    def test_wifi_drains_on_any_upload(self):
         tx = _tx(reachable=True)
         tx._drain_queue.return_value = {"drained": 2, "failed": False, "failed_file": None, "drained_ts": []}
         with patch("tools.wake_gate.count_upload", return_value=False):
-            m = _run(tx, wifi=True)
-        tx._drain_queue.assert_not_called()
-        assert m["result"]["success"] is True
+            _run(tx, wifi=True)
+        tx._drain_queue.assert_called_once()
+
+    def test_modem_powered_on_under_the_lock_before_connecting(self):
+        order = []
+        tx = _tx(reachable=False)
+        with patch("tools.transmit_ip.power_on_modem", side_effect=lambda: order.append("power")):
+            _run(tx, up_effect=lambda c, t: order.append("up") or True)
+        assert order == ["power", "up"]
+
+    def test_skipped_iteration_keeps_the_warmup(self):
+        import ticktalk_main
+        with patch("tools.wake_gate.is_skip", return_value=True), \
+                patch("tools.cellular_warmup.finish") as fin:
+            ticktalk_main.ip_uplink_transmit.__wrapped__(bitmap=[], _sensor_tracker=None, dirname="SKIP")
+        fin.assert_not_called()
 
     def test_stuck_bring_up_not_doubled(self):
         from tools import lock_utils

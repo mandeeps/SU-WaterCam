@@ -375,6 +375,8 @@ def _no_real_lock_files(monkeypatch, tmp_path):
     monkeypatch.setattr(lock_utils, "CAPTURE_LEASE_DIR", str(tmp_path / "capture-leases"))
     monkeypatch.setattr(lock_utils, "CELLULAR_CONNECT_LOCK", str(tmp_path / "connect.lock"))
     monkeypatch.setattr(lock_utils, "POWER_LOCK", str(tmp_path / "power.lock"))
+    from tools import transmit_ip
+    monkeypatch.setattr(transmit_ip, "MODEM_POWER_ON_SETTLE_S", 0)
 
 
 @pytest.fixture(autouse=True)

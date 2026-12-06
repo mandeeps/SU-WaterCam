@@ -129,6 +129,8 @@ def _wait_registered(timeout_s: float) -> str:
         state = _modem_state() or state
         if state in DONE_STATES or time.monotonic() >= end:
             return state
+        if os.path.exists(FINISHED):    # the upload is done (finish()): stop holding the lock
+            return state or "cancelled"
         time.sleep(POLL_S)
 
 

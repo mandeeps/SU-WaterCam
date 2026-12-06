@@ -143,3 +143,11 @@ def test_no_turn_on_the_lock_means_no_power_on(env, monkeypatch):
     open(cw.MARKER, "w").close()
     cw._power_on()
     assert env["switched"] == []
+
+
+def test_wait_stops_when_the_upload_finished(monkeypatch, tmp_path):
+    monkeypatch.setattr(cw, "FINISHED", str(tmp_path / "done"))
+    monkeypatch.setattr(cw, "POLL_S", 0)
+    monkeypatch.setattr(cw, "_modem_state", lambda: "searching")
+    open(cw.FINISHED, "w").close()
+    assert cw._wait_registered(30) == "searching"
