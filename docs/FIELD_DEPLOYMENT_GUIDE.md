@@ -1375,7 +1375,7 @@ be estimated.
 - **Judge the view from the reference photo or a capture, not an `rpicam-still` auto-exposure still.** On some
   units `rpicam-still` with default auto exposure washes out completely (SU-WaterCam #357). The setup program's
   reference photo now uses the capture's own exposure handling. For a quick manual still use
-  `rpicam-still --immediate -n -o test.jpg`, which exposes correctly. Re-aim away from branches close to the lens.
+  `rpicam-still --immediate -n -o test.jpg`, which exposed correctly where tested (#357). Re-aim away from branches close to the lens.
 - **Check the first capture's mask,** not just that it ran. The 5-band iter_100 checkpoint can give masks along
   the frame edges and scattered specks; the team chooses the model per unit (the RGB `segformer_type_pool`
   model is set with a `segformer_daemon` drop-in, as on 006), and the dashboard shows which one a unit runs

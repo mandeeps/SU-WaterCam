@@ -180,18 +180,26 @@ def test_stream_videos_stops_its_background_servers(tmp_path):
         os.symlink(shutil.which(name), bin_dir / name)
     pidfile = tmp_path / "video.pid"
     stub = bin_dir / "python"
-    stub.write_text('#!/bin/sh\necho $$ > "%s"\nexec sleep 30\n' % pidfile)
+    stub.write_text('#!/bin/sh\necho $$ > "%s"\nexec sleep 30 </dev/null >/dev/null 2>&1\n' % pidfile)
     stub.chmod(0o755)
-    subprocess.run([str(bin_dir / "sh"), str(REPO / "tools" / "stream_videos.sh")],
-                   cwd=tmp_path, capture_output=True, timeout=20, env={"PATH": str(bin_dir)})
+    run = subprocess.run([str(bin_dir / "sh"), str(REPO / "tools" / "stream_videos.sh")],
+                         cwd=tmp_path, capture_output=True, text=True, timeout=20,
+                         env={"PATH": str(bin_dir)})
+    # The stub must have been started: otherwise there is nothing to check.
+    assert not any("python" in line for line in run.stderr.splitlines()), run.stderr
     time.sleep(1.0)
     if not pidfile.exists():
-        return  # killed by the trap before the stub wrote its pid
+        return  # started, then stopped by the trap before it wrote its pid
     pid = int(pidfile.read_text())
-    for _ in range(30):
+
+    def gone():
         try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
+            with open(f"/proc/{pid}/stat") as f:
+                return f.read().rsplit(")", 1)[1].split()[0] == "Z"  # killed, not yet reaped
+        except FileNotFoundError:
+            return True
+    for _ in range(30):
+        if gone():
             return
         time.sleep(0.1)
     os.kill(pid, signal.SIGKILL)

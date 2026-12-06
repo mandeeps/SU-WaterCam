@@ -675,7 +675,8 @@ the node and when the node's firewall drops local-network connections.
 For a single still, always pass `--immediate`: `rpicam-still --immediate -n -o test.jpg`.
 Without it `rpicam-still` lets auto exposure settle in a preview first, and on some
 units that photo comes out washed out (overexposed several times over, #357), while
-the capture pipeline, the video stream and `--immediate` stills expose correctly.
+the capture pipeline, the video stream and `--immediate` stills exposed correctly where
+tested.
 
 ### PyTorch (model export only)
 
