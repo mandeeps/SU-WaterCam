@@ -49,6 +49,9 @@ def run_step(ctx: fs.Context, step: fs.Step, number: int) -> str:
         try:
             result = step.fn(ctx)
         except fs.Abort:
+            # Stopped on purpose (q): the resume note says so, not that it was cut short
+            ctx.session.data.setdefault("running", {})["stopped"] = True
+            ctx.session.save()
             raise
         except Exception as e:  # noqa: BLE001 - a bug in one step must not end the session
             result = fs.StepResult("fail", f"The step stopped with an error: {e}")
@@ -90,7 +93,8 @@ def pick_session(ui: fs.TerminalUI, args) -> fs.Session:
                + (f" ({', '.join(done)})" if done else "") + ".")
         cut = (last.data.get("running") or {}).get("step")
         if cut:
-            ui.say(f"  It stopped during '{cut}' (at {last.data['running'].get('at')}): "
+            how = "You stopped it" if last.data["running"].get("stopped") else "It stopped"
+            ui.say(f"  {how} during '{cut}' (at {last.data['running'].get('at')}): "
                    + (f"its earlier result is kept (field_setup.py --step {cut} redoes it)." if cut in done
                       else "that step runs again."))
         if nxt:

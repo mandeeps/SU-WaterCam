@@ -1119,3 +1119,36 @@ def test_a_cut_short_step_that_already_has_a_result_isnt_said_to_run_again(env):
     assert cli.pick_session(ui, Args()).path == old.path
     text = "\n".join(ui.output)
     assert "runs again" not in text and "--step health" in text
+
+
+def test_starting_over_sets_aside_every_older_unfinished_session(env):
+    older = _unfinished(done=("start",))
+    os.rename(older.path, os.path.join(os.path.dirname(older.path), "20200101-000000"))
+    newer = _unfinished()
+    new = cli.pick_session(fs.ScriptedUI(["n", "y"]), Args())
+    new.data["finished"] = "x"
+    new.save()
+    assert fs.Session.latest_unfinished() is None                   # the older one isn't offered later
+    assert fs.Session.load(os.path.join(os.path.dirname(newer.path), "20200101-000000")).data["set_aside"]
+
+
+def test_kept_steps_bring_their_changes_for_the_summary(env):
+    old = _unfinished()
+    old.data["changes"] = [{"what": "set hold_awake = True", "ok": True, "dry_run": False}]
+    old.save()
+    new = cli.pick_session(fs.ScriptedUI(["n", "y"]), Args())
+    assert [c["what"] for c in new.data["changes"]] == ["set hold_awake = True"]
+    assert "Changes made: 1" in cli.summary(new)
+
+
+def test_a_step_stopped_with_q_is_reported_as_stopped_not_cut_short(env):
+    ctx, _ = ctx_for([], FakeRunner(NODE))
+
+    def asks(c):
+        c.ui.ask("  Anything?")                     # no answers left: q
+        return fs.StepResult("pass", "ok")
+    with pytest.raises(fs.Abort):
+        cli.run_step(ctx, fs.Step("health", "A", "Check the node", asks), 1)
+    ui = fs.ScriptedUI([""])
+    cli.pick_session(ui, Args())
+    assert any("You stopped it during 'health'" in line for line in ui.output)

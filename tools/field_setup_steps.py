@@ -240,10 +240,24 @@ class Session:
         for i in carried:
             self.data["steps"][i] = dict(old.data["steps"][i], carried_from=os.path.basename(old.path))
         self.values.update({k: v for k, v in old.values.items() if steps or k == "initial"})
+        if steps:       # what those steps changed on the unit, for the summary's count
+            self.data["changes"] = [dict(c, carried_from=os.path.basename(old.path))
+                                    for c in old.data.get("changes", [])] + self.data["changes"]
         self.data["carried_from"] = os.path.basename(old.path)
         self.save()
-        old.data["set_aside"] = {"at": _now(), "for": os.path.basename(self.path)}
-        old.save()
+        # Every unfinished session before this one is set aside, not only the one carried
+        # over: an older one must not be offered once this one is finished
+        aside = {"at": _now(), "for": os.path.basename(self.path)}
+        for d in glob.glob(os.path.join(SESSIONS_DIR, "2*")):
+            if os.path.normpath(d) == os.path.normpath(self.path):
+                continue
+            try:
+                s = Session.load(d)
+            except (OSError, ValueError):
+                continue
+            if not s.data.get("finished") and not s.data.get("dry_run") and not s.data.get("set_aside"):
+                s.data["set_aside"] = aside
+                s.save()
         return carried
 
     def save(self) -> None:
