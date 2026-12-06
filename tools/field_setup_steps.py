@@ -176,10 +176,13 @@ class ScriptedUI(TerminalUI):
 
 # ── the session record ──────────────────────────────────────────────────────
 
-#: pi's home, not "~" (/root under sudo): a session started under sudo must be found by
-#: a plain run, and read by the site Wi-Fi test, which runs as pi
+#: Under sudo, pi's home, not "~" (/root): a session started under sudo must be found
+#: by a plain run, and read by the site Wi-Fi test, which runs as pi. Any other user
+#: keeps their own ~/field_setup.
 PI_HOME = "/home/pi"
-SESSIONS_DIR = os.environ.get("FIELD_SETUP_DIR") or os.path.join(PI_HOME, "field_setup")
+SESSIONS_DIR = os.path.normpath(os.path.expanduser(os.environ.get("FIELD_SETUP_DIR") or "")
+                                or os.path.join(PI_HOME if os.geteuid() == 0 else os.path.expanduser("~"),
+                                                "field_setup"))
 
 
 def hand_to_pi(path: str) -> None:
@@ -193,7 +196,8 @@ def hand_to_pi(path: str) -> None:
         pi = pwd.getpwnam("pi")
     except (ImportError, KeyError):
         return
-    paths = [os.path.dirname(path)] if os.path.dirname(path) == SESSIONS_DIR else []
+    parent = os.path.dirname(os.path.normpath(path))
+    paths = [parent] if parent == SESSIONS_DIR else []
     for root, dirs, files in os.walk(path):
         paths.append(root)
         paths.extend(os.path.join(root, n) for n in dirs + files)
@@ -205,7 +209,7 @@ def hand_to_pi(path: str) -> None:
 
 
 class Session:
-    """~/field_setup/<YYYYmmdd-HHMMSS>/session.json: progress, recorded values and
+    """SESSIONS_DIR/<YYYYmmdd-HHMMSS>/session.json: progress, recorded values and
     every change, so a dropped connection or a Ctrl-C loses nothing."""
 
     def __init__(self, path: str, data: Optional[Dict[str, Any]] = None):
@@ -241,6 +245,10 @@ class Session:
 
     def save(self) -> None:
         tmp = os.path.join(self.path, "session.json.tmp")
+        try:
+            os.remove(tmp)      # one left by a killed run, perhaps root's: never written into
+        except FileNotFoundError:
+            pass
         with open(tmp, "w") as f:
             json.dump(self.data, f, indent=2, default=str)
         os.replace(tmp, os.path.join(self.path, "session.json"))

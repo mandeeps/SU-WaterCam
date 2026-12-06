@@ -43,16 +43,39 @@ def test_field_setup_finds_pis_wittypi_and_powerlog_under_sudo(tmp_path):
                    "/home/pi/wittypi/wittyPi.log", "/home/pi/powerlog/powerlog.csv"]
 
 
+def _sessions_dir(home, euid):
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    code = (f"import os; os.geteuid = lambda: {euid}; import sys; sys.path.insert(0, 'tools'); "
+            "import field_setup_steps as fs; print(fs.SESSIONS_DIR)")
+    env = {k: v for k, v in os.environ.items() if k != "FIELD_SETUP_DIR"}
+    env["HOME"] = home
+    return subprocess.run([sys.executable, "-c", code], cwd=repo, env=env, capture_output=True,
+                          text=True, check=True).stdout.strip()
+
+
 def test_field_setup_keeps_sessions_in_pis_home_under_sudo():
     """A session started under sudo must be found by a plain run, and read by the
     site Wi-Fi test job (User=pi): not /root/field_setup."""
-    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    code = "import sys; sys.path.insert(0, 'tools'); import field_setup_steps as fs; print(fs.SESSIONS_DIR)"
-    env = {k: v for k, v in os.environ.items() if k != "FIELD_SETUP_DIR"}
-    env["HOME"] = "/root"
-    out = subprocess.run([sys.executable, "-c", code], cwd=repo, env=env, capture_output=True,
-                         text=True, check=True).stdout.strip()
-    assert out == "/home/pi/field_setup"
+    assert _sessions_dir("/root", 0) == "/home/pi/field_setup"
+
+
+def test_another_user_keeps_their_own_sessions():
+    """A login other than pi can't write pi's folder."""
+    assert _sessions_dir("/home/someone", 1001) == "/home/someone/field_setup"
+    assert _sessions_dir("/home/pi", 1000) == "/home/pi/field_setup"
+
+
+def test_a_leftover_tmp_file_doesnt_stop_saving(tmp_path, monkeypatch):
+    """A run killed mid-save under sudo leaves a root-owned session.json.tmp,
+    which pi can't open for writing; it is removed first (pi owns the folder)."""
+    monkeypatch.setattr(fs, "SESSIONS_DIR", str(tmp_path / "field_setup"))
+    s = fs.Session.new()
+    tmp = os.path.join(s.path, "session.json.tmp")
+    open(tmp, "w").close()
+    os.chmod(tmp, 0o400)                    # not writable by this user, as root's would be for pi
+    s.data["values"]["x"] = 1
+    s.save()
+    assert fs.Session.load(s.path).values["x"] == 1
 
 
 def test_a_session_saved_as_root_is_handed_to_pi(tmp_path, monkeypatch):
