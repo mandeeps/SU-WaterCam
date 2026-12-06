@@ -94,3 +94,13 @@ def test_lora_thresholds_section_defaults():
         assert json.load(f)["lora_thresholds"] == cs.lora_threshold_defaults()
     for key in cs.lora_threshold_defaults():
         assert not cs.get(key, section="lora_thresholds").accepts_set    # edit the file, not remote
+
+
+def test_cellular_keys_match_the_code_defaults():
+    # cellular_health reads these from ip_upload with its own defaults; keep them in step
+    from tools import cellular_health as ch
+    assert cs.get("cellular_data_cap_mb", section="ip_upload").default * 1_000_000 == ch.DATA_CAP_BYTES
+    assert cs.get("cellular_daily_budget_min", section="ip_upload").default * 60 == ch.DAILY_BUDGET_S
+    assert cs.get("cellular_warmup", section="ip_upload").default is False
+    for key in ("cellular_data_cap_mb", "cellular_daily_budget_min", "cellular_warmup"):
+        assert not cs.get(key, section="ip_upload").accepts_set     # not by downlink (yet)

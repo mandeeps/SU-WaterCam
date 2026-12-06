@@ -82,6 +82,57 @@ def unpack_graph(filename):
     return graph
 
 
+def _lines_since(log_text: str, since: float, stamp_re: str) -> str:
+    """The Witty Pi log lines stamped at or after `since` (unstamped lines dropped)."""
+    import re as _re
+    from datetime import datetime as _dt
+    keep = []
+    for line in log_text.splitlines():
+        m = _re.match(stamp_re, line)
+        try:
+            if m and _dt.strptime(m.group(1), "%Y-%m-%d %H:%M:%S").timestamp() >= since:
+                keep.append(line)
+        except ValueError:
+            pass
+    return "\n".join(keep) + ("\n" if keep else "")
+
+
+def _wittypi_daemon_ready(timeout_s=None, poll_s=1.0) -> bool:
+    """The Witty Pi daemon has sent SYS_UP and armed its alarms this boot (waits up to
+    timeout_s, by default wait_for_wittypi_schedule's 120 s). Without the boot mark,
+    this boot's lines are told by their stamps against the boot time from the RTC.
+    False when it can't be told: no RTC either, an import failure, an unreadable log."""
+    import time as _time
+    try:
+        from tools import recovery_boot as _rb
+        ws = _rb.ws
+        timeout_s = ws.TIMEOUT_S if timeout_s is None else timeout_s
+        log_path = os.path.join(_rb.WITTYPI_DIR, "wittyPi.log")
+        offset = ws.boot_offset()
+        if offset is not None:
+            return _rb.wait_until_daemon_ready(log_path, offset, timeout_s, poll_s)
+        # No boot mark: this boot's lines are the ones stamped after the boot time by the
+        # RTC (right from power-on; the system clock can be stale until the daemon or
+        # rtc-early-clock sets it). Both the SYS_UP line and the schedule line must be there.
+        print(f"No {ws.BOOT_OFFSET_FILE}: telling this boot's Witty Pi log lines by their time",
+              flush=True)
+        try:
+            since = _rb.boot_time_from_rtc() - ws.BOOT_SLACK_S
+        except (OSError, subprocess.SubprocessError, ValueError) as e:
+            print(f"Can't read the Witty Pi RTC ({e}): can't tell this boot's log lines", flush=True)
+            return False
+        deadline = _time.monotonic() + timeout_s
+        while True:
+            if _rb.daemon_ready(_lines_since(ws.read_tail(log_path), since, ws.STAMP)):
+                return True
+            if _time.monotonic() >= deadline:
+                return False
+            _time.sleep(poll_s)
+    except Exception as e:      # noqa: BLE001 - can't tell: don't halt with the power on
+        print(f"Could not check the Witty Pi daemon ({e})", flush=True)
+        return False
+
+
 def shutdown_after_graph_load_failure(error, commands=None, now=None) -> bool:
     """The graph can't be loaded (checksum mismatch, damaged pickle): power off
     rather than exit for systemd to restart, which repeats the failure until the
@@ -90,7 +141,8 @@ def shutdown_after_graph_load_failure(error, commands=None, now=None) -> bool:
     (tools/ensure_next_wake.py, which arms a fallback wake if no slot fits).
 
     Stays up, as before, while the unit is held for bench work (hold_awake), in
-    a remote debug session or in the installer's grace after field setup.
+    a remote debug session or in the installer's grace after field setup, and
+    until the Witty Pi daemon has reported ready (SYS_UP) this boot.
     Returns True once a shutdown command succeeded."""
     import time as _time
     print(f"ERROR: the graph could not be loaded: {error}", flush=True)
@@ -111,6 +163,14 @@ def shutdown_after_graph_load_failure(error, commands=None, now=None) -> bool:
         why = "held (hold_awake)" if held else ("a remote debug session" if session
                                                  else "the installer's grace")
         print(f"Not powering off: {why}; exiting with the error", flush=True)
+        return False
+    if not _wittypi_daemon_ready():
+        # Halting before the daemon's SYS_UP leaves the Pi off with the power on: the
+        # Witty Pi never cuts it, so no wake comes and the battery drains. Exit with the
+        # error instead; Restart=on-failure tries again once wait_for_wittypi_schedule
+        # has waited for the daemon, and max_awake's backstop still applies.
+        print("Not powering off: the Witty Pi daemon has not reported ready this boot "
+              "(SYS_UP and its alarms); exiting with the error", flush=True)
         return False
     print("Powering off; the next wake is armed on the way down", flush=True)
     for cmd in commands:
