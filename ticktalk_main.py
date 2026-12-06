@@ -2551,6 +2551,8 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
                                 cellular_health.record_attempt(False, _time.monotonic() - cell_t0)
                             except Exception:
                                 pass
+                            # power_on_modem may hold USB already: leave the teardown owed
+                            users.request_teardown()
                             raise
                     cell_connect_s = _time.monotonic() - cell_t0
                     if not cellular_started:

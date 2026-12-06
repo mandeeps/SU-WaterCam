@@ -143,7 +143,12 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
                         dl = drain_deadline()
                         if dl is not None:
                             budget = min(budget, int(dl - time.monotonic()))
-                        started = cellular_up(cell, budget) if budget >= 20 else False
+                        try:
+                            started = cellular_up(cell, budget) if budget >= 20 else False
+                        except Exception:
+                            # power_on_modem may hold USB already: leave the teardown owed
+                            users.request_teardown()
+                            raise
                         if not started:
                             users.request_teardown()    # give USB back and stop a late activation
                             try:

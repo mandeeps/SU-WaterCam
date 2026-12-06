@@ -177,6 +177,17 @@ class TestWiFiThenCellular:
         assert m["result"]["status"] == "error"
         m["down"].assert_called_once_with("Quectel")
 
+    def test_cellular_comes_down_even_if_bringing_it_up_raises(self):
+        # power_on_modem may already hold USB: an exception from cellular_up must
+        # still leave a teardown owed, or the modem stays powered (#382 review)
+        tx = _tx(reachable=False)
+
+        def boom(conn, timeout):
+            raise RuntimeError("nmcli crashed")
+        m = _run(tx, up_effect=boom)
+        assert m["result"]["status"] == "error"
+        m["down"].assert_called_once_with("Quectel")
+
     def test_existing_session_is_used_while_wifi_is_down(self):
         tx = _tx(reachable=True)
         m = _run(tx, status=ON_DEMAND_UP, wifi=False)
@@ -1462,3 +1473,36 @@ def test_power_on_modem_acquires_usb_only_under_the_lock(monkeypatch, held, acqu
     monkeypatch.setattr(tip, "MODEM_POWER_ON_SETTLE_S", 0)
     tip.power_on_modem()
     assert acquire.called is acquired
+
+
+def test_backlog_bring_up_that_raises_still_takes_cellular_down(tmp_path, monkeypatch):
+    # drain_on_lora_wake: power_on_modem may already hold USB when cellular_up
+    # raises; the teardown must still run (#382 review)
+    import time as _t
+    from unittest.mock import MagicMock
+    from tools import ip_backlog, lock_utils, cellular_health
+    import tools.transmit_ip as tip
+    monkeypatch.setattr(lock_utils, "CELLULAR_USERS_LOCK", str(tmp_path / "users.lock"))
+    monkeypatch.setattr(lock_utils, "CELLULAR_TEARDOWN_OWED", str(tmp_path / "owed"))
+    monkeypatch.setattr(lock_utils, "CELLULAR_CONNECT_LOCK", str(tmp_path / "connect.lock"))
+    monkeypatch.setattr(lock_utils, "PowerHold", MagicMock())
+    monkeypatch.setattr(ip_backlog, "STATE_PATH", str(tmp_path / "ip_backlog.json"))
+    monkeypatch.setattr(cellular_health, "STATE_PATH", str(tmp_path / "cellular_health.json"))
+    monkeypatch.setattr(cellular_health, "policy", lambda *a, **k: cellular_health.Policy(True, False, False, ""))
+    monkeypatch.setattr(tip, "wifi_connected", lambda: False)
+    monkeypatch.setattr(tip, "drain_deadline", lambda *a, **k: None)
+    monkeypatch.setattr(tip, "cellular_status", lambda c: {"active": False})
+    monkeypatch.setattr(tip, "power_on_modem", lambda: None)
+    down = MagicMock()
+    monkeypatch.setattr(tip, "cellular_down", down)
+
+    def boom(conn, timeout):
+        raise RuntimeError("nmcli crashed")
+    monkeypatch.setattr(tip, "cellular_up", boom)
+    tx = MagicMock()
+    tx.backlog_oldest.return_value = _t.time() - 7 * 86400 + 3600     # ages out in an hour
+    tx.max_queue_age_days = 7
+    tx.cellular_connect_timeout_s = 90
+    with pytest.raises(RuntimeError):
+        ip_backlog.drain_on_lora_wake(tx, "Quectel", on_demand=True, cellular_active=False)
+    down.assert_called_once_with("Quectel")

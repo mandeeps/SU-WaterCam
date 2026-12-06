@@ -142,7 +142,7 @@ def _wait_registered(timeout_s: float) -> str:
             return state
         if os.path.exists(FINISHED):    # the upload is done (finish()): stop holding the lock
             return state or "cancelled"
-        time.sleep(POLL_S)
+        time.sleep(max(0.0, min(POLL_S, end - time.monotonic())))   # never past the deadline
 
 
 def start(config_path=None, wait=False) -> str:

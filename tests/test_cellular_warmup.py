@@ -180,3 +180,16 @@ def test_no_query_once_the_deadline_passed(monkeypatch, tmp_path):
     monkeypatch.setattr(cw, "_modem_state", lambda *a: calls.append(a) or "searching")
     assert cw._wait_registered(10) == "searching"
     assert len(calls) == 1
+
+
+def test_poll_sleep_never_runs_past_the_deadline(monkeypatch, tmp_path):
+    # A query returning with 0.5 s left must not then sleep the full POLL_S
+    clock = iter([0, 9, 9.5, 9.5, 10, 10, 10])
+    sleeps = []
+    monkeypatch.setattr(cw.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(cw.time, "sleep", sleeps.append)
+    monkeypatch.setattr(cw, "POLL_S", 2)
+    monkeypatch.setattr(cw, "FINISHED", str(tmp_path / "finished"))
+    monkeypatch.setattr(cw, "_modem_state", lambda *a: "searching")
+    cw._wait_registered(10)
+    assert sleeps and max(sleeps) <= 0.5
