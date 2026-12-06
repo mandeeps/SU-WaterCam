@@ -17,12 +17,18 @@ from the kernel and early userspace.
 
 A Pi 4's four USB ports share one power switch, so the modem and microphone
 are always on or off together. uhubctl needs root: pi runs it through doas
-with the four rules in config/doas.conf.
+with the four rules in config/doas.conf; a root process (field_setup.py under
+sudo) runs it directly, as doas refuses root.
 """
 import os
 import glob
 import subprocess
 import time
+
+try:
+    from tools.privileged import as_root
+except ImportError:          # imported as plain usb_power, with tools/ on the path (remote_debug.py)
+    from privileged import as_root
 
 UHUBCTL = "/usr/sbin/uhubctl"
 # The VL805's USB 2 hub and the USB 3 root hub; both are switched to keep
@@ -38,7 +44,7 @@ def _switch(action: str) -> bool:
     ok = True
     for hub in HUBS:
         try:
-            r = subprocess.run(["doas", UHUBCTL, "-l", hub, "-a", action],
+            r = subprocess.run(as_root(UHUBCTL, "-l", hub, "-a", action),
                                capture_output=True, text=True, timeout=10)
             ok = ok and r.returncode == 0
         except (OSError, subprocess.SubprocessError):

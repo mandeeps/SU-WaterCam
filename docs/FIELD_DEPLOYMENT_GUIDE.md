@@ -1204,6 +1204,9 @@ for the site:
 - [ ] **Power feed:** on the P2 harness, or the USB-C plug passed a push and
       wiggle test with no new boot; then tilt the closed box in every direction,
       including the mounting angle, again with no new boot (1.11.1).
+      `venv/bin/python tools/field_setup.py --step wiggle` runs the 60 s watched
+      test (output voltage, throttle flags, restarts); field setup at the site no
+      longer does.
 - [ ] **mDot:** `AT+FSB?` is 1 and `AT+JR?` is 0 (`tools/mdot_subband.py --check`),
       `AT+WDOG?` starts with 20. On `4.1.5-wc2610-sw3` or later, `AT+SILENCE?` shows
       `60,1,…` after the LoRa daemon has run 5 minutes (stop it to query, then start

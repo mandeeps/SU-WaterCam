@@ -142,3 +142,25 @@ def test_stages_without_calibrate_mode_is_refused(monkeypatch, capsys):
         runpy.run_path(cal.__file__, run_name="__main__")
     assert e.value.code == 2
     assert "--stages only applies to --mode calibrate" in capsys.readouterr().err
+
+
+def test_the_magnetometer_stage_gives_up_instead_of_waiting_forever(tmp_path, monkeypatch, capsys):
+    """007, 2026-12-06: mounted, the magnetometer never reached 3 and the stage
+    ran until it was killed by hand."""
+    clock = {"t": 0.0, "calls": 0}
+
+    def monotonic():
+        clock["calls"] += 1
+        if clock["calls"] > 10000:
+            raise RuntimeError("the magnetometer stage never ended")
+        clock["t"] += 1.0
+        return clock["t"]
+    monkeypatch.setattr(cal.time, "monotonic", monotonic)
+    monkeypatch.setattr(cal.time, "sleep", lambda s: None)
+    monkeypatch.setattr("builtins.input", lambda *a: "")
+    imu = FakeIMU(_block(11, 55, 31, 41, 56), status={"system": 0, "gyro": 3, "accel": 3, "mag": 1})
+    status = cal.run_calibration_procedure(imu, str(tmp_path / "cal.json"), "UFO-007", 0.0, ("mag",))
+    assert status["mag"] == 1
+    out = capsys.readouterr().out
+    assert "Can't reach mag=3/3 here" in out and "Magnetometer calibrated" not in out
+    assert json.load(open(tmp_path / "cal.json"))["components"]["mag"] is None    # mag 1 isn't saved

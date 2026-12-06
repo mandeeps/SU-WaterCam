@@ -281,16 +281,16 @@ everything that needs the box in hand comes before it is fixed in place:
 | A. Before mounting | 0 | Start: hold the unit awake (`hold_awake`, `ticktalk` stopped and disabled), record the setup network | 0 |
 | | 1 | Check the node (`initial_health_check.py`, throttle flags) | 1 |
 | | 2 | New site or new angle: back up, then clear GPS home, flood baseline, orientation reference | 2 |
-| | 3 | Power wiggle test: 60 s watching the Witty Pi output, throttle flags and restarts | 5 (moved before mounting: tugging and tilting needs the box in hand) |
-| | 4 | Magnetometer, at a clean spot, then a log check | 3 |
-| | 5 | Signal at the chosen spot: LoRa health, site Wi-Fi seen | 6 (a first look, so a unit isn't mounted out of range) |
-| B. Mounting | 6 | Mount and record (height, heading, pole, magnetic sources, RTK camera position); pose reference reset | 4 |
-| C. Final position | 7 | Connectivity: LoRa sub-band rejoin and 3 health checks, site Wi-Fi, cellular | 6 |
-| | 8 | Power at the mount (the case stays open until the data check after step 12) | 5 |
-| | 9 | Mount heading from the RTK bearing (skipped without RTK: pose provisional) | 8 |
-| | 10 | Reference photo (below) | 9-10 |
-| | 11 | First capture with the shutdown intercepted (`tools/held_capture.sh`), then the flood baseline | 11 |
-| | 12 | Finish: schedule from the dashboard, hold off, `ticktalk` on, recovery boot and Witty Pi settings (without asking), setup network's autoconnect off, final check, logs | 12 |
+| | (bench) | Power wiggle test: 60 s watching the Witty Pi output, throttle flags and restarts | 5; moved to the bench in 2026-12 (`--step wiggle`), the steps after it moved up one |
+| | 3 | Magnetometer, at a clean spot and before tightening (skipped if the unit is already fixed), then a log check | 3 |
+| | 4 | Signal at the chosen spot: LoRa health, site Wi-Fi seen | 6 (a first look, so a unit isn't mounted out of range) |
+| B. Mounting | 5 | Mount and record (height, heading, pole, magnetic sources, RTK camera position); pose reference reset | 4 |
+| C. Final position | 6 | Connectivity: LoRa sub-band rejoin and 3 health checks, site Wi-Fi, cellular | 6 |
+| | 7 | Power at the mount (the case stays open until the data check after step 11) | 5 |
+| | 8 | Mount heading from the RTK bearing (skipped without RTK: pose provisional) | 8 |
+| | 9 | Reference photo (below) | 9-10 |
+| | 10 | First capture with the shutdown intercepted (`tools/held_capture.sh`), then the flood baseline | 11 |
+| | 11 | Finish: schedule from the dashboard, hold off, `ticktalk` on, recovery boot and Witty Pi settings (without asking), setup network's autoconnect off, final check, logs | 12 |
 
 Rules it keeps:
 
@@ -313,7 +313,7 @@ Rules it keeps:
   it is checked in place.
 - **Plain ASCII** output, readable on a serial console.
 
-The reference photo (step 10) is a full raw frame from the unit's camera,
+The reference photo (step 9) is a full raw frame from the unit's camera,
 `rpicam-still --nopreview --width 2592 --height 1944`, the capture workflow's
 size, which the camera calibration is for. The dashboard draws water maps on it
 through that calibration (WaterCam-Team/API#264). The script checks the size,
@@ -351,5 +351,5 @@ upload it by hand.
 - Client Wi-Fi outside setup is settled: it is the second reporting transport,
   joined during each wake, so it follows the wake schedule and needs no duty
   cycle of its own. The setup session's network (a team phone hotspot) is saved
-  for the visit and its autoconnect turned off at step 12 (it asks; default yes), so the site's
+  for the visit and its autoconnect turned off at step 11 (it asks; default yes), so the site's
   network is the one used for reporting afterwards.

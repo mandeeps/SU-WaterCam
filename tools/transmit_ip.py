@@ -66,6 +66,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import requests
 
 from tools import config_io, drop_counter
+from tools.privileged import as_root
 
 logger = logging.getLogger(__name__)
 
@@ -1585,7 +1586,7 @@ def correct_clock(uplink_result: Dict[str, Any]) -> Optional[float]:
     daylight-saving changes. The uplink reply's time (server_time()) fixes that
     once the upload has reached the server. Only an offset over
     CLOCK_TOLERANCE_S is corrected, through the root-owned SET_CLOCK helper and
-    its doas rule, to the millisecond. Returns the offset applied, or None.
+    its doas rule (directly when already root), to the millisecond. Returns the offset applied, or None.
 
     Runs at most once per boot, and not at all when the clock was already set
     from network time or GPS this boot (TIME_SOURCE). A clock from LoRa time is
@@ -1625,11 +1626,11 @@ def correct_clock(uplink_result: Dict[str, Any]) -> Optional[float]:
         return None
     target = time.time() + offset
     try:
-        r = subprocess.run(["doas", SET_CLOCK, f"{target:.3f}"], capture_output=True, text=True, timeout=30)
+        r = subprocess.run(as_root(SET_CLOCK, f"{target:.3f}"), capture_output=True, text=True, timeout=30)
         if r.returncode == 2:
             # A helper from before fractional seconds (not yet reinstalled): whole seconds
             target = time.time() + offset
-            r = subprocess.run(["doas", SET_CLOCK, str(int(round(target)))],
+            r = subprocess.run(as_root(SET_CLOCK, str(int(round(target)))),
                                capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError) as exc:
         logger.warning("clock correction failed: %s", exc)
