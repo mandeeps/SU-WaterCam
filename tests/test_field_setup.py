@@ -1101,3 +1101,33 @@ def test_a_unit_with_the_default_cellular_profile_is_still_offered_the_test(env)
     asked = _asked(ui)
     fs.step_connectivity(ctx)
     assert [p for p in asked if "Test cellular" in p]
+
+
+def test_when_the_mdot_cant_be_asked_connectivity_rejoins_and_checks_as_before(env):
+    """No daemon, or one that didn't reply: None, which is not 'silent'."""
+    runner = FakeRunner([("mdot_answers(get_lora_handler", "null\n", 0)] + NODE)
+    ctx, ui = ctx_for([], runner)
+    asked = []
+    ui.yes_no = lambda prompt, default=None: (asked.append(prompt), "Rejoin" in prompt)[1]
+    res = fs.step_connectivity(ctx)
+    assert [p for p in asked if "Rejoin" in p] and runner.ran("--rejoin")
+    assert len(runner.ran("h.assess(")) == 3
+    assert res.values["connectivity"]["mdot_answers"] is None
+
+
+@pytest.mark.parametrize("out,rc,want", [("true\n", 0, True), ("false\n", 0, False), ("null\n", 0, None),
+                                         ('{"a": 1}\n', 0, None), ("", 0, None), ("Traceback\n", 1, None),
+                                         ("noise\ntrue\n", 0, True)])
+def test_the_mdot_probe_reads_only_a_true_or_false_answer(env, out, rc, want):
+    ctx, _ = ctx_for([], FakeRunner([("mdot_answers(get_lora_handler", out, rc)] + NODE))
+    assert fs.mdot_answers(ctx) is want
+
+
+def test_a_silent_mdot_with_working_wifi_warns_and_names_the_path(env, monkeypatch):
+    runner = FakeRunner(MDOT_SILENT + NODE)
+    ctx, ui = ctx_for([], runner)
+    _asked(ui)
+    monkeypatch.setattr(fs, "_site_wifi_test", lambda c: {"site": "site", "ok": True})
+    res = fs.step_connectivity(ctx)
+    assert res.status == "warn"
+    assert "LoRa transceiver (mDot)" in res.message and "site Wi-Fi" in res.message
