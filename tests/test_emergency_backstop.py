@@ -130,3 +130,18 @@ def test_backstop_arms_the_startup_first_and_no_shutdown_without_it():
         wc.arm_emergency_backstop(NOW, 0)
     assert order == ["startup"]          # the startup failed: no shutdown alarm armed
     wc._backstop_armed_for['deadline'] = None
+
+
+def test_emergency_hours_rule_is_the_same_in_max_awake():
+    # The graph ends emergency mode (and arms the Witty Pi backstop) by
+    # wittypi_control.emergency_hours; max_awake must not cut it short or let it
+    # run longer for the same config value.
+    from tools import max_awake
+    cases = [(24, 24.0), (12.5, 12.5), ("48", 48.0), (" 6 ", 6.0), (0, 72.0), ("0", 72.0),
+             (-5, 72.0), ("-5", 72.0), (float("nan"), 72.0), (float("inf"), 72.0),
+             (True, 24.0), (False, 24.0), (None, 24.0), ("abc", 24.0), ("", 24.0), ([1], 24.0)]
+    for value, hours in cases:
+        assert wc.emergency_hours(value) == hours, value
+        assert max_awake.emergency_hours(value) == hours, value
+        limit = max_awake.emergency_limit_min({"emergency_max_hours": value, "emergency_frequency": 10})
+        assert limit == hours * 60 + max_awake.EMERGENCY_MARGIN_MIN + 10, value
