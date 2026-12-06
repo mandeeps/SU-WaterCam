@@ -119,13 +119,27 @@ sudo ip link set wwan0 mtu 1460                     # the running link, if it is
 Undo with `gsm.mtu 0` (automatic). Its effect on daily data use is still being
 measured.
 
-The limit comes from the carrier's network path, not from signal strength, so
-it should hold for every unit on the same SIM and breakout. So far it has been
-measured on one unit only. A lower MTU than the path needs costs almost nothing,
-but one higher than the path breaks connections. Field setup's cellular test now
-measures the path MTU (`transmit_ip.probe_path_mtu`: "don't fragment" pings at
-1500, 1460, 1420 and 1280) and sets the profile's `gsm.mtu` to it. The readiness
-check warns when a cellular unit's profile is still on automatic (#377).
+The limit comes from the carrier's network path, not from signal strength. Every
+unit measured so far carries 1460 and fails at 1500: 009 and 010, and the bench
+unit 005 (2026-12-06, with its link raised to 1500 for the probe; an earlier
+reading of 1420 on 005 was capped by its link, then set to 1430). A lower MTU than
+the path needs costs almost nothing, but one higher than the path breaks
+connections. So:
+
+- **The installer** (`tools/install_system.py`) sets the profile's `gsm.mtu` to
+  1420 while it is still automatic (0), a margin below the 1460 measured so far,
+  and never changes a value already set.
+  It changes only the stored profile; a link that is up keeps its MTU until the
+  next bring-up.
+- **Field setup's cellular test** measures the site's path MTU
+  (`transmit_ip.probe_path_mtu`: "don't fragment" pings at 1500, 1460, 1420 and
+  1280) and sets `gsm.mtu` to it, replacing the installer's 1420. It first raises
+  the running link to 1500 (`transmit_ip.lift_link_mtu`, with `sudo -n`), because
+  a ping larger than the link's own MTU fails on the unit and the test could
+  otherwise never measure above 1420. If that fails, it says so and leaves the
+  profile as it is.
+- **The readiness check** warns when a cellular unit's profile is still on
+  automatic (#377).
 
 ## Options not yet tried (Tailscale stays, for remote access)
 

@@ -1719,6 +1719,34 @@ def cellular_up(connection: str, timeout_s: int = 90) -> bool:
 MTU_PROBE_SIZES = (1500, 1460, 1420, 1280)
 
 
+#: Where the kernel shows each interface's MTU; tests point it elsewhere
+SYSFS_NET = "/sys/class/net"
+
+
+def lift_link_mtu(iface: str = "wwan0", mtu: int = MTU_PROBE_SIZES[0]) -> int:
+    """Raise the running link's MTU to `mtu` so probe_path_mtu can try every size:
+    a "don't fragment" ping larger than the link's own MTU fails on the unit
+    ("message too long"), so a profile set to 1420 (the installer's default) would
+    otherwise always measure 1420. Transient: the profile's gsm.mtu applies again
+    at the next bring-up. Needs root (sudo -n). Returns the link's MTU afterwards,
+    0 if unreadable."""
+    path = os.path.join(SYSFS_NET, iface, "mtu")
+
+    def read() -> int:
+        try:
+            with open(path) as f:
+                return int(f.read().strip())
+        except (OSError, ValueError):
+            return 0
+    if 0 < read() < mtu:
+        try:
+            subprocess.run(["sudo", "-n", "ip", "link", "set", iface, "mtu", str(mtu)],
+                           capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return read()
+
+
 def probe_path_mtu(iface: str = "wwan0", host: str = "1.1.1.1") -> Optional[int]:
     """The largest of MTU_PROBE_SIZES that reaches `host` through `iface` with
     "don't fragment" set; None if none does (no link, or ICMP blocked). A path

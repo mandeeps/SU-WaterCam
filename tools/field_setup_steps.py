@@ -789,17 +789,26 @@ def step_mount(ctx: Context) -> StepResult:
 
 def _set_cellular_mtu(ctx: "Context", ui, conn: str, out: str) -> None:
     """Set the cellular profile's MTU to the path MTU the test measured (#377):
-    the path through 1NCE carries 1460, not the link's 1500, and larger packets
-    are dropped without an error. Kept in the profile, so it applies at every
-    bring-up. Nothing is changed when the probe found nothing or the full 1500."""
+    the paths through 1NCE measured so far carry 1460, not the link's 1500, and larger
+    packets are dropped without an error. Kept in the profile, so it applies at
+    every bring-up. It replaces any value already set (the installer's 1420 default
+    included), except automatic when the path carries the full 1500. Nothing is
+    changed when the probe found nothing, or when the link couldn't be raised to
+    1500 for the probe (sizes above the link's MTU can't be tried)."""
     m = re.search(r"^mtu (\d+)$", out, re.M)
     mtu = int(m.group(1)) if m else 0
     if not mtu:
         ui.say("  Path MTU: not measured (cellular didn't come up, or pings are blocked).")
         return
+    m = re.search(r"^link_mtu (\d+)$", out, re.M)
+    link = int(m.group(1)) if m else 0
+    if 0 < link < 1500 and mtu >= link:
+        ui.say(f"  Path MTU over cellular: at least {mtu}, but the link stayed at {link} (raising it for the test "
+               "needs sudo), so larger sizes weren't tried. Profile left as it is.")
+        return
     current = (ctx.run(["nmcli", "-g", "gsm.mtu", "connection", "show", conn], timeout=15).stdout or "").strip()
     ui.say(f"  Path MTU over cellular: {mtu} (profile setting: {current or 'unknown'}).")
-    if mtu >= 1500 or current == str(mtu):
+    if current == str(mtu) or (mtu >= 1500 and current in ("auto", "0")):
         return
     ctx.change(f"set '{conn}' MTU to {mtu}",
                ["sudo", "-n", "nmcli", "connection", "modify", conn, "gsm.mtu", str(mtu)],
@@ -848,6 +857,7 @@ def step_connectivity(ctx: Context) -> StepResult:
             r = ctx.py("import sys; from tools import transmit_ip as t\n"
                        f"up = t.cellular_up({conn!r}, 90)\n"
                        "ok = up and t.IPTransmitter().is_reachable()\n"
+                       "print('link_mtu', (up and t.lift_link_mtu()) or 0)\n"
                        "print('mtu', (up and t.probe_path_mtu()) or 0)\n"
                        "try:\n"
                        f"    t.cellular_down({conn!r})\n"

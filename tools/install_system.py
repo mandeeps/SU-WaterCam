@@ -23,6 +23,8 @@ What it does, and only when something differs from the repo:
   `--confirm-firewall` (which enables them for boot) runs from a new SSH session
   first; a reboot before that also comes back without them;
 - sets gpsd DEVICES="" (quectel-gnss.service hands gpsd the port);
+- sets the cellular profile's gsm.mtu to 1420 while it is automatic (0), never over a
+  value already set: the stored profile only, used from the next bring-up (#377);
 - removes units and drop-ins that releases have retired;
 - applies the Witty Pi daemon patch (tools/wittypi_patch.py);
 - enables the infrastructure units and reloads systemd; restarts lora_daemon and
@@ -63,6 +65,11 @@ VERSION_CACHE = "/tmp/watercam-version.json"
 FIREWALL_ROLLBACK_UNIT = "watercam-fw-rollback"
 FIREWALL_ROLLBACK_DELAY = "5min"
 FIREWALL_RULES = "/etc/nftables.d/watercam-host.nft"
+#: gsm.mtu for a cellular profile still on automatic (the link's 1500). The paths
+#: through 1NCE measured so far (005, 009, 010) carry 1460 and drop larger packets
+#: without an error (#377); 1420 leaves a margin for a path not yet measured. Field
+#: setup's cellular test measures the site's path and replaces it.
+DEFAULT_CELLULAR_MTU = 1420
 
 SYSTEMD = "/etc/systemd/system"
 WITTYPI = "/home/pi/wittypi"
@@ -297,6 +304,7 @@ class Installer:
             self.plan_item(item)
         self.plan_journald()
         self.plan_gpsd()
+        self.plan_cellular_mtu()
         self.plan_retired()
         self.plan_wittypi_patch()
         self.plan_units()
@@ -381,6 +389,36 @@ class Installer:
                 f.write(new)
         self.add("edit", GPSD_DEFAULTS, 'set DEVICES="" (quectel-gnss.service hands gpsd the port)',
                  run=fix, tags=("gpsd",))
+
+    def cellular_connection(self) -> str:
+        try:
+            cfg = json.load(open(os.path.join(self.repo, "runtime_config.json")))
+            return (cfg.get("ip_upload") or {}).get("cellular_connection") or "Quectel"
+        except (OSError, ValueError, AttributeError):
+            return "Quectel"
+
+    def plan_cellular_mtu(self) -> None:
+        """gsm.mtu DEFAULT_CELLULAR_MTU on a profile still on automatic; a set value
+        (measured by field setup, or by hand) is never changed. Only the stored profile:
+        a link that is up keeps its MTU until the next bring-up."""
+        conn = self.cellular_connection()
+        target = f"NetworkManager connection {conn!r}"
+        r = self.run(["nmcli", "-g", "gsm.mtu", "connection", "show", conn], timeout=20)
+        if r.returncode != 0:
+            self.add("info", target, "no such cellular profile (or nmcli unavailable); MTU left alone")
+            return
+        mtu = (r.stdout or "").strip()
+        if mtu.isdigit() and int(mtu) > 0:
+            self.add("edit", target, f"gsm.mtu {mtu} already set; left alone")
+            return
+        if mtu not in ("auto", "0"):
+            self.add("warn", target, f"gsm.mtu reads {mtu!r}; left alone")
+            return
+        self.add("edit", target, f"gsm.mtu automatic (the link's 1500): set {DEFAULT_CELLULAR_MTU} (1NCE "
+                 "paths measured so far carry 1460); field setup's cellular test replaces it with the site's",
+                 run=lambda: self.check(["nmcli", "connection", "modify", conn, "gsm.mtu", str(DEFAULT_CELLULAR_MTU)],
+                                        f"set {conn} gsm.mtu"),
+                 tags=("cellular_mtu",))
 
     def plan_retired(self) -> None:
         for path, unit in RETIRED:

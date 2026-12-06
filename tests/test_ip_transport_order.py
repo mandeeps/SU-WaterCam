@@ -1454,6 +1454,40 @@ class TestProbePathMtu:
         assert run.call_count == len(transmit_ip.MTU_PROBE_SIZES)
 
 
+
+class TestLiftLinkMtu:
+    """A DF ping above the link's own MTU fails on the unit, so the probe needs
+    the link at 1500 or a profile at 1420 always measures 1420."""
+
+    def _link(self, tmp_path, monkeypatch, mtu):
+        monkeypatch.setattr(transmit_ip, "SYSFS_NET", str(tmp_path))
+        (tmp_path / "wwan0").mkdir()
+        f = tmp_path / "wwan0" / "mtu"
+        f.write_text(f"{mtu}\n")
+        return f
+
+    def test_raises_a_lower_link_to_1500(self, tmp_path, monkeypatch):
+        f = self._link(tmp_path, monkeypatch, 1420)
+
+        def ip(argv, **kw):
+            f.write_text(argv[-1] + "\n")
+            return _proc()
+        with patch("tools.transmit_ip.subprocess.run", side_effect=ip) as run:
+            assert transmit_ip.lift_link_mtu() == 1500
+        assert run.call_args[0][0] == ["sudo", "-n", "ip", "link", "set", "wwan0", "mtu", "1500"]
+
+    def test_reports_the_link_when_sudo_fails(self, tmp_path, monkeypatch):
+        self._link(tmp_path, monkeypatch, 1420)
+        with patch("tools.transmit_ip.subprocess.run", return_value=_proc(1)):
+            assert transmit_ip.lift_link_mtu() == 1420
+
+    def test_leaves_a_1500_link_and_a_missing_one(self, tmp_path, monkeypatch):
+        self._link(tmp_path, monkeypatch, 1500)
+        with patch("tools.transmit_ip.subprocess.run") as run:
+            assert transmit_ip.lift_link_mtu() == 1500
+            assert transmit_ip.lift_link_mtu("wwan9") == 0
+        run.assert_not_called()
+
 # ── power_on_modem: USB only under the power lock (#382) ─────────────────────
 
 @pytest.mark.parametrize("held, acquired", [(True, True), (False, False)])

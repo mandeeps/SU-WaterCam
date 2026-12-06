@@ -1017,6 +1017,24 @@ def test_cellular_mtu_is_set_to_the_measured_path_mtu(env):
     assert runner.ran("sudo -n nmcli connection modify Quectel gsm.mtu 1460")
 
 
+def test_cellular_mtu_measurement_replaces_the_installer_default(env):
+    for out, want in (("link_mtu 1500\nmtu 1460\nreachable\n", "1460"),
+                      ("link_mtu 1500\nmtu 1500\nreachable\n", "1500")):
+        runner = FakeRunner([("-g gsm.mtu", "1420\n", 0)])
+        ctx, ui = ctx_for([], runner)
+        fs._set_cellular_mtu(ctx, ui, "Quectel", out)
+        assert runner.ran(f"sudo -n nmcli connection modify Quectel gsm.mtu {want}"), out
+
+
+def test_cellular_mtu_link_not_raised_is_not_reported_as_measured(env):
+    # the link stayed at the profile's 1420 (no sudo): 1460 and 1500 couldn't be tried
+    runner = FakeRunner([("-g gsm.mtu", "1420\n", 0)])
+    ctx, ui = ctx_for([], runner)
+    fs._set_cellular_mtu(ctx, ui, "Quectel", "link_mtu 1420\nmtu 1420\nreachable\n")
+    assert not runner.ran("gsm.mtu 1")
+    assert any("larger sizes weren't tried" in o for o in ui.output)   # not reported as the path's MTU
+
+
 def test_cellular_mtu_left_alone_at_1500_already_set_or_unmeasured(env):
     for setting, out in (("auto", "mtu 1500\nreachable\n"), ("1460", "mtu 1460\nreachable\n"),
                          ("auto", "mtu 0\ndown\n")):
