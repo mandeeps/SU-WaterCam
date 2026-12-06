@@ -140,11 +140,13 @@ def _note_boot(st: Dict, boot: str) -> None:
     """Keep the previous boot's brownout flag when a new boot starts. An
     attempt left open by an earlier boot never finished: count it as one."""
     if boot and st.get("boot") != boot:
-        unfinished = bool(st.get("open_boot")) and st.get("open_boot") != boot
+        unfinished = any(bool(st.get(k)) and st.get(k) != boot
+                         for k in ("open_boot", "warmup_open_boot"))
         st["prev_boot_brownout"] = bool(st.get("boot_brownout", False)) or unfinished
         st["boot"] = boot
         st["boot_brownout"] = False
         st.pop("open_boot", None)
+        st.pop("warmup_open_boot", None)
 
 
 def policy(emergency: bool = False, requested: bool = False, path: Optional[str] = None,
@@ -203,7 +205,8 @@ def record_start(count_failure: bool = True, path: Optional[str] = None) -> None
 
     def rec(st: Dict) -> None:
         _note_boot(st, boot)
-        st["open_boot"] = boot
+        # The warm-up's wait has its own key: it runs alongside an upload's bring-up
+        st["open_boot" if count_failure else "warmup_open_boot"] = boot
         if count_failure:
             _count_failure(st, boot)
 
@@ -250,7 +253,7 @@ def record_searching(seconds: float, path: Optional[str] = None) -> None:
     cellular_up, and the attempt record_start opened is closed."""
     def rec(st: Dict) -> None:
         _roll_day(st)
-        st.pop("open_boot", None)
+        st.pop("warmup_open_boot", None)
         st["cellular_s_today"] = float(st.get("cellular_s_today", 0) or 0) + max(0.0, seconds)
     _update(rec, path)
 

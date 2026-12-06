@@ -289,10 +289,25 @@ class TestWiFiThenCellular:
     def test_backlog_waits_for_the_last_upload(self):
         tx = _tx(reachable=True)
         tx._drain_queue.return_value = {"drained": 2, "failed": False, "failed_file": None, "drained_ts": []}
-        with patch("tools.wake_gate.more_uploads_expected", return_value=True):
+        with patch("tools.wake_gate.count_upload", return_value=False):
             m = _run(tx, wifi=True)
         tx._drain_queue.assert_not_called()
         assert m["result"]["success"] is True
+
+    def test_stuck_bring_up_not_doubled(self):
+        from tools import lock_utils
+        tx = _tx(reachable=False)
+
+        class Stuck:
+            def __enter__(self):
+                raise TimeoutError("held")
+
+            def __exit__(self, *a):
+                return False
+        with patch.object(lock_utils, "cellular_connect_lock", return_value=Stuck()):
+            m = _run(tx)
+        m["up"].assert_not_called()
+        assert m["result"]["status"] == "queued"
 
     def test_failed_connect_not_repeated_in_the_same_wake(self):
         from tools import cellular_health

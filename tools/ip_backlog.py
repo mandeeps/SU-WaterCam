@@ -95,12 +95,17 @@ def drain_on_lora_wake(tx, cell, on_demand, cellular_active):
             else:
                 from tools.lock_utils import cellular_connect_lock
                 hold = cellular_connect_lock(tx.cellular_connect_timeout_s + 40)
+                stuck = False
                 try:
                     hold.__enter__()
                 except TimeoutError:
                     hold = None
+                    stuck = True    # another bring-up ran past its timeout: don't add a second
                 try:
-                    if cellular_status(cell)["active"]:
+                    if stuck:
+                        print(f"⚠️ IP backlog: another {cell} bring-up is still going — sending later")
+                        reachable = False
+                    elif cellular_status(cell)["active"]:
                         reachable = tx.wait_tailnet(30)     # another upload brought it up
                     else:
                         print(f"📶 IP backlog ages out in {max(0, left_s) / 3600:.0f} h — bringing up {cell} to send it")

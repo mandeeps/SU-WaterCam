@@ -130,3 +130,16 @@ def test_no_power_on_after_the_upload_finished(env):
     cw._power_on()
     assert env["switched"] == []
     assert not (env["holders"] / cw.HOLDER).exists()
+
+
+def test_no_turn_on_the_lock_means_no_power_on(env, monkeypatch):
+    import contextlib
+
+    @contextlib.contextmanager
+    def no_turn(what, wait_s=30, poll_s=0.5):
+        yield False
+    monkeypatch.setattr("tools.lock_utils.upload_power_turn", no_turn)
+    env["write"]()
+    open(cw.MARKER, "w").close()
+    cw._power_on()
+    assert env["switched"] == []

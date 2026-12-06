@@ -63,7 +63,11 @@ def _power_on() -> None:
     from tools.usb_power import acquire
     try:
         # After any capture in progress, like an upload (tools/lock_utils.py)
-        with upload_power_turn("cellular warm-up", LOCK_WAIT_S):
+        with upload_power_turn("cellular warm-up", LOCK_WAIT_S) as held:
+            if not held:
+                # No turn on the power lock: don't start the modem during a capture
+                print("📶 Cellular warm-up skipped: no turn on the power lock (a capture or upload held it)")
+                return
             if os.path.exists(FINISHED):
                 print("📶 Cellular warm-up: the upload is already done — not powering the modem")
                 return

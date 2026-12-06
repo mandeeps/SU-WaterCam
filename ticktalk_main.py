@@ -1030,7 +1030,11 @@ def segformer(filepath, coreg_state): # operate on coregistered image file
     # and say so (capture_status.json, this log): no mask, so no
     # camera_water_pct either.
     from tools import capture_status
-    invalid = capture_status.invalid_bands(filepath)
+    try:
+        invalid = capture_status.invalid_bands(filepath)
+    except Exception as e:      # unreadable status: segment as usual (and the lease still ends)
+        print(f"⚠️ Capture status unreadable ({e}); segmenting all bands")
+        invalid = []
     if "thermal" in invalid:
         lacking, skipped = "No thermal frame", "skipped_no_thermal"
     else:
@@ -2017,6 +2021,13 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
         return {"status": "skipped", "skip": True, "success": False}
 
     tx = IPTransmitter()
+    # Count this capture's upload now (not at call_shutdown, which follows a slow
+    # upload): the backlog drain waits for the wake's last one (#381)
+    try:
+        from tools.wake_gate import count_upload
+        last_upload = count_upload()
+    except Exception:
+        last_upload = True
 
     # IP fallback: the server asked for an upload, or LoRa has held bitmaps back too long
     fallback, fallback_source, boot_id = False, "", ""
@@ -2430,25 +2441,32 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
                     print(f"📶 No other way out this wake: {cell} may take up to {connect_s} s to connect")
             elif only_route and cell_policy is not None:
                 print(f"📶 Short cellular try only ({cell_policy.reason})")
-            # Never past the scheduled end of the wake, less its margin (#381)
+            # Within the scheduled wake, less its margin (#381); under 20 s left for
+            # it, no bring-up (the reading is queued below)
+            too_late = False
             try:
                 from tools.transmit_ip import CELLULAR_WAKE_MARGIN_S, wake_seconds_left
                 left = wake_seconds_left()
                 if left is not None and left - CELLULAR_WAKE_MARGIN_S < connect_s:
-                    connect_s = max(20, int(left - CELLULAR_WAKE_MARGIN_S))
-                    print(f"📶 Near the end of the wake: {cell} gets {connect_s} s to connect")
+                    connect_s = int(left - CELLULAR_WAKE_MARGIN_S)
+                    too_late = connect_s < 20
+                    if not too_late:
+                        print(f"📶 Near the end of the wake: {cell} gets {connect_s} s to connect")
             except Exception as e:
                 print(f"⚠️ IP uplink: wake end unknown ({e})")
             # Connecting runs without the power lock, so captures don't wait behind it
             # (#381); the connect lock keeps it to one bring-up at a time. Never held
             # while waiting for the power lock.
             from tools.lock_utils import cellular_connect_lock
-            connect_hold = cellular_connect_lock(connect_s + 40)
+            connect_hold = cellular_connect_lock(max(5, connect_s + 40))
             try:
                 connect_hold.__enter__()
             except TimeoutError:
                 connect_hold = None
-                print(f"⚠️ IP uplink: another {cell} bring-up is still going; trying anyway")
+                # The other bring-up ran past its own timeout: something is stuck, and a
+                # second bring-up alongside it could only make it worse (queued below)
+                too_late = True
+                print(f"⚠️ IP uplink: another {cell} bring-up is still going — not starting a second one")
             try:
                 recent_fail = False
                 try:
@@ -2465,6 +2483,8 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
                     # Another upload of this wake just failed to connect: don't spend
                     # another full timeout on the same network (queued below)
                     print(f"📶 IP uplink: {cell} failed to connect earlier this wake — not trying again")
+                elif too_late:
+                    print(f"📶 IP uplink: not bringing up {cell} (end of the wake near, or another bring-up stuck)")
                 else:
                     print(f"📶 IP uplink: server unreachable — bringing up {cell}")
                     cell_t0 = _time.monotonic()
@@ -2558,11 +2578,7 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
             # and the drain stops near the scheduled end of the wake (drain_deadline).
             # Only on the wake's last upload, so it never holds up a capture (#381);
             # in emergency mode (every upload is the last) the per-attempt lock bounds it.
-            try:
-                from tools.wake_gate import more_uploads_expected
-                later_upload = more_uploads_expected()
-            except Exception:
-                later_upload = False
+            later_upload = not last_upload
             try:
                 from tools.transmit_ip import drain_deadline
                 stop_at = drain_deadline()

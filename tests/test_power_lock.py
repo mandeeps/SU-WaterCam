@@ -102,3 +102,11 @@ def test_upload_goes_ahead_when_a_capture_never_finishes(capsys):
         pass
     assert _t.monotonic() - t0 < 2
     assert "going ahead" in capsys.readouterr().out
+
+
+def test_turn_yields_whether_the_lock_is_held():
+    with _lu.upload_power_turn("free", wait_s=1) as held:
+        assert held is True
+    _lu.capture_lease_start("images/e")
+    with _lu.upload_power_turn("blocked", wait_s=0.3, poll_s=0.05) as held:
+        assert held is False

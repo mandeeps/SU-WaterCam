@@ -279,7 +279,8 @@ def upload_power_turn(what, wait_s=UPLOAD_TURN_WAIT_S, poll_s=0.5):
     capture in progress: waits while a capture lease is live, takes the lock,
     and checks again (a capture may have started meanwhile; then it lets go and
     waits again). After wait_s in all it goes ahead without the lock, as
-    power_exclusive does. Logs how long the lock was held."""
+    power_exclusive does. Yields whether the lock is held (the warm-up skips
+    without it). Logs how long the lock was held."""
     deadline = time.monotonic() + wait_s
     started = time.monotonic()
     cm = None
@@ -306,7 +307,7 @@ def upload_power_turn(what, wait_s=UPLOAD_TURN_WAIT_S, poll_s=0.5):
         print(f"⚡ {what} waited {waited:.0f} s for a capture or the power lock")
     held_from = time.monotonic()
     try:
-        yield
+        yield cm is not None
     finally:
         if cm is not None:
             cm.__exit__(None, None, None)

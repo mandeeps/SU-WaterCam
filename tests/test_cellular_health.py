@@ -149,3 +149,11 @@ def test_boot_fallback_is_stable(monkeypatch):
     monkeypatch.setattr("tools.config_io.current_boot_id", lambda: "")
     a = ch._boot()
     assert a.startswith("t") and ch._boot() == a
+
+
+def test_warmup_record_does_not_close_the_uploads_attempt(boot):
+    ch.record_start()                       # the upload's bring-up
+    ch.record_start(count_failure=False)    # the warm-up, alongside
+    ch.record_searching(20)                 # the warm-up finishes first
+    boot["id"] = "boot-2"                   # power cut during the upload
+    assert "last wake" in ch.policy().reason
