@@ -1539,6 +1539,9 @@ class TestProbeTcpMtu:
         sock.connect.assert_called_with(("199.38.181.103", 443))
         assert ctx.wrap_socket.call_args.kwargs["server_hostname"] == "derp1i.tailscale.com"
         assert ctx.check_hostname is False
+        # TLS 1.0 and 1.1 are refused (CodeQL; every DERP relay and 1.1.1.1 speak 1.3)
+        import ssl
+        assert ctx.minimum_version == ssl.TLSVersion.TLSv1_2
 
     def test_default_route_iface(self):
         with patch("tools.transmit_ip.subprocess.run",

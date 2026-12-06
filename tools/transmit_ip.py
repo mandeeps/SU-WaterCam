@@ -1779,6 +1779,7 @@ def tls_handshake_ok(name: str, ip: str, iface: str = "wwan0", timeout_s: float 
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2    # no TLS 1.0/1.1 (the targets all speak 1.3)
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, iface.encode())
