@@ -954,11 +954,22 @@ def coregistration(dirname, lepton_state, photo_state):
     capture_lease_start(dirname)
     try:
         # a hung previous holder must not stall the graph (and shutdown) forever.
-        # The power-lock wait stays well under the 60 s capture period (#381):
-        # past it, the next iteration overtakes this capture and it is lost.
-        with flock_deadline("/tmp/watercam_coreg.lock", 300), \
-                power_exclusive("coregistration", 30):
-            filepath = coreg(dirname)
+        # The waits stay well under the 60 s capture period (#381): past it, the next
+        # iteration overtakes this capture and it is lost. After 15 s on the coreg
+        # lock it goes ahead without it, as power_exclusive does: losing the capture
+        # would be worse than two coregistrations at once.
+        coreg_hold = flock_deadline("/tmp/watercam_coreg.lock", 15)
+        try:
+            coreg_hold.__enter__()
+        except (TimeoutError, OSError) as e:
+            print(f"⚠️ coregistration lock not taken ({e}); going ahead")
+            coreg_hold = None
+        try:
+            with power_exclusive("coregistration", 30):
+                filepath = coreg(dirname)
+        finally:
+            if coreg_hold is not None:
+                coreg_hold.__exit__(None, None, None)
         print(f"\n {filepath} images registered \n")
     except Exception as e:
         print(f"⚠️ Failed to run coregistration: {e}")
@@ -2017,7 +2028,8 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
     from tools.wake_gate import is_skip
     from tools import cellular_warmup
     if is_skip(dirname):
-        cellular_warmup.finish()
+        # Not cellular_warmup.finish(): a skipped iteration says nothing about whether an
+        # earlier capture's upload still needs the modem
         return {"status": "skipped", "skip": True, "success": False}
 
     tx = IPTransmitter()
@@ -2102,11 +2114,12 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
             print("🚨 Unit moved from its mount position — sending over IP as well as LoRa")
         elif lora_joined:
             backlog = None
-            try:
-                from tools.ip_backlog import drain_on_lora_wake
-                backlog = drain_on_lora_wake(tx, cell, on_demand, cellular_active)
-            except Exception as e:
-                print(f"⚠️ IP backlog: {e}")
+            if last_upload:     # the wake's last upload: no capture to hold up (#381)
+                try:
+                    from tools.ip_backlog import drain_on_lora_wake
+                    backlog = drain_on_lora_wake(tx, cell, on_demand, cellular_active)
+                except Exception as e:
+                    print(f"⚠️ IP backlog: {e}")
             if cellular_active:
                 # Down now if no other upload is using it; otherwise the last
                 # one to finish takes it down (#337)
@@ -2436,7 +2449,11 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
         if not reachable and on_demand and not cellular_active:
             connect_s = tx.cellular_connect_timeout_s
             if only_route and (cell_policy is None or cell_policy.long_wait):
-                connect_s = cellular_wake_budget_s(connect_s)
+                try:
+                    from tools.transmit_ip import wake_margin_s
+                    connect_s = cellular_wake_budget_s(connect_s, margin_s=wake_margin_s())
+                except Exception:
+                    connect_s = cellular_wake_budget_s(connect_s)
                 if connect_s > tx.cellular_connect_timeout_s:
                     print(f"📶 No other way out this wake: {cell} may take up to {connect_s} s to connect")
             elif only_route and cell_policy is not None:
@@ -2445,10 +2462,11 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
             # it, no bring-up (the reading is queued below)
             too_late = False
             try:
-                from tools.transmit_ip import CELLULAR_WAKE_MARGIN_S, wake_seconds_left
+                from tools.transmit_ip import wake_margin_s, wake_seconds_left
                 left = wake_seconds_left()
-                if left is not None and left - CELLULAR_WAKE_MARGIN_S < connect_s:
-                    connect_s = int(left - CELLULAR_WAKE_MARGIN_S)
+                margin = wake_margin_s()
+                if left is not None and left - margin < connect_s:
+                    connect_s = int(left - margin)
                     too_late = connect_s < 20
                     if not too_late:
                         print(f"📶 Near the end of the wake: {cell} gets {connect_s} s to connect")
@@ -2467,6 +2485,9 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
                 # second bring-up alongside it could only make it worse (queued below)
                 too_late = True
                 print(f"⚠️ IP uplink: another {cell} bring-up is still going — not starting a second one")
+            except OSError as e:    # lock file unusable (TimeoutError is an OSError: caught above)
+                connect_hold = None
+                print(f"⚠️ IP uplink: connect lock unavailable ({e})")
             try:
                 recent_fail = False
                 try:
@@ -2484,7 +2505,8 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
                     # another full timeout on the same network (queued below)
                     print(f"📶 IP uplink: {cell} failed to connect earlier this wake — not trying again")
                 elif too_late:
-                    print(f"📶 IP uplink: not bringing up {cell} (end of the wake near, or another bring-up stuck)")
+                    print(f"⚠️ IP uplink: not bringing up {cell} (end of the wake near, or another bring-up stuck) "
+                          "— reading queued")
                 else:
                     print(f"📶 IP uplink: server unreachable — bringing up {cell}")
                     cell_t0 = _time.monotonic()
@@ -2493,7 +2515,45 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
                         cellular_health.record_start()  # counts as failed until a delivery
                     except Exception as e:
                         print(f"⚠️ Cellular health not recorded: {e}")
-                    cellular_started = cellular_up(cell, connect_s)
+                    # The modem's start-up current under the power lock, after any capture
+                    # in progress; the registration search that follows runs without it
+                    # (The only power-lock wait taken under the connect lock: at most 30 s,
+                    # deducted from the connect time below.)
+                    p0 = _time.monotonic()
+                    try:
+                        from tools.transmit_ip import power_on_modem
+                        power_on_modem()
+                    except Exception as e:
+                        print(f"⚠️ Cellular: power-on under the lock failed ({e})")
+                    waited = _time.monotonic() - p0
+                    if waited >= 1:
+                        connect_s = int(connect_s - waited)
+                    # The connect-lock and power-on waits may have used the wake's time:
+                    # check again, and connect only with a usable budget left
+                    try:
+                        from tools.transmit_ip import wake_margin_s, wake_seconds_left
+                        left = wake_seconds_left()
+                        if left is not None:
+                            connect_s = min(connect_s, int(left - wake_margin_s()))
+                    except Exception:
+                        pass
+                    if connect_s < 20:
+                        print(f"⚠️ IP uplink: the wake's time ran out waiting to bring up {cell} — reading queued")
+                        cellular_started = False
+                    else:
+                        try:
+                            cellular_started = cellular_up(cell, connect_s)
+                        except Exception:
+                            # Close the attempt record_start opened, or the next boot reads
+                            # it as a power cut (a false brownout)
+                            try:
+                                from tools import cellular_health
+                                cellular_health.record_attempt(False, _time.monotonic() - cell_t0)
+                            except Exception:
+                                pass
+                            # power_on_modem may hold USB already: leave the teardown owed
+                            users.request_teardown()
+                            raise
                     cell_connect_s = _time.monotonic() - cell_t0
                     if not cellular_started:
                         # Give USB back and stop a late activation (#375), as ip_backlog does
@@ -2539,11 +2599,15 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
         result = tx.send_uplink(channels, device_ts=ts_now, want_command=True,
                                 ip_fallback=fallback)
         delivered = result["success"]
-        if cellular_started:
-            # Scored on the delivery, not on the tailnet answering (tools/cellular_health.py)
+        if cellular_started or (cellular_active and delivered):
+            # Scored on the delivery, not on the tailnet answering (tools/cellular_health.py).
+            # A delivery over a session another upload brought up counts as a success
+            # too (no connect time charged: that upload charged it)
             try:
                 from tools import cellular_health
-                cellular_health.record_attempt(delivered, _time.monotonic() - cell_t0)
+                cellular_health.record_attempt(
+                    delivered, _time.monotonic() - cell_t0 if cellular_started else 0.0,
+                    close_open=cellular_started)
             except Exception as e:
                 print(f"⚠️ Cellular health not recorded: {e}")
         delivered_ts = []
@@ -2578,7 +2642,8 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
             # and the drain stops near the scheduled end of the wake (drain_deadline).
             # Only on the wake's last upload, so it never holds up a capture (#381);
             # in emergency mode (every upload is the last) the per-attempt lock bounds it.
-            later_upload = not last_upload
+            # Only cellular waits for the last upload; WiFi drains at once, as before
+            later_upload = not last_upload and bool(cellular_started or cellular_active)
             try:
                 from tools.transmit_ip import drain_deadline
                 stop_at = drain_deadline()
@@ -2680,7 +2745,8 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
         power.release()
         try:
             from tools import cellular_health
-            cellular_health.note_brownout()     # for the next wake's cellular policy
+            # Every upload: it also records the boot, so "the last wake" stays current
+            cellular_health.note_brownout()
         except Exception as exc:
             print(f"⚠️ Cellular health: brownout check failed: {exc}")
         # A modem powered at wake start (tools/cellular_warmup.py) stays on only

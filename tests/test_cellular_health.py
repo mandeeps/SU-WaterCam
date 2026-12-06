@@ -82,7 +82,7 @@ def test_daily_budget(boot, monkeypatch):
     assert ch.policy().long_wait               # a new day
 
 
-def test_unreadable_state_starts_clean(boot):
+def test_unreadable_state_still_tries_cellular(boot):
     with open(ch.STATE_PATH, "w") as f:
         f.write("{not json")
     assert ch.policy().try_cellular
@@ -169,3 +169,65 @@ def test_failed_recently_times_from_the_latest_failure(boot, monkeypatch):
     ch.record_start()
     ch.record_attempt(False, 90)
     assert ch.failed_recently()
+
+
+def test_success_this_wake_is_not_undone_by_a_later_failure(boot):
+    ch.record_start()                 # upload A brings cellular up
+    ch.record_attempt(True, 0)        # upload B delivers over it
+    ch.record_attempt(False, 30)      # A's own POST failed, reported later
+    boot["id"] = "boot-2"
+    p = ch.policy()
+    assert p.long_wait and "failed" not in p.reason
+
+
+def test_unwritable_state_fails_safe(boot, monkeypatch):
+    def boom(*a, **k):
+        raise OSError("read-only file system")
+    monkeypatch.setattr("tools.config_io.write_json", boom)
+    p = ch.policy()
+    assert p.try_cellular and not p.long_wait and not p.warmup and "unavailable" in p.reason
+
+
+def test_policy_flags_brownout_and_budget(boot, monkeypatch):
+    assert not ch.policy(undervolt=True).budget_used
+    assert ch.policy(undervolt=False).brownout          # this boot
+    monkeypatch.setattr(ch, "_daily_budget_s", lambda: 10)
+    ch.record_attempt(True, 20)
+    assert ch.policy(undervolt=False).budget_used
+
+
+def test_failure_after_success_marks_failed_recently(boot):
+    ch.record_attempt(True, 20)
+    ch.record_attempt(False, 30)
+    assert ch.failed_recently()
+    boot["id"] = "boot-2"
+    assert "failed" not in ch.policy().reason        # not counted toward backoff
+
+
+def test_damaged_state_file_fails_safe(boot):
+    with open(ch.STATE_PATH, "w") as f:
+        f.write("{not json")
+    p = ch.policy()
+    assert p.try_cellular and not p.long_wait and not p.warmup and "unavailable" in p.reason
+
+
+def test_damaged_state_file_is_moved_aside_so_the_next_wake_starts_clean(boot):
+    with open(ch.STATE_PATH, "w") as f:
+        f.write("{not json")
+    with open(ch.STATE_PATH + ".bak", "w") as f:
+        f.write("{also not json")
+    assert "unavailable" in ch.policy().reason      # this wake: fail safe
+    p = ch.policy()                                 # the next: clean state, normal policy
+    assert "unavailable" not in p.reason and p.try_cellular
+    ch.record_attempt(False, 5)
+    assert ch._load(ch.STATE_PATH)                  # bookkeeping works again
+
+
+def test_an_unlocked_read_never_moves_the_state_aside(boot):
+    # failed_recently() reads without the lock: it must not move files a locked writer may be replacing
+    with open(ch.STATE_PATH, "w") as f:
+        f.write("{not json")
+    from tools import config_io
+    with pytest.raises(config_io.ConfigUnreadable):
+        ch.failed_recently()
+    assert open(ch.STATE_PATH).read() == "{not json"

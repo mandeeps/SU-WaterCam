@@ -92,7 +92,7 @@ def _run(tx, joined=False, status=ON_DEMAND_IDLE, wifi=False, up=True, in_range=
         m["up"] = stack.enter_context(patch("tools.transmit_ip.cellular_up", return_value=up, side_effect=up_effect))
         # the rest of the wake, when cellular is the only way out; by default the configured timeout
         m["budget"] = stack.enter_context(patch("tools.transmit_ip.cellular_wake_budget_s",
-                                                side_effect=(lambda d: d) if budget is None else (lambda d: budget)))
+                                                side_effect=(lambda d, **kw: d) if budget is None else (lambda d, **kw: budget)))
         if down_run is None:
             m["down"] = stack.enter_context(patch("tools.transmit_ip.cellular_down", side_effect=down_effect))
         else:   # the real cellular_down against a fake nmcli
@@ -177,6 +177,17 @@ class TestWiFiThenCellular:
         assert m["result"]["status"] == "error"
         m["down"].assert_called_once_with("Quectel")
 
+    def test_cellular_comes_down_even_if_bringing_it_up_raises(self):
+        # power_on_modem may already hold USB: an exception from cellular_up must
+        # still leave a teardown owed, or the modem stays powered (#382 review)
+        tx = _tx(reachable=False)
+
+        def boom(conn, timeout):
+            raise RuntimeError("nmcli crashed")
+        m = _run(tx, up_effect=boom)
+        assert m["result"]["status"] == "error"
+        m["down"].assert_called_once_with("Quectel")
+
     def test_existing_session_is_used_while_wifi_is_down(self):
         tx = _tx(reachable=True)
         m = _run(tx, status=ON_DEMAND_UP, wifi=False)
@@ -227,7 +238,7 @@ class TestWiFiThenCellular:
     def test_only_way_out_keeps_trying_for_the_rest_of_the_wake(self):
         tx = _tx(reachable=False)
         m = _run(tx, budget=300)
-        m["budget"].assert_called_once_with(90)
+        m["budget"].assert_called_once_with(90, margin_s=180)
         m["up"].assert_called_once_with("Quectel", 300)
 
     @staticmethod
@@ -286,13 +297,35 @@ class TestWiFiThenCellular:
         assert seen.get("power_free") is True
         assert tx.lock_posts is True        # each POST attempt takes its turn instead
 
-    def test_backlog_waits_for_the_last_upload(self):
+    def test_backlog_waits_for_the_last_upload_on_cellular(self):
+        tx = _tx(reachable=False)
+        tx._drain_queue.return_value = {"drained": 2, "failed": False, "failed_file": None, "drained_ts": []}
+        with patch("tools.wake_gate.count_upload", return_value=False):
+            m = _run(tx)
+        m["up"].assert_called_once()
+        tx._drain_queue.assert_not_called()
+        assert m["result"]["success"] is True
+
+    def test_wifi_drains_on_any_upload(self):
         tx = _tx(reachable=True)
         tx._drain_queue.return_value = {"drained": 2, "failed": False, "failed_file": None, "drained_ts": []}
         with patch("tools.wake_gate.count_upload", return_value=False):
-            m = _run(tx, wifi=True)
-        tx._drain_queue.assert_not_called()
-        assert m["result"]["success"] is True
+            _run(tx, wifi=True)
+        tx._drain_queue.assert_called_once()
+
+    def test_modem_powered_on_under_the_lock_before_connecting(self):
+        order = []
+        tx = _tx(reachable=False)
+        with patch("tools.transmit_ip.power_on_modem", side_effect=lambda: order.append("power")):
+            _run(tx, up_effect=lambda c, t: order.append("up") or True)
+        assert order == ["power", "up"]
+
+    def test_skipped_iteration_keeps_the_warmup(self):
+        import ticktalk_main
+        with patch("tools.wake_gate.is_skip", return_value=True), \
+                patch("tools.cellular_warmup.finish") as fin:
+            ticktalk_main.ip_uplink_transmit.__wrapped__(bitmap=[], _sensor_tracker=None, dirname="SKIP")
+        fin.assert_not_called()
 
     def test_stuck_bring_up_not_doubled(self):
         from tools import lock_utils
@@ -1419,3 +1452,57 @@ class TestProbePathMtu:
         with patch("tools.transmit_ip.subprocess.run", return_value=_proc(1)) as run:
             assert transmit_ip.probe_path_mtu() is None
         assert run.call_count == len(transmit_ip.MTU_PROBE_SIZES)
+
+
+# ── power_on_modem: USB only under the power lock (#382) ─────────────────────
+
+@pytest.mark.parametrize("held, acquired", [(True, True), (False, False)])
+def test_power_on_modem_acquires_usb_only_under_the_lock(monkeypatch, held, acquired):
+    import contextlib
+    from unittest.mock import MagicMock
+    from tools import lock_utils, usb_power
+    import tools.transmit_ip as tip
+
+    @contextlib.contextmanager
+    def turn(_what):
+        yield held
+    acquire = MagicMock(return_value=True)
+    monkeypatch.setattr(lock_utils, "upload_power_turn", turn)
+    monkeypatch.setattr(usb_power, "holders", lambda: [])
+    monkeypatch.setattr(usb_power, "acquire", acquire)
+    monkeypatch.setattr(tip, "MODEM_POWER_ON_SETTLE_S", 0)
+    tip.power_on_modem()
+    assert acquire.called is acquired
+
+
+def test_backlog_bring_up_that_raises_still_takes_cellular_down(tmp_path, monkeypatch):
+    # drain_on_lora_wake: power_on_modem may already hold USB when cellular_up
+    # raises; the teardown must still run (#382 review)
+    import time as _t
+    from unittest.mock import MagicMock
+    from tools import ip_backlog, lock_utils, cellular_health
+    import tools.transmit_ip as tip
+    monkeypatch.setattr(lock_utils, "CELLULAR_USERS_LOCK", str(tmp_path / "users.lock"))
+    monkeypatch.setattr(lock_utils, "CELLULAR_TEARDOWN_OWED", str(tmp_path / "owed"))
+    monkeypatch.setattr(lock_utils, "CELLULAR_CONNECT_LOCK", str(tmp_path / "connect.lock"))
+    monkeypatch.setattr(lock_utils, "PowerHold", MagicMock())
+    monkeypatch.setattr(ip_backlog, "STATE_PATH", str(tmp_path / "ip_backlog.json"))
+    monkeypatch.setattr(cellular_health, "STATE_PATH", str(tmp_path / "cellular_health.json"))
+    monkeypatch.setattr(cellular_health, "policy", lambda *a, **k: cellular_health.Policy(True, False, False, ""))
+    monkeypatch.setattr(tip, "wifi_connected", lambda: False)
+    monkeypatch.setattr(tip, "drain_deadline", lambda *a, **k: None)
+    monkeypatch.setattr(tip, "cellular_status", lambda c: {"active": False})
+    monkeypatch.setattr(tip, "power_on_modem", lambda: None)
+    down = MagicMock()
+    monkeypatch.setattr(tip, "cellular_down", down)
+
+    def boom(conn, timeout):
+        raise RuntimeError("nmcli crashed")
+    monkeypatch.setattr(tip, "cellular_up", boom)
+    tx = MagicMock()
+    tx.backlog_oldest.return_value = _t.time() - 7 * 86400 + 3600     # ages out in an hour
+    tx.max_queue_age_days = 7
+    tx.cellular_connect_timeout_s = 90
+    with pytest.raises(RuntimeError):
+        ip_backlog.drain_on_lora_wake(tx, "Quectel", on_demand=True, cellular_active=False)
+    down.assert_called_once_with("Quectel")

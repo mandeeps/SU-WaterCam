@@ -13,7 +13,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(cw, "MARKER", str(tmp_path / "marker"))
     monkeypatch.setattr(cw, "FINISHED", str(tmp_path / "finished"))
     monkeypatch.setattr(cw, "REGISTER_WAIT_S", 0)
-    monkeypatch.setattr(cw, "_modem_state", lambda: "")
+    monkeypatch.setattr(cw, "_modem_state", lambda *a: "")
     holders = tmp_path / "holders"
     monkeypatch.setattr("tools.usb_power.HOLDERS_DIR", str(holders))
     switched = []
@@ -97,13 +97,13 @@ def test_failed_power_on_lets_the_next_iteration_retry(env, monkeypatch):
 
 def test_wait_ends_when_registered(monkeypatch):
     states = iter(["", "disabled", "enabling", "searching", "registered", "connected"])
-    monkeypatch.setattr(cw, "_modem_state", lambda: next(states))
+    monkeypatch.setattr(cw, "_modem_state", lambda *a: next(states))
     monkeypatch.setattr(cw, "POLL_S", 0)
     assert cw._wait_registered(30) == "registered"
 
 
 def test_wait_ends_on_failure(monkeypatch):
-    monkeypatch.setattr(cw, "_modem_state", lambda: "failed")
+    monkeypatch.setattr(cw, "_modem_state", lambda *a: "failed")
     assert cw._wait_registered(30) == "failed"
 
 
@@ -111,7 +111,7 @@ def test_wait_capped(monkeypatch):
     clock = iter([0.0, 10.0, 70.0])
     monkeypatch.setattr(cw.time, "monotonic", lambda: next(clock))
     monkeypatch.setattr(cw, "POLL_S", 0)
-    monkeypatch.setattr(cw, "_modem_state", lambda: "searching")
+    monkeypatch.setattr(cw, "_modem_state", lambda *a: "searching")
     assert cw._wait_registered(60) == "searching"
 
 
@@ -143,3 +143,53 @@ def test_no_turn_on_the_lock_means_no_power_on(env, monkeypatch):
     open(cw.MARKER, "w").close()
     cw._power_on()
     assert env["switched"] == []
+
+
+def test_wait_stops_when_the_upload_finished(monkeypatch, tmp_path):
+    monkeypatch.setattr(cw, "FINISHED", str(tmp_path / "done"))
+    monkeypatch.setattr(cw, "POLL_S", 0)
+    monkeypatch.setattr(cw, "_modem_state", lambda *a: "searching")
+    open(cw.FINISHED, "w").close()
+    assert cw._wait_registered(30) == "searching"
+
+
+def test_finish_between_check_and_acquire_gives_usb_back(env, monkeypatch):
+    from tools import usb_power
+    env["write"]()
+    real_acquire = usb_power.acquire
+
+    def acquire_then_finished(name):
+        ok = real_acquire(name)
+        open(cw.FINISHED, "w").close()      # finish() ran meanwhile
+        return ok
+    monkeypatch.setattr("tools.usb_power.acquire", acquire_then_finished)
+    with patch("tools.cellular_usage.sample"):
+        cw._power_on()
+    assert not (env["holders"] / cw.HOLDER).exists()
+    assert env["switched"][-1] == "off"
+
+
+def test_no_query_once_the_deadline_passed(monkeypatch, tmp_path):
+    # The deadline passes during the poll sleep: no further ModemManager query
+    # (it would hold the power lock past the deadline).
+    clock = iter([0, 1, 2, 11, 12, 13])
+    calls = []
+    monkeypatch.setattr(cw.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(cw, "POLL_S", 0)
+    monkeypatch.setattr(cw, "FINISHED", str(tmp_path / "finished"))
+    monkeypatch.setattr(cw, "_modem_state", lambda *a: calls.append(a) or "searching")
+    assert cw._wait_registered(10) == "searching"
+    assert len(calls) == 1
+
+
+def test_poll_sleep_never_runs_past_the_deadline(monkeypatch, tmp_path):
+    # A query returning with 0.5 s left must not then sleep the full POLL_S
+    clock = iter([0, 9, 9.5, 9.5, 10, 10, 10])
+    sleeps = []
+    monkeypatch.setattr(cw.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(cw.time, "sleep", sleeps.append)
+    monkeypatch.setattr(cw, "POLL_S", 2)
+    monkeypatch.setattr(cw, "FINISHED", str(tmp_path / "finished"))
+    monkeypatch.setattr(cw, "_modem_state", lambda *a: "searching")
+    cw._wait_registered(10)
+    assert sleeps and max(sleeps) <= 0.5

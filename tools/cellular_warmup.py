@@ -72,6 +72,12 @@ def _power_on() -> None:
                 print("📶 Cellular warm-up: the upload is already done — not powering the modem")
                 return
             if acquire(HOLDER):
+                if os.path.exists(FINISHED):
+                    # finish() ran between the check above and acquire(): give it back
+                    from tools.usb_power import release
+                    release(HOLDER)
+                    print("📶 Cellular warm-up: the upload finished meanwhile — modem not kept on")
+                    return
                 print("📶 Cellular warm-up: modem powered at wake start to register during capture")
                 try:
                     from tools import cellular_health
@@ -106,11 +112,12 @@ def _power_on() -> None:
         pass
 
 
-def _modem_state() -> str:
+def _modem_state(timeout_s: float = 10) -> str:
     """ModemManager's state for the modem ("registered", ...); "" if none yet."""
     import subprocess
     try:
-        r = subprocess.run(["mmcli", "-m", "any", "-K"], capture_output=True, text=True, timeout=10)
+        r = subprocess.run(["mmcli", "-m", "any", "-K"], capture_output=True, text=True,
+                           timeout=max(1.0, timeout_s))
     except (OSError, subprocess.SubprocessError):
         return ""
     for line in (r.stdout or "").splitlines():
@@ -126,10 +133,16 @@ def _wait_registered(timeout_s: float) -> str:
     end = time.monotonic() + timeout_s
     state = ""
     while True:
-        state = _modem_state() or state
+        # Never past the deadline: a query may take seconds, and the lock is held meanwhile
+        left = end - time.monotonic()
+        if left <= 0:
+            return state
+        state = _modem_state(min(10.0, left)) or state
         if state in DONE_STATES or time.monotonic() >= end:
             return state
-        time.sleep(POLL_S)
+        if os.path.exists(FINISHED):    # the upload is done (finish()): stop holding the lock
+            return state or "cancelled"
+        time.sleep(max(0.0, min(POLL_S, end - time.monotonic())))   # never past the deadline
 
 
 def start(config_path=None, wait=False) -> str:

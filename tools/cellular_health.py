@@ -51,6 +51,8 @@ class Policy(NamedTuple):
     long_wait: bool
     warmup: bool
     reason: str
+    brownout: bool = False      # under-voltage this boot or on the last wake
+    budget_used: bool = False   # the daily connect budget is used up
 
 
 def _boot() -> str:
@@ -75,39 +77,52 @@ def _today() -> str:
     return time.strftime("%Y-%m-%d", time.localtime())
 
 
-def _load(path: str) -> Dict:
+def _load(path: str, repair: bool = False) -> Dict:
+    """The state; {} on first use (no file and no backup). An unreadable file
+    raises, so _update's caller can fail safe (policy: short tries only). When
+    neither the file nor its backup can be read and `repair` is set (only under
+    the state lock, in _update), both are moved aside first, so only this wake
+    fails safe and the next one starts clean."""
+    from tools import config_io
     try:
-        from tools import config_io
-        d = config_io.read_json(path)
-        return d if isinstance(d, dict) else {}
-    except Exception:   # noqa: BLE001 - missing or unreadable: start clean
+        return config_io.read_json(path)
+    except FileNotFoundError:
         return {}
+    except config_io.ConfigUnreadable:
+        if not repair:
+            raise
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        for bad in (path, path + ".bak"):
+            try:
+                os.replace(bad, f"{bad}.corrupt-{stamp}")
+            except OSError:
+                pass
+        raise
 
 
 def _save(path: str, st: Dict) -> None:
-    try:
-        from tools import config_io
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        config_io.write_json(path, st, mode=0o644)
-    except Exception as exc:   # noqa: BLE001
-        print(f"⚠️ Cellular health: state not saved: {exc}")
+    from tools import config_io
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    config_io.write_json(path, st, mode=0o644)    # errors reach _update (policy fails safe)
 
 
-def _update(fn, path: Optional[str] = None):
-    """Read-modify-write the state under its lock; returns fn's result."""
+def _update(fn, path: Optional[str] = None, on_error=None):
+    """Read-modify-write the state under its lock; returns fn's result. If the
+    state can't be read or written: on_error() if given, else fn on an empty state."""
     path = path or STATE_PATH
     try:
         from tools import config_io
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with config_io.locked(path):
-            st = _load(path)
+            st = _load(path, repair=True)
             out = fn(st)
             _save(path, st)
             return out
     except Exception as exc:   # noqa: BLE001 - never stop the wake over bookkeeping
         print(f"⚠️ Cellular health: {exc}")
-        st = {}
-        return fn(st)
+        if on_error is not None:
+            return on_error()
+        return fn({})
 
 
 def throttled_undervolt() -> bool:
@@ -169,11 +184,13 @@ def policy(emergency: bool = False, requested: bool = False, path: Optional[str]
         if fails >= BACKOFF_AFTER:
             long_wait = warmup = False
             reasons.append(f"{fails} failed cellular wakes in a row")
-        if st.get("boot_brownout") or st.get("prev_boot_brownout"):
+        brownout = bool(st.get("boot_brownout") or st.get("prev_boot_brownout"))
+        if brownout:
             long_wait = warmup = False
             reasons.append("under-voltage " + ("this boot" if st.get("boot_brownout") else "on the last wake"))
         used = float(st.get("cellular_s_today", 0) or 0)
-        if used >= budget:
+        budget_used = used >= budget
+        if budget_used:
             long_wait = warmup = False
             reasons.append(f"daily cellular budget used ({used / 60:.0f} of {budget / 60:.0f} min)")
         try_cell = True
@@ -185,12 +202,20 @@ def policy(emergency: bool = False, requested: bool = False, path: Optional[str]
             if st.get("skip"):
                 try_cell = False
                 reasons.append("every other wake while cellular keeps failing")
-        return Policy(try_cell, long_wait, warmup, "; ".join(reasons))
+        return Policy(try_cell, long_wait, warmup, "; ".join(reasons), brownout, budget_used)
 
-    return _update(decide, path)
+    # State unreadable or unwritable (a damaged or read-only card): fail toward
+    # short tries and no warm-up, since nothing can be counted or limited
+    return _update(decide, path, on_error=lambda: Policy(True, False, False, "cellular health state unavailable"))
 
 
 def _count_failure(st: Dict, boot: str) -> None:
+    if boot and st.get("last_ok_boot") == boot:
+        # A delivery already succeeded this wake: don't count it, but mark it so a
+        # waiting upload doesn't spend another full connect on it (failed_recently)
+        st["last_fail_boot"] = boot
+        st["last_fail"] = time.time()
+        return
     if st.get("last_fail_boot") != boot or not boot:
         st["consecutive_failures"] = int(st.get("consecutive_failures", 0) or 0) + 1
         st["last_fail_boot"] = boot
@@ -213,7 +238,8 @@ def record_start(count_failure: bool = True, path: Optional[str] = None) -> None
     _update(rec, path)
 
 
-def record_attempt(ok: bool, seconds: float, path: Optional[str] = None) -> None:
+def record_attempt(ok: bool, seconds: float, path: Optional[str] = None,
+                   close_open: bool = True) -> None:
     """The end of a cellular attempt: ok once a reading was delivered over it.
     A failure counts once per boot (already, if record_start ran); a success
     resets the count and clears the failure record_start counted."""
@@ -221,11 +247,13 @@ def record_attempt(ok: bool, seconds: float, path: Optional[str] = None) -> None
 
     def rec(st: Dict) -> None:
         _roll_day(st)
-        st.pop("open_boot", None)
+        if close_open:      # False: another upload's bring-up owns the open attempt
+            st.pop("open_boot", None)
         st["cellular_s_today"] = float(st.get("cellular_s_today", 0) or 0) + max(0.0, seconds)
         if ok:
             st["consecutive_failures"] = 0
             st["last_fail_boot"] = None
+            st["last_ok_boot"] = boot
             st["last_ok"] = time.time()
         else:
             _count_failure(st, boot)

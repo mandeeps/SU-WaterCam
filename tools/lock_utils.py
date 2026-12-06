@@ -50,6 +50,9 @@ def power_exclusive(what, timeout_s):
     except TimeoutError:
         print(f"⚡ {what}: the power lock was still held after {timeout_s:.0f} s, going ahead")
         cm = None
+    except OSError as e:    # lock file unusable: never stop a heavy step over it
+        print(f"⚡ {what}: power lock unavailable ({e}), going ahead")
+        cm = None
     waited = time.monotonic() - started
     if cm is not None and waited >= 1:
         print(f"⚡ {what} waited {waited:.0f} s for a heavy step or cellular upload to finish")
@@ -296,6 +299,9 @@ def upload_power_turn(what, wait_s=UPLOAD_TURN_WAIT_S, poll_s=0.5):
             cand.__enter__()
         except TimeoutError:
             print(f"⚡ {what}: the power lock was still held after {wait_s:.0f} s, going ahead")
+            break
+        except OSError as e:    # lock file unusable (owner, permissions): never stop the upload
+            print(f"⚡ {what}: power lock unavailable ({e}), going ahead")
             break
         if capture_active() and time.monotonic() < deadline:
             cand.__exit__(None, None, None)     # a capture started meanwhile: it goes first

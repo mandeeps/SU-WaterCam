@@ -1791,6 +1791,49 @@ def drain_deadline(margin_s: int = DRAIN_STOP_MARGIN_S, get_param=None,
     return time.monotonic() + left - margin_s
 
 
+def wake_margin_s(get_param=None) -> int:
+    """The margin left at the end of a wake after a cellular bring-up:
+    CELLULAR_WAKE_MARGIN_S (180 s) on a 10-minute wake, less on a short one
+    (30 % of the awake time, at least 120 s: the tailnet wait, the POSTs and
+    the teardown come after it), so a 5-minute schedule still gets a cellular
+    try. 180 s when the schedule is unknown."""
+    try:
+        from tools import schedule_control
+        if get_param is None:
+            from tools.lora_runtime_integration import get_parameter as get_param
+        sched = schedule_control.current(get_param)
+        if sched is None or sched.awake <= 0:
+            return CELLULAR_WAKE_MARGIN_S
+        return int(min(CELLULAR_WAKE_MARGIN_S, max(120, sched.awake * 60 * 0.3)))
+    except Exception:   # noqa: BLE001
+        return CELLULAR_WAKE_MARGIN_S
+
+
+#: How long the power lock is held after USB goes on for a cold modem: its
+#: start-up current, not the registration search that follows
+MODEM_POWER_ON_SETTLE_S = 5
+
+
+def power_on_modem() -> None:
+    """Switch USB on for the modem under the power lock, after any capture in
+    progress (tools/lock_utils.py upload_power_turn), and hold it a few seconds
+    for the start-up current. Nothing if USB is already on (the warm-up or
+    another holder). cellular_up then takes its own holder as usual. Like every
+    wait on the lock, it goes ahead after 30 s without it: a stuck holder must
+    never stall the wake (logged by upload_power_turn)."""
+    try:
+        from tools import usb_power
+        if usb_power.holders():
+            return
+        from tools.lock_utils import upload_power_turn
+        with upload_power_turn("cellular modem power-on") as held:
+            # Only under the lock; without it, cellular_up powers the modem as before
+            if held and usb_power.acquire("cellular"):
+                time.sleep(MODEM_POWER_ON_SETTLE_S)
+    except Exception as exc:   # noqa: BLE001 - cellular_up powers it anyway
+        logger.warning("modem power-on under the lock failed: %s", exc)
+
+
 def cellular_wake_budget_s(default_s: int, margin_s: int = CELLULAR_WAKE_MARGIN_S,
                            get_param=None, uptime_s: Optional[float] = None) -> int:
     """How long cellular_up may keep trying when cellular is the wake's only way

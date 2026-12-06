@@ -110,3 +110,12 @@ def test_turn_yields_whether_the_lock_is_held():
     _lu.capture_lease_start("images/e")
     with _lu.upload_power_turn("blocked", wait_s=0.3, poll_s=0.05) as held:
         assert held is False
+
+
+def test_short_awake_window_gets_a_smaller_margin():
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from tools import transmit_ip as tip
+    for awake, want in ((10, 180), (5, 120), (2, 120)):
+        with patch("tools.schedule_control.current", return_value=SimpleNamespace(awake=awake)):
+            assert tip.wake_margin_s(get_param=lambda n, d=None: d) == want
