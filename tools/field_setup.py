@@ -154,6 +154,12 @@ def main(argv=None) -> int:
     if bench:
         session.data["bench"] = True
         session.save()
+    stop = session.values.get("stopped_after_mount") or {}
+    if stop.get("boot") and stop.get("boot") == fs.boot_id():
+        # Continued in the boot it was stopped in: the unit wasn't switched off, so a
+        # restart from here on is a power fault, not the power-off a stop may be for
+        session.values.pop("stopped_after_mount")
+        session.save()
     ctx = fs.Context(ui, session, dry_run=args.dry_run, upload=not args.no_upload)
     ui.say(f"Session folder: {session.path}")
 

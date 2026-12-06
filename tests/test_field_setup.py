@@ -1186,6 +1186,33 @@ def test_two_restarts_after_a_stop_fail(env, monkeypatch):
     assert fs.step_power_mount(ctx).status == "fail"
 
 
+def test_resuming_in_the_stops_boot_means_a_later_restart_is_a_fault(env, monkeypatch):
+    """Stopped after mounting, continued without switching off (same boot), then a
+    real power cut before power at the mount: fail, not warn."""
+    runner = FakeRunner(NODE)
+    real_init = fs.Context.__init__
+    monkeypatch.setattr(fs.Context, "__init__", lambda self, ui, session, **kw: real_init(
+        self, ui, session, **dict(kw, runner=runner)))
+    (env / "wittyPi.log").write_text("System starts up\n")
+    s = fs.Session.new()
+    s.values.update(mount_boot_id=fs.boot_id(), restarts_before_mount=1,
+                    stopped_after_mount={"boot": fs.boot_id(), "restarts": 1})
+    s.save()
+    f = env / "answers.txt"
+    f.write_text(json.dumps({"Continue it?": "", "Rejoin": "q"}))       # continue, then stop again
+    cli.main(["--step", "connectivity", "--answers", str(f)])
+    # the second stop is in the mount's boot, so it is recorded again
+    values = fs.Session.load(s.path).values
+    assert values["stopped_after_mount"] == {"boot": fs.boot_id(), "restarts": 1}
+    f.write_text(json.dumps({"Continue it?": ""}))
+    s2 = fs.Session.load(s.path)
+    cli.main(["--step", "heading", "--answers", str(f)])               # continue in the same boot
+    assert "stopped_after_mount" not in fs.Session.load(s2.path).values
+    ctx = fs.Context(fs.ScriptedUI([]), fs.Session.load(s2.path), runner=runner)
+    _restart(env, monkeypatch)
+    assert fs.step_power_mount(ctx).status == "fail"
+
+
 def test_a_reset_wittypi_log_doesnt_excuse_a_restart(env, monkeypatch):
     """The log missing or rotated since the stop: the count can't show one restart."""
     ctx = _mounted(env)
