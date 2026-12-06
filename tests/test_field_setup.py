@@ -1024,3 +1024,110 @@ def test_cellular_mtu_left_alone_at_1500_already_set_or_unmeasured(env):
         ctx, ui = ctx_for([], runner)
         fs._set_cellular_mtu(ctx, ui, "Quectel", out)
         assert not runner.ran("gsm.mtu 1"), (setting, out)
+
+
+# ── connectivity: no mDot, no rejoin, Wi-Fi-only units (007, 2026-12-06) ────
+
+MDOT_SILENT = [("mdot_answers(get_lora_handler", "false\n", 0)]
+
+
+def _asked(ui):
+    asked = []
+    ui.yes_no = lambda prompt, default=None: (asked.append(prompt), False)[1]
+    return asked
+
+
+def test_connectivity_skips_the_rejoin_and_checks_when_the_mdot_is_silent(env):
+    runner = FakeRunner(MDOT_SILENT + NODE)
+    ctx, ui = ctx_for([], runner)
+    asked = _asked(ui)
+    res = fs.step_connectivity(ctx)
+    assert not [p for p in asked if "Rejoin" in p]
+    assert not runner.ran("h.assess(") and not runner.ran("--rejoin")
+    assert res.values["connectivity"]["mdot_answers"] is False
+    assert "LoRa transceiver (mDot)" in res.message and "weak" not in res.message
+
+
+def test_coverage_names_a_silent_mdot_instead_of_weak_lora(env):
+    silent = json.dumps({"healthy": False, "reason": "can't reach the LoRa transceiver (mDot): it doesn't answer",
+                         "mdot_answers": False, "gateways": 0}) + "\n"
+    runner = FakeRunner([("probe_mdot=True", silent, 0)] + NODE)
+    ctx, _ = ctx_for([""], runner)
+    res = fs.step_coverage(ctx)
+    assert res.status == "warn"
+    assert "LoRa transceiver (mDot)" in res.message and "weak" not in res.message
+    assert "rely on cellular" in res.message                 # no site Wi-Fi configured
+
+    # A Wi-Fi-only unit has no cellular to fall back on (null reads as Wi-Fi only too)
+    for cell in ("", None):
+        (env / "repo" / "runtime_config.json").write_text(json.dumps({"ip_upload": {"cellular_connection": cell}}))
+        ctx, _ = ctx_for([""], runner)
+        res = fs.step_coverage(ctx)
+        assert "cellular" not in res.message.replace("(no cellular)", "") and "no way to send data" in res.message
+
+
+def test_coverage_on_a_wifi_only_unit_with_no_signal_doesnt_promise_cellular(env):
+    (env / "repo" / "runtime_config.json").write_text(json.dumps({"ip_upload": {"cellular_connection": ""}}))
+    weak = json.dumps({"healthy": False, "reason": "not joined", "gateways": 0}) + "\n"
+    ctx, _ = ctx_for([""], FakeRunner([("probe_mdot=True", weak, 0)] + NODE))
+    res = fs.step_coverage(ctx)
+    assert "rely on cellular" not in res.message and "no way to send data" in res.message
+
+
+def test_declining_the_rejoin_says_the_checks_are_of_the_current_link(env):
+    runner = FakeRunner([("mdot_answers(get_lora_handler", "true\n", 0)] + NODE)
+    ctx, ui = ctx_for([], runner)
+    _asked(ui)
+    fs.step_connectivity(ctx)
+    assert not runner.ran("--rejoin")
+    assert any("Not rejoining: checking the link as it is now" in line for line in ui.output)
+
+
+def test_a_wifi_only_unit_isnt_offered_a_cellular_test(env):
+    (env / "repo" / "runtime_config.json").write_text(json.dumps({"ip_upload": {"cellular_connection": ""}}))
+    runner = FakeRunner(NODE)
+    ctx, ui = ctx_for([], runner)
+    asked = _asked(ui)
+    res = fs.step_connectivity(ctx)
+    assert not [p for p in asked if "cellular" in p.lower()]
+    assert not runner.ran("cellular_up")
+    assert "cellular" not in res.values["connectivity"]
+    assert any("Wi-Fi only" in line for line in ui.output)
+
+
+def test_a_unit_with_the_default_cellular_profile_is_still_offered_the_test(env):
+    runner = FakeRunner(NODE)
+    ctx, ui = ctx_for([], runner)
+    asked = _asked(ui)
+    fs.step_connectivity(ctx)
+    assert [p for p in asked if "Test cellular" in p]
+
+
+def test_when_the_mdot_cant_be_asked_connectivity_rejoins_and_checks_as_before(env):
+    """No daemon, or one that didn't reply: None, which is not 'silent'."""
+    runner = FakeRunner([("mdot_answers(get_lora_handler", "null\n", 0)] + NODE)
+    ctx, ui = ctx_for([], runner)
+    asked = []
+    ui.yes_no = lambda prompt, default=None: (asked.append(prompt), "Rejoin" in prompt)[1]
+    res = fs.step_connectivity(ctx)
+    assert [p for p in asked if "Rejoin" in p] and runner.ran("--rejoin")
+    assert len(runner.ran("h.assess(")) == 3
+    assert res.values["connectivity"]["mdot_answers"] is None
+
+
+@pytest.mark.parametrize("out,rc,want", [("true\n", 0, True), ("false\n", 0, False), ("null\n", 0, None),
+                                         ('{"a": 1}\n', 0, None), ("", 0, None), ("Traceback\n", 1, None),
+                                         ("noise\ntrue\n", 0, True)])
+def test_the_mdot_probe_reads_only_a_true_or_false_answer(env, out, rc, want):
+    ctx, _ = ctx_for([], FakeRunner([("mdot_answers(get_lora_handler", out, rc)] + NODE))
+    assert fs.mdot_answers(ctx) is want
+
+
+def test_a_silent_mdot_with_working_wifi_warns_and_names_the_path(env, monkeypatch):
+    runner = FakeRunner(MDOT_SILENT + NODE)
+    ctx, ui = ctx_for([], runner)
+    _asked(ui)
+    monkeypatch.setattr(fs, "_site_wifi_test", lambda c: {"site": "site", "ok": True})
+    res = fs.step_connectivity(ctx)
+    assert res.status == "warn"
+    assert "LoRa transceiver (mDot)" in res.message and "site Wi-Fi" in res.message

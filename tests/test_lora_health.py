@@ -181,3 +181,37 @@ def test_a_healthy_wake_without_ip_counts_shows_the_skip():
     lh.assess(handler())
     last = _hist()[-1]
     assert last["healthy"] and "ip_sent" not in last and "ip_failed" not in last
+
+
+# ── no mDot (007, 2026-12-06: reported as "LoRa is weak here") ──────────────
+
+SILENT = {"error": None, "ati": None, "wdog": None, "silence": None, "cproc": None, "fsb": None, "njs": None}
+
+
+def test_a_silent_mdot_is_named_when_asked():
+    h = handler(joined=False)
+    h.mdot_info.return_value = SILENT
+    r = lh.assess(h, probe_mdot=True)
+    assert r["reason"] == lh.MDOT_SILENT and r["mdot_answers"] is False and not r["healthy"]
+
+
+def test_an_answering_mdot_that_isnt_joined_is_just_not_joined():
+    h = handler(joined=False)
+    h.mdot_info.return_value = dict(SILENT, ati="MultiTech mDot\nFirmware: 4.1.5", njs="0")
+    r = lh.assess(h, probe_mdot=True)
+    assert r["reason"] == "not joined" and "mdot_answers" not in r
+
+
+def test_the_wake_path_doesnt_probe_the_mdot():
+    h = handler(joined=False)
+    assert lh.assess(h)["reason"] == "not joined"
+    h.mdot_info.assert_not_called()
+
+
+def test_mdot_answers_cant_tell_without_the_daemon():
+    h = MagicMock()
+    h.mdot_info.return_value = {"error": "LoRa daemon: [Errno 111] Connection refused"}
+    assert lh.mdot_answers(h) is None
+    assert lh.mdot_answers(None) is None
+    h.mdot_info.return_value = SILENT
+    assert lh.mdot_answers(h) is False
