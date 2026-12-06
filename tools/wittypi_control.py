@@ -87,7 +87,7 @@ def emergency_hours(max_hours):
         return 24.0
     try:
         hours = float(max_hours)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):     # OverflowError: an int past float's range
         return 24.0
     if not math.isfinite(hours) or hours <= 0:     # NaN, inf, 0 or negative
         return float(EMERGENCY_NO_LIMIT_CAP_HOURS)

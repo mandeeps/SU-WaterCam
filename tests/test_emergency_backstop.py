@@ -139,7 +139,8 @@ def test_emergency_hours_rule_is_the_same_in_max_awake():
     from tools import max_awake
     cases = [(24, 24.0), (12.5, 12.5), ("48", 48.0), (" 6 ", 6.0), (0, 72.0), ("0", 72.0),
              (-5, 72.0), ("-5", 72.0), (float("nan"), 72.0), (float("inf"), 72.0),
-             (True, 24.0), (False, 24.0), (None, 24.0), ("abc", 24.0), ("", 24.0), ([1], 24.0)]
+             (True, 24.0), (False, 24.0), (None, 24.0), ("abc", 24.0), ("", 24.0), ([1], 24.0),
+             (10**400, 24.0), (-10**400, 24.0)]
     for value, hours in cases:
         assert wc.emergency_hours(value) == hours, value
         assert max_awake.emergency_hours(value) == hours, value
