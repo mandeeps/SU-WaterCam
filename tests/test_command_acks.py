@@ -207,10 +207,14 @@ class TestDownlinkCodes:
             wd = f.read()
         with open(os.path.join(term, "EmergencyPacket.h")) as f:
             em = f.read()
-        b0 = re.search(r"PI_WATCHDOG_DOWNLINK_0\s*=\s*0x([0-9A-Fa-f]{2})", wd).group(1)
-        b1 = re.search(r"PI_WATCHDOG_DOWNLINK_1\s*=\s*0x([0-9A-Fa-f]{2})", wd).group(1)
+        def const(name, text):
+            m = re.search(name + r"\s*=\s*0x([0-9A-Fa-f]{2})", text)
+            assert m, f"{name} not found in the firmware: update MDOT_OWN_DOWNLINKS and this test"
+            return m.group(1)
+        b0 = const("PI_WATCHDOG_DOWNLINK_0", wd)
+        b1 = const("PI_WATCHDOG_DOWNLINK_1", wd)
         assert "size != 3" in wd
-        bang = re.search(r"EMERGENCY_PACKET_BYTE\s*=\s*0x([0-9A-Fa-f]{2})", em).group(1)
+        bang = const("EMERGENCY_PACKET_BYTE", em)
         assert "size == 1" in em
         assert set(tip.MDOT_OWN_DOWNLINKS) == {(bang.upper(), 1), (f"{b0} {b1}".upper(), 3)}
 

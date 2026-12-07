@@ -309,7 +309,7 @@ def test_21_91_turns_emergency_on_for_hh_hours():
     assert r["applied"] == ["emergency_mode=True(12h)"]
 
 
-def test_downlink_1b_9b_raises_the_data_cap(tmp_path, monkeypatch):
+def test_downlink_1c_9c_raises_the_data_cap(tmp_path, monkeypatch):
     import json
     from tools import transmit_ip as ti
     cfg = tmp_path / "runtime_config.json"
