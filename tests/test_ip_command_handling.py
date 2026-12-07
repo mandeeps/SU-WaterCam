@@ -309,16 +309,16 @@ def test_21_91_turns_emergency_on_for_hh_hours():
     assert r["applied"] == ["emergency_mode=True(12h)"]
 
 
-def test_downlink_1b_9b_raises_the_data_cap(tmp_path, monkeypatch):
+def test_downlink_1c_9c_raises_the_data_cap(tmp_path, monkeypatch):
     import json
     from tools import transmit_ip as ti
     cfg = tmp_path / "runtime_config.json"
     cfg.write_text(json.dumps({"ip_upload": {}}))
     monkeypatch.setattr(ti, "_DEFAULT_CONFIG_PATH", str(cfg))
-    parts = ti.parse_downlink_frame(bytes.fromhex("1B9B02"))
-    assert parts == [{"code": "1B 9B", "payload_hex": "02"}]
+    parts = ti.parse_downlink_frame(bytes.fromhex("1C9C02"))
+    assert parts == [{"code": "1C 9C", "payload_hex": "02"}]
     r = apply_downlink_command({"parts": parts}, set_param_fn=lambda k, v: True)
     assert r["applied"] == ["cellular_data_cap_mb=900"] and r["skipped"] == []
     assert json.loads(cfg.read_text())["ip_upload"]["cellular_data_cap_mb"] == 900
     again = apply_downlink_command({"parts": parts}, set_param_fn=lambda k, v: True)
-    assert again["applied"] == [] and again["skipped"] == ["1B 9B"]     # not a raise
+    assert again["applied"] == [] and again["skipped"] == ["1C 9C"]     # not a raise

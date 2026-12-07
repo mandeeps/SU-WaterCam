@@ -176,6 +176,48 @@ class TestDownlinkCodes:
         assert tip.DOWNLINK_CODE_LENGTHS["13 93"] == tip.DOWNLINK_CODE_LENGTHS["14 94"] == 1
         assert tip.DOWNLINK_CODE_LENGTHS["50 01"] == 0 and "21" not in tip.DOWNLINK_CODE_LENGTHS
 
+    def test_no_code_reuses_an_mdot_frame(self):
+        # 1B 9B as a node code would give a seq-less hand-typed frame two meanings (#399)
+        for lead, _length in tip.MDOT_OWN_DOWNLINKS:
+            if len(bytes.fromhex(lead)) >= 2:
+                assert lead[:5] not in tip.DOWNLINK_CODE_LENGTHS, lead
+
+    def test_no_command_frame_is_an_mdot_payload(self):
+        # A one-command frame [seq][code][value] of the mDot frame's exact length, with any
+        # seq, must not start with its leading bytes, or the mDot keeps it from the Pi
+        for lead, length in tip.MDOT_OWN_DOWNLINKS:
+            lead_b = bytes.fromhex(lead)
+            for code, width in tip.DOWNLINK_CODE_LENGTHS.items():
+                if 3 + width != length:
+                    continue
+                for seq in range(256):
+                    head = bytes([seq]) + bytes.fromhex(code)
+                    n = min(len(head), len(lead_b))
+                    assert head[:n] != lead_b[:n], (code, seq, lead)
+
+    def test_mdot_frames_match_the_firmware(self):
+        # The list mirrors the firmware's matchers; checked when the sibling repo is here
+        fw = os.environ.get("MDOT_FIRMWARE_DIR") or os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "..", "mDot-AT-firmware")
+        term = os.path.join(fw, "CommandTerminal")
+        if not os.path.isdir(term):
+            pytest.skip("mDot-AT-firmware not next to this checkout (set MDOT_FIRMWARE_DIR)")
+        import re
+        with open(os.path.join(term, "PiWatchdog.h")) as f:
+            wd = f.read()
+        with open(os.path.join(term, "EmergencyPacket.h")) as f:
+            em = f.read()
+        def const(name, text):
+            m = re.search(name + r"\s*=\s*0x([0-9A-Fa-f]{2})", text)
+            assert m, f"{name} not found in the firmware: update MDOT_OWN_DOWNLINKS and this test"
+            return m.group(1)
+        b0 = const("PI_WATCHDOG_DOWNLINK_0", wd)
+        b1 = const("PI_WATCHDOG_DOWNLINK_1", wd)
+        assert "size != 3" in wd
+        bang = const("EMERGENCY_PACKET_BYTE", em)
+        assert "size == 1" in em
+        assert set(tip.MDOT_OWN_DOWNLINKS) == {(bang.upper(), 1), (f"{b0} {b1}".upper(), 3)}
+
     @pytest.mark.parametrize("code, name, value_hex, minutes", [
         ("13 93", "emergency_frequency", "01", 1),
         ("13 93", "emergency_frequency", "f0", 240),

@@ -339,7 +339,7 @@ def test_missing_or_corrupt_counter_is_zero(boot, usage_file):
     assert p.try_cellular and "cap" not in p.reason
 
 
-# --- 1B 9B: raising the data cap after a SIM top-off -------------------------
+# --- 1C 9C: raising the data cap after a SIM top-off -------------------------
 
 @pytest.fixture
 def runtime_cfg(tmp_path, monkeypatch):

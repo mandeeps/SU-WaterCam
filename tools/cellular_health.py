@@ -50,7 +50,7 @@ BACKOFF_AFTER = 2
 SKIP_AFTER = 6
 DAILY_BUDGET_S = 20 * 60
 DATA_CAP_BYTES = 450_000_000
-# Downlink 1B 9B NN raises the cap after a SIM top-off: NN is the SIM's total volume in
+# Downlink 1C 9C NN raises the cap after a SIM top-off: NN is the SIM's total volume in
 # 500 MB blocks (1NCE's lifetime SIM is one block; each top-off adds one), and the cap is
 # 90% of it, as the default 450 MB is of 500 MB. Raise-only, at most MAX_SIM_BLOCKS.
 SIM_BLOCK_MB = 500
@@ -185,7 +185,7 @@ def cap_mb_for(blocks: int) -> int:
 
 
 def raise_data_cap(blocks, config_path: Optional[str] = None) -> Tuple[bool, str]:
-    """Downlink 1B 9B: set ip_upload.cellular_data_cap_mb to 90% of a SIM of `blocks`
+    """Downlink 1C 9C: set ip_upload.cellular_data_cap_mb to 90% of a SIM of `blocks`
     x 500 MB, only if that raises the cap now in force. (applied, message); never raises."""
     if not isinstance(blocks, int) or isinstance(blocks, bool) or not 1 <= blocks <= MAX_SIM_BLOCKS:
         return False, f"data cap: {blocks!r} SIM blocks is outside 1-{MAX_SIM_BLOCKS}; not changed"

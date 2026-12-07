@@ -151,7 +151,7 @@ journalctl -u tailscaled --since "30 days ago" | grep -i "update\|upgrade\|downl
 The node stops routine cellular use at `ip_upload.cellular_data_cap_mb` (default
 450 MB, 90% of the 500 MB SIM), counted in `data/cellular_usage.json`. Past it, only
 emergency and server-requested uploads, plus one short routine try a day, use cellular.
-After topping off the SIM, send downlink `1B 9B NN`, where NN is the SIM's total
+After topping off the SIM, send downlink `1C 9C NN`, where NN is the SIM's total
 volume in 500 MB blocks (one top-off: `02`). The node sets the cap to 90% of it
 (900 MB for `02`). The node refuses a value that would not raise the cap in force, or one
 outside 1-20. A capped unit picks the command up when its day's upload is delivered,

@@ -1041,7 +1041,7 @@ DOWNLINK_CODE_LENGTHS: Dict[str, int] = {
     "18 98": 1,    # remote debug session: NN x 10 min, 0 = end (docs/REMOTE_DEBUG_SESSION.md)
     "18 99": 1,    # the same session over WiFi only, never cellular
     "18 9A": 1,    # the same session over WiFi if a known network answers, else cellular
-    "1B 9B": 1,    # cellular data cap: SIM total in 500 MB blocks, cap = 90% of it, raise-only (tools/cellular_health.py)
+    "1C 9C": 1,    # cellular data cap: SIM total in 500 MB blocks, cap = 90% of it, raise-only (tools/cellular_health.py)
     "1A 9A": 2,    # session action: id u8 (1-255), action u8 (1 status check); remote debug sessions only
     "21 91": 1,    # emergency on for HH hours (00 = emergency_max_hours)
     "50 01": 0,    # status request: the ack is the node's status reply
@@ -1049,6 +1049,19 @@ DOWNLINK_CODE_LENGTHS: Dict[str, int] = {
     "19 9A": 0,    # accept the current orientation as the reference (tools/pose_monitor.py)
     "99 99": 0,    # emergency off: the same 0x99 0x99 as over LoRa
 }
+
+# The mDot's own downlinks, as (leading bytes, exact payload length). The mDot keeps a
+# LoRa payload that matches one of these and forwards everything else to the Pi
+# (mDot-AT-firmware CommandTerminal/CmdClassCPacketProcessor.cpp):
+#   21        exactly one byte '!': power a sleeping Pi on (EmergencyPacket.h)
+#   1B 9B HH  exactly three bytes: the Pi watchdog, HH hours (PiWatchdog.h)
+# No code above may be 1B 9B (a hand-typed frame missing its seq would then mean
+# both), and no [seq][code][value] frame may match one of these payloads
+# (tests/test_command_acks.py). API app/downlink_codes.py has the same two frames.
+MDOT_OWN_DOWNLINKS: Tuple[Tuple[str, int], ...] = (
+    ("21", 1),
+    ("1B 9B", 3),
+)
 
 #: Accepted values of the interval commands, minutes
 EMERGENCY_MINUTES = (1, 240)
@@ -1340,7 +1353,7 @@ def apply_downlink_command(
             gps_window.request()
             applied.append("gps_fix_requested")
 
-        elif code == "1B 9B":  # cellular data cap, after a SIM top-off: SIM total in 500 MB blocks
+        elif code == "1C 9C":  # cellular data cap, after a SIM top-off: SIM total in 500 MB blocks
             try:
                 from tools import cellular_health
             except ImportError:

@@ -177,21 +177,21 @@ def test_real_commands_are_never_unwrapped(handler, payload):
 
 
 def test_data_cap_frame_over_lora(handler, tmp_path, monkeypatch):
-    # 1B 9B NN reaches the same dispatcher over LoRa; a repeat is refused (raise-only), acked rejected
+    # 1C 9C NN reaches the same dispatcher over LoRa; a repeat is refused (raise-only), acked rejected
     import json
     from tools import transmit_ip as ti
     cfg = tmp_path / "runtime_config.json"
     cfg.write_text(json.dumps({"ip_upload": {}}))
     monkeypatch.setattr(ti, "_DEFAULT_CONFIG_PATH", str(cfg))
-    handler.decode("071B9B02")
+    handler.decode("071C9C02")
     handler.reply.assert_called_once_with(ack=(7, 0))
     assert json.loads(cfg.read_text())["ip_upload"]["cellular_data_cap_mb"] == 900
     handler.reply.reset_mock()
-    handler.decode("081B9B02")
+    handler.decode("081C9C02")
     handler.reply.assert_called_once_with(ack=(8, 2))
     assert json.loads(cfg.read_text())["ip_upload"]["cellular_data_cap_mb"] == 900
 
 
-@pytest.mark.parametrize("payload", ["1B9B", "1B9B0203"])
+@pytest.mark.parametrize("payload", ["1C9C", "1C9C0203"])
 def test_data_cap_frame_with_a_wrong_length_is_not_parsed(payload):
     assert parse_downlink_frame(bytes.fromhex(payload)) is None
