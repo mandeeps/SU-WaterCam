@@ -162,8 +162,9 @@ SETTINGS: List[Setting] = [
     # Read with code defaults when absent; not in the template, so a unit follows the code's default
     S("cellular_daily_budget_min", 20, "Minutes a day the modem may spend connecting before only short tries",
       section="ip_upload", settable=False, readers=("cellular_health",)),
-    S("cellular_data_cap_mb", 450, "Cellular data (MB, lifetime counter) past which only emergency and server-requested uploads use cellular",
-      section="ip_upload", settable=False, readers=("cellular_health",)),
+    S("cellular_data_cap_mb", 450, "Cellular data (MB, lifetime counter) past which only emergency and server-requested uploads use cellular; "
+      "raised by 1B 9B NN to 90% of NN x 500 MB, raise-only",
+      section="ip_upload", settable=False, remote="1B 9B", readers=("cellular_health",)),
     S("cellular_warmup", False, "Power the modem as the wake starts so it registers during capture",
       section="ip_upload", settable=False, readers=("cellular_warmup", "ticktalk_main")),
     S("downlink_poll_interval_s", 60, "Reserved: polling the server for commands, for deployments without Tailscale",

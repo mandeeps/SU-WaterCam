@@ -10,6 +10,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from tools import remote_debug as rd  # noqa: E402
+REAL_CELLULAR_UP = rd.cellular_up      # the node fixture stubs it
 
 
 @pytest.fixture
@@ -492,3 +493,17 @@ def test_wifi_only_unit_without_wifi_does_not_wait_for_cellular(node, monkeypatc
     assert st["wifi"] is False and st["cellular"] is False and st["tailscale"] is False
     node.up.assert_not_called()
     node.tailscale.assert_not_called()              # no 5-minute wait for a modem that isn't there
+
+
+def test_a_session_brings_cellular_up_past_the_data_cap(node, monkeypatch):
+    # 18 98 is how a capped unit is reached: the data cap and the day's tries must not stop it
+    from tools import cellular_health, usb_power
+    monkeypatch.setattr(cellular_health, "policy",
+                        lambda *a, **k: cellular_health.Policy(False, False, False, "cellular data cap reached"))
+    monkeypatch.setattr(cellular_health, "_cap_reason", lambda: "cellular data cap reached")
+    monkeypatch.setattr(usb_power, "acquire", lambda name: False)
+    monkeypatch.setattr(rd, "cellular_up", REAL_CELLULAR_UP)
+    st = rd.start(30, source="lora")
+    ups = [c.args[0] for c in node.run.call_args_list if c.args[0][:1] == ["nmcli"] and "up" in c.args[0]]
+    assert ups and ups[0][-1] == "Quectel"
+    assert st["cellular"] is True
