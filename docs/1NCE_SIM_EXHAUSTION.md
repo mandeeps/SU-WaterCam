@@ -157,6 +157,10 @@ volume in 500 MB blocks (one top-off: `02`). The node sets the cap to 90% of it
 outside 1-20. A capped unit picks the command up when its day's upload is delivered,
 or in a remote debug session (`18 98`), which uses cellular past the cap.
 
+There is no downlink to lower the cap: a value sent by mistake stays until it is
+edited by hand. In a remote debug session, set `ip_upload.cellular_data_cap_mb` in
+`runtime_config.json` (or delete the key to go back to 450 MB).
+
 ---
 
 ## Related documents

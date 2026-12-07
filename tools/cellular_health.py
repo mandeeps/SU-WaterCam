@@ -179,15 +179,23 @@ def _data_cap_bytes() -> int:
     return DATA_CAP_BYTES
 
 
+def cap_mb_for(blocks: int) -> int:
+    """The data cap, MB, for a SIM of `blocks` x 500 MB: 90% of it."""
+    return int(blocks * SIM_BLOCK_MB * CAP_FRACTION)
+
+
 def raise_data_cap(blocks, config_path: Optional[str] = None) -> Tuple[bool, str]:
     """Downlink 1B 9B: set ip_upload.cellular_data_cap_mb to 90% of a SIM of `blocks`
     x 500 MB, only if that raises the cap now in force. (applied, message); never raises."""
     if not isinstance(blocks, int) or isinstance(blocks, bool) or not 1 <= blocks <= MAX_SIM_BLOCKS:
         return False, f"data cap: {blocks!r} SIM blocks is outside 1-{MAX_SIM_BLOCKS}; not changed"
-    new_mb = int(blocks * SIM_BLOCK_MB * CAP_FRACTION)
+    new_mb = cap_mb_for(blocks)
     try:
-        from tools import config_io
-        from tools import transmit_ip
+        try:
+            from tools import config_io, transmit_ip
+        except ImportError:     # run from tools/, as the dispatcher's own import allows
+            import config_io
+            import transmit_ip
         path = config_path or transmit_ip._DEFAULT_CONFIG_PATH
         with config_io.locked(path):
             cfg = config_io.read_json(path)

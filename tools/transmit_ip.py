@@ -1348,7 +1348,7 @@ def apply_downlink_command(
             ok, msg = cellular_health.raise_data_cap(payload_bytes[0])
             logger.info("%s", msg)
             if ok:
-                applied.append(f"cellular_data_cap_mb={payload_bytes[0] * cellular_health.SIM_BLOCK_MB * 9 // 10}")
+                applied.append(f"cellular_data_cap_mb={cellular_health.cap_mb_for(payload_bytes[0])}")
             else:
                 skipped.append(code)
 

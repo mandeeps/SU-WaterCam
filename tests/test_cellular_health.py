@@ -369,7 +369,8 @@ def test_one_top_off_raises_the_cap_to_900_and_lifts_the_block(boot, usage_file,
 
 
 def test_the_cap_is_only_raised(runtime_cfg):
-    assert ch.raise_data_cap(1) == (False, ch.raise_data_cap(1)[1])        # 450 = the default
+    ok, msg = ch.raise_data_cap(1)                               # 450 = the default
+    assert not ok and "450 MB" in msg and "would not raise" in msg
     assert _cap(runtime_cfg) is None
     assert ch.raise_data_cap(3)[0] and _cap(runtime_cfg) == 1350
     ok, msg = ch.raise_data_cap(2)                               # 900 < 1350
@@ -406,3 +407,7 @@ def test_a_non_object_ip_upload_is_left_alone(runtime_cfg):
     runtime_cfg.write_text(json.dumps({"ip_upload": [1, 2]}))
     assert not ch.raise_data_cap(2)[0]
     assert json.loads(runtime_cfg.read_text())["ip_upload"] == [1, 2]
+
+
+def test_cap_mb_for_is_90_percent_of_the_sim():
+    assert [ch.cap_mb_for(n) for n in (1, 2, 3, 20)] == [450, 900, 1350, 9000]
