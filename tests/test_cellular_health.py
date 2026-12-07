@@ -400,7 +400,7 @@ def test_no_config_file_is_not_created(tmp_path, monkeypatch):
     p = tmp_path / "runtime_config.json"
     monkeypatch.setattr(transmit_ip, "_DEFAULT_CONFIG_PATH", str(p))
     ok, msg = ch.raise_data_cap(2)
-    assert not ok and "could not write" in msg and not p.exists()
+    assert not ok and "could not update" in msg and "FileNotFoundError" in msg and not p.exists()
 
 
 def test_a_non_object_ip_upload_is_left_alone(runtime_cfg):

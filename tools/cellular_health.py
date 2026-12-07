@@ -54,7 +54,7 @@ DATA_CAP_BYTES = 450_000_000
 # 500 MB blocks (1NCE's lifetime SIM is one block; each top-off adds one), and the cap is
 # 90% of it, as the default 450 MB is of 500 MB. Raise-only, at most MAX_SIM_BLOCKS.
 SIM_BLOCK_MB = 500
-CAP_FRACTION = 0.9
+CAP_PERCENT = 90
 MAX_SIM_BLOCKS = 20             # 10 GB: catches a garbled byte, far above any plan in use
 #: Past the data cap: routine bring-ups a day until one delivers a reading
 CAP_TRIES_PER_DAY = 3
@@ -181,7 +181,7 @@ def _data_cap_bytes() -> int:
 
 def cap_mb_for(blocks: int) -> int:
     """The data cap, MB, for a SIM of `blocks` x 500 MB: 90% of it."""
-    return int(blocks * SIM_BLOCK_MB * CAP_FRACTION)
+    return blocks * SIM_BLOCK_MB * CAP_PERCENT // 100     # integer math: no float rounding
 
 
 def raise_data_cap(blocks, config_path: Optional[str] = None) -> Tuple[bool, str]:
@@ -210,7 +210,7 @@ def raise_data_cap(blocks, config_path: Optional[str] = None) -> Tuple[bool, str
             ip["cellular_data_cap_mb"] = new_mb
             config_io.write_json(path, cfg)
     except Exception as e:      # noqa: BLE001 - a command must never crash the wake
-        return False, f"data cap: could not write runtime_config.json ({e}); not changed"
+        return False, f"data cap: could not update runtime_config.json ({type(e).__name__}: {e}); not changed"
     return True, f"data cap raised from {cur:.0f} MB to {new_mb} MB ({blocks} x {SIM_BLOCK_MB} MB SIM)"
 
 
