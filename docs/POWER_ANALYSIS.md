@@ -183,6 +183,19 @@ through ModemManager), uploading over WiFi or cellular.
   which our own traffic is about 10 KB; the rest is Tailscale
   ([CELLULAR_DATA.md](CELLULAR_DATA.md)). This is why cellular is the last resort
   ([IP_TRANSMISSION.md](IP_TRANSMISSION.md#transport-order-lora-wifi-cellular)).
+- **Powering the modem on and registering costs about 1.1–1.3 W; the rest of
+  the system about 2.0 W awake and idle, 2.5–2.9 W while capturing.** *Measured*
+  on 005, 2026-12-08 (Witty Pi output, about 5 samples a second, 7 cold
+  cellular wakes, signal 75–80%): the whole system read 3.2 W while the modem
+  registered with the Pi otherwise near idle, against 1.9–2.1 W just after the
+  modem went off. The 1.1–1.3 W likely includes some ModemManager and
+  NetworkManager work on the Pi; the warm-up's figure for a registering modem
+  alone is 0.6–0.9 W. With the link up and uploading the system read 3.6–5.2 W.
+  So **a second of wake costs about twice a second of modem**: moving the
+  bring-up to the end of the wake, where it no longer overlaps a capture,
+  lengthened the wake by about 31 s and cost about 16 J (4%) more a wake
+  despite 30 s less modem time ([CELLULAR_DATA.md](CELLULAR_DATA.md#cellular-only-for-the-wakes-last-upload-tried-not-adopted)).
+  At a weak-signal site registration takes longer and draws more (not measured).
 
 ---
 
