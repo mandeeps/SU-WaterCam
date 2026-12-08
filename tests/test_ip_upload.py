@@ -203,8 +203,9 @@ class TestIPUplink(unittest.TestCase):
 
         self.assertTrue(result["success"], f"Upload failed: {result.get('error')}")
         decoded = result["response"]["decoded"]
-        self.assertIn("camera_flood_bitmap", decoded)
-        print(f"  bitmap decoded: {decoded.get('camera_flood_bitmap')}")
+        # The server sends the bitmap's size, not the bitmap (API #323); older ones echo it
+        self.assertTrue("camera_flood_bitmap_bytes" in decoded or "camera_flood_bitmap" in decoded)
+        print(f"  bitmap stored: {decoded.get('camera_flood_bitmap_bytes', decoded.get('camera_flood_bitmap'))}")
 
     def test_05_uplink_device_ts_precision(self):
         """Verify device timestamp is respected by the server."""
