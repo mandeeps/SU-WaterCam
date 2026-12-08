@@ -74,6 +74,9 @@ EMERGENCY_DEFAULT_HOURS = 24
 # emergency_max_hours 0 ("no expiry") still ends after this long
 # (same value as tools/wittypi_control.EMERGENCY_NO_LIMIT_CAP_HOURS)
 EMERGENCY_NO_LIMIT_CAP_HOURS = 72
+# The longest emergency, also for a larger value set by hand
+# (same value as tools/wittypi_control.EMERGENCY_MAX_HOURS_CAP)
+EMERGENCY_MAX_HOURS_CAP = 168
 # Past the deadline the graph's own expiry (once per iteration) gets this long first,
 # plus one emergency_frequency: that is how far apart the iterations are
 EMERGENCY_MARGIN_MIN = 15
@@ -131,7 +134,8 @@ def emergency_hours(value) -> float:
     tools/wittypi_control.emergency_hours (not imported: this backstop keeps to
     the standard library): a bad value (not a number, or a bool) is the 24 h
     default, a numeric string counts as its number, and 0 (or less), NaN, inf or
-    an int too large for a float is EMERGENCY_NO_LIMIT_CAP_HOURS."""
+    an int too large for a float is EMERGENCY_NO_LIMIT_CAP_HOURS, and a value
+    above EMERGENCY_MAX_HOURS_CAP is that cap."""
     if isinstance(value, bool):
         return float(EMERGENCY_DEFAULT_HOURS)
     try:
@@ -142,7 +146,7 @@ def emergency_hours(value) -> float:
         return float(EMERGENCY_DEFAULT_HOURS)
     if not math.isfinite(hours) or hours <= 0:
         return float(EMERGENCY_NO_LIMIT_CAP_HOURS)
-    return hours
+    return min(hours, float(EMERGENCY_MAX_HOURS_CAP))
 
 
 def emergency_limit_min(cfg: dict) -> Optional[float]:

@@ -69,7 +69,8 @@ so the command arrives before the normal cycle ends.
   an hour later if the Pi itself is stuck (#209); the startup alarm then brings
   the unit back by itself. `emergency_max_hours` 0 no longer means "no limit":
   it ends after 72 hours, so a forgotten emergency can't run an unvisited unit
-  flat. A missing `emergency_since`, or one more than 5 minutes ahead of the
+  flat. A value above 168 (only a hand edit of `runtime_config.json` can set
+  one) ends after 168 hours. A missing `emergency_since`, or one more than 5 minutes ahead of the
   clock, restarts the emergency's clock at the next iteration.
 - It ends after `HH` hours (`emergency_since` + `emergency_max_hours`), on `99 99`,
   or when the dashboard turns it off. Ending it re-arms the installed
