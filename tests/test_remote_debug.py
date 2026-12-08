@@ -501,9 +501,59 @@ def test_a_session_brings_cellular_up_past_the_data_cap(node, monkeypatch):
     monkeypatch.setattr(cellular_health, "policy",
                         lambda *a, **k: cellular_health.Policy(False, False, False, "cellular data cap reached"))
     monkeypatch.setattr(cellular_health, "_cap_reason", lambda: "cellular data cap reached")
-    monkeypatch.setattr(usb_power, "acquire", lambda name: False)
+    monkeypatch.setattr(usb_power, "acquire", lambda name, **k: False)
     monkeypatch.setattr(rd, "cellular_up", REAL_CELLULAR_UP)
     st = rd.start(30, source="lora")
     ups = [c.args[0] for c in node.run.call_args_list if c.args[0][:1] == ["nmcli"] and "up" in c.args[0]]
     assert ups and ups[0][-1] == "Quectel"
     assert st["cellular"] is True
+
+
+REAL_CELLULAR_DOWN = rd.cellular_down
+
+
+def test_session_and_upload_keep_separate_usb_holders(node, monkeypatch):
+    """#380: the session's USB holder has its own name, so ending the session
+    doesn't remove an upload's "cellular" holder (and USB stays on for it)."""
+    from tools import usb_power
+    monkeypatch.setattr(usb_power, "_switch", lambda a: True)
+    monkeypatch.setattr(rd, "cellular_up", REAL_CELLULAR_UP)
+    monkeypatch.setattr(rd, "cellular_down", REAL_CELLULAR_DOWN)
+    monkeypatch.setattr(usb_power, "wait_for", lambda *a: True)
+    usb_power.acquire("cellular")                  # an upload in this boot
+    rd.start(30, source="lora")
+    assert set(usb_power.holders()) == {"cellular", "remote-session"}
+    rd.stop()
+    assert usb_power.holders() == ["cellular"]
+
+
+def test_stop_turns_usb_off_when_only_a_dead_holder_is_left(node, monkeypatch):
+    """#380: ticktalk, stopped for the session, held USB when it was stopped."""
+    import os
+    from tools import usb_power
+    switched = []
+    monkeypatch.setattr(usb_power, "_switch", lambda a: switched.append(a) or True)
+    monkeypatch.setattr("tools.cellular_usage.sample", lambda *a, **k: None)
+    usb_power.acquire("audio")
+    with open(os.path.join(usb_power.HOLDERS_DIR, "audio"), "w") as f:
+        f.write("999999999")                       # ticktalk's pid, gone
+    rd.start(30)
+    switched.clear()
+    rd.stop()
+    assert switched == ["off"]
+
+
+def test_session_usb_holder_lasts_until_the_session_ends(node, monkeypatch):
+    """#380 review: the tick that starts the session exits at once, so the
+    holder carries the session's end (plus slack), and an extension moves it."""
+    from tools import usb_power
+    monkeypatch.setattr(usb_power, "_switch", lambda a: True)
+    monkeypatch.setattr(rd, "cellular_up", REAL_CELLULAR_UP)
+    monkeypatch.setattr(usb_power, "wait_for", lambda *a: True)
+    path = os.path.join(usb_power.HOLDERS_DIR, "remote-session")
+    st = rd.start(30, source="lora")
+    with open(path) as f:
+        assert f.read() == f"until {st['until'] + rd.UNTIL_SLACK_S:.0f}"
+    st = rd.start(120, source="lora")                # extended
+    with open(path) as f:
+        assert f.read() == f"until {st['until'] + rd.UNTIL_SLACK_S:.0f}"

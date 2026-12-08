@@ -18,7 +18,6 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr("tools.usb_power.HOLDERS_DIR", str(holders))
     switched = []
     monkeypatch.setattr("tools.usb_power._switch", lambda a: switched.append(a) or True)
-    monkeypatch.setattr("tools.usb_power._powered", False)
     monkeypatch.setattr("tools.lock_utils.POWER_LOCK", str(tmp_path / "power.lock"))
     cfg = tmp_path / "runtime_config.json"
 
@@ -78,6 +77,20 @@ def test_finish_leaves_usb_on_while_cellular_holds_it(env):
     acquire("cellular")
     assert cw.finish() is False
     assert "off" not in env["switched"]
+
+
+def test_finish_turns_usb_off_when_only_a_dead_holder_is_left(env):
+    """#380: the upload is done and the only holder left is one whose process
+    ended without releasing: USB goes off."""
+    import os
+    from tools import usb_power
+    usb_power.acquire("cellular")
+    with open(os.path.join(usb_power.HOLDERS_DIR, "cellular"), "w") as f:
+        f.write("999999999")
+    env["switched"].clear()
+    with patch("tools.cellular_usage.sample"):
+        assert cw.finish() is True
+    assert env["switched"] == ["off"]
 
 
 def test_finish_without_hold_never_switches(env):

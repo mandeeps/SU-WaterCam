@@ -255,15 +255,14 @@ def test_gps_skips_gpsd_with_the_modem_off(monkeypatch):
 def test_last_release_turns_usb_off(monkeypatch, tmp_path):
     monkeypatch.setattr(usb_power, "HOLDERS_DIR", str(tmp_path / "usb"))
     monkeypatch.setattr(usb_power, "release", REAL_RELEASE)
-    monkeypatch.setattr(usb_power, "_powered", False)
     switched = []
     monkeypatch.setattr(usb_power, "_switch", lambda a: switched.append(a) or True)
     usb_power.acquire("gps")
     usb_power.acquire("cellular")
-    assert switched == ["on"]                       # once per process
+    assert switched == ["on", "on"]                 # every acquire switches (#380)
     assert usb_power.release("gps") is False        # cellular still holds it
     assert usb_power.release("cellular") is True
-    assert switched == ["on", "off"]
+    assert switched == ["on", "on", "off"]
 
 
 # ── downlinks ────────────────────────────────────────────────────────────────

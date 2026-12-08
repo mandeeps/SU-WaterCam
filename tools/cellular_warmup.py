@@ -30,7 +30,8 @@ steps wait for the lock (up to 120 s).
 The USB holder is HOLDER (tools/usb_power.py). The IP upload calls finish()
 when it is done: cellular_up has taken its own "cellular" holder by then, so
 the modem stays powered until cellular goes down; if cellular was never
-needed, the modem goes off there.
+needed, the modem goes off there. finish() also turns USB off when only
+holders whose process has ended are left (tools/usb_power.prune).
 """
 import os
 import threading
@@ -192,7 +193,19 @@ def start(config_path=None, wait=False) -> str:
 
 def finish() -> bool:
     """Give the warm-up's USB hold back; True if USB went off. Only when the
-    hold exists, so this never switches off USB that others hold. Never raises."""
+    hold exists, so this never switches off USB that others hold. Then, as the
+    upload is done, USB goes off if no live holder is left at all (a holder
+    whose process ended without releasing, tools/usb_power.prune). Never raises."""
+    off = _finish_warmup()
+    try:
+        from tools.usb_power import prune
+        off = prune() or off
+    except Exception as e:   # noqa: BLE001
+        print(f"⚠️ USB holders check failed: {e}")
+    return off
+
+
+def _finish_warmup() -> bool:
     try:
         if os.path.exists(MARKER):
             try:
