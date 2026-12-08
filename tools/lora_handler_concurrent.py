@@ -1161,10 +1161,17 @@ class LoRaHandler:
             print(f"⚠️ Emergency command with a bad duration {value!r}: ignored")
             return False
         if hours:
-            self.update_config('emergency_max_hours', min(hours, 168))
+            hours = min(hours, 168)
+            self.update_config('emergency_max_hours', hours)
         self.update_config('emergency_mode', True)
         self.update_config('emergency_since', time.time())
-        print(f"🚨 Emergency mode on for {hours or self.get_config('emergency_max_hours', 24)} h")
+        if not hours:       # 00: the stored value, as the graph applies it (#403)
+            try:
+                from tools.wittypi_control import emergency_hours
+            except ImportError:
+                from wittypi_control import emergency_hours
+            hours = emergency_hours(self.get_config('emergency_max_hours', 24))
+        print(f"🚨 Emergency mode on for {hours} h")
         return True
 
     def _emergency_mode(self) -> bool:
