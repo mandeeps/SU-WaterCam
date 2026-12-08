@@ -68,20 +68,38 @@ def _switch(action: str) -> bool:
 
 
 def _on_marker() -> str:
-    """Exists while this module has turned USB on and not off again (in /tmp,
-    so a boot, which starts with USB off, clears it)."""
+    """Not empty while this module has turned USB on and not off again (in
+    /tmp, so a boot, which starts with USB off, clears it). Rewritten rather
+    than deleted: pi can't delete root's file in sticky /tmp, but both can
+    write it (mode 0666)."""
     return HOLDERS_DIR + ".on"
 
 
 def _mark_on(on: bool) -> None:
+    path = _on_marker()
     try:
-        if on:
-            fd = os.open(_on_marker(), os.O_CREAT | os.O_WRONLY, 0o666)
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o666)
+            try:
+                os.fchmod(fd, 0o666)   # root (remote session) and pi share it
+            except OSError:
+                pass
+        except OSError:                 # the other user's file: write it without O_CREAT
+            fd = os.open(path, os.O_WRONLY | os.O_TRUNC)
+        try:
+            if on:
+                os.write(fd, b"1")
+        finally:
             os.close(fd)
-        else:
-            os.unlink(_on_marker())
+    except OSError as e:
+        print(f"⚠️ USB state not recorded ({e})")
+
+
+def _marked_on() -> bool:
+    try:
+        return os.path.getsize(_on_marker()) > 0
     except OSError:
-        pass
+        return False
 
 
 @contextlib.contextmanager
@@ -220,7 +238,7 @@ def prune() -> bool:
     USB went off. Never raises."""
     try:
         with _holders_lock():
-            if holders() or not os.path.exists(_on_marker()):
+            if holders() or not _marked_on():
                 return False
             return _off("no live holder left")
     except Exception as e:               # noqa: BLE001

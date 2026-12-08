@@ -139,3 +139,47 @@ def test_lock_file_made_by_the_other_user_is_used_read_only(monkeypatch):
     monkeypatch.setattr(usb_power.os, "open", no_write)
     assert usb_power.acquire("gps") is True
     assert lock_opens[-1] == os.O_RDONLY and switched == ["on"]
+
+
+def test_missing_doas_rule_or_uhubctl_is_harmless():
+    with patch("tools.usb_power.subprocess.run", return_value=MagicMock(returncode=1)):
+        assert usb_power.usb_power_on() is False
+    with patch("tools.usb_power.subprocess.run", side_effect=FileNotFoundError("doas")):
+        assert usb_power.usb_power_on() is False
+
+
+def test_wait_for(tmp_path):
+    (tmp_path / "card0").touch()
+    assert usb_power.wait_for(str(tmp_path / "card*"), 0) is True
+    assert usb_power.wait_for(str(tmp_path / "nope*"), 0) is False
+
+
+def test_root_switches_usb_without_doas(monkeypatch):
+    """A root caller (field_setup.py under sudo): doas refuses root, so uhubctl runs directly."""
+    monkeypatch.setattr(usb_power.os, "geteuid", lambda: 0)
+    with patch("tools.usb_power.subprocess.run", return_value=MagicMock(returncode=0)) as run:
+        assert usb_power.usb_power_on() is True
+    assert [c.args[0] for c in run.call_args_list] == [
+        ["/usr/sbin/uhubctl", "-l", "1-1", "-a", "on"],
+        ["/usr/sbin/uhubctl", "-l", "2", "-a", "on"],
+    ]
+
+
+def test_off_is_recorded_in_a_marker_the_other_user_made(monkeypatch):
+    """root's remote session turned USB on and made the marker; pi can't delete
+    it in sticky /tmp, so the off state is written into it. A later prune()
+    then neither switches nor samples again."""
+    switched = _record_switches(monkeypatch)
+    usb_power.acquire("gps")
+    real_unlink = os.unlink
+    monkeypatch.setattr(usb_power.os, "unlink",
+                        lambda p: (_ for _ in ()).throw(PermissionError(1, "not owner"))
+                        if p == usb_power._on_marker() else real_unlink(p))
+    real_open = os.open
+    monkeypatch.setattr(usb_power.os, "open",
+                        lambda p, flags, *a: (_ for _ in ()).throw(PermissionError(13, "protected"))
+                        if p == usb_power._on_marker() and flags & os.O_CREAT else real_open(p, flags, *a))
+    assert usb_power.release("gps") is True
+    switched.clear()
+    assert usb_power.prune() is False
+    assert switched == []
