@@ -78,6 +78,7 @@ def root(tmp_path, monkeypatch):
     monkeypatch.setattr(ins, "REPO", REPO)
     (tmp_path / "etc/default").mkdir(parents=True)
     (tmp_path / "etc/default/gpsd").write_text('START_DAEMON="true"\nDEVICES="/dev/ttyUSB1"\n')
+    (tmp_path / "etc/default/tailscaled").write_text('# Set the port\nPORT="41641"\n\n# Extra flags\nFLAGS=""\n')
     (tmp_path / "etc/systemd/journald.conf.d").mkdir(parents=True)
     (tmp_path / "etc/systemd/journald.conf.d/zz-watercam-journal.conf").write_text("old\n")
     return tmp_path
@@ -314,6 +315,41 @@ def test_release_actions_reach_the_new_script(root, capsys, monkeypatch):
     assert ins.main(["--json", "--_after-release", "abc"], run=FakeRunner()) == 1
     out = json.loads(capsys.readouterr().out)
     assert any(x["detail"] == "pip install failed" for x in out["actions"])
+
+
+def test_tailscaled_log_uploads_turned_off_without_a_restart(root):
+    run = FakeRunner()
+    inst = plan(run)
+    assert inst.apply()
+    text = (root / "etc/default/tailscaled").read_text()
+    assert 'FLAGS="--no-logs-no-support"' in text and 'PORT="41641"' in text and "# Extra flags" in text
+    assert (root / "var/backups/watercam/T/etc/default/tailscaled").read_text().endswith('FLAGS=""\n')
+    assert not [c for c in run.calls if "tailscaled.service" in c or c[-1:] == ["tailscaled"]]   # never restarted here
+    assert not [a for a in plan(run).actions if a.target == ins.TAILSCALED_DEFAULTS and a.pending]
+
+
+@pytest.mark.parametrize("before, after", [
+    ('FLAGS="--verbose=1"\n', 'FLAGS="--verbose=1 --no-logs-no-support"\n'),
+    ("FLAGS='--verbose=1'\n", 'FLAGS="--verbose=1 --no-logs-no-support"\n'),
+    ('PORT="41641"\n', 'PORT="41641"\nFLAGS="--no-logs-no-support"\n'),
+    # an indented FLAGS line still counts (systemd strips the indent): keep its flags
+    ('PORT="41641"\n  FLAGS="--verbose=1"\n', 'PORT="41641"\nFLAGS="--verbose=1 --no-logs-no-support"\n'),
+    # two FLAGS lines: the last one counts
+    ('FLAGS="--no-logs-no-support"\nFLAGS="--verbose=1"\n',
+     'FLAGS="--no-logs-no-support"\nFLAGS="--verbose=1 --no-logs-no-support"\n'),
+])
+def test_tailscaled_flags_kept_or_added(root, before, after):
+    (root / "etc/default/tailscaled").write_text(before)
+    run = FakeRunner()
+    inst = plan(run)
+    assert inst.apply()
+    assert (root / "etc/default/tailscaled").read_text() == after
+
+
+def test_tailscaled_flag_already_set_is_left_alone(root):
+    (root / "etc/default/tailscaled").write_text('FLAGS="--no-logs-no-support --verbose=1"\n')
+    inst = plan(FakeRunner())
+    assert [a.pending for a in by_target(inst, ins.TAILSCALED_DEFAULTS)] == [False]
 
 
 def test_cellular_filter_and_gpsd_reloaded_when_changed(root):

@@ -30,8 +30,12 @@ Cellular is the last resort: LoRa first, then WiFi (see
   upload and the command poll are done, or on any failure, also in emergency
   mode (the unit stays on, but not the modem): before 2026-10 a successful
   upload left it up, which on a unit that stays awake meant hours of probes.
-- **Turning off log uploads** (`--no-logs-no-support`) made no difference: no
-  log traffic was seen either way.
+- **Turning off log uploads** (`--no-logs-no-support`) made no difference in
+  October 2026: no log traffic was seen either way. By December it did: on a
+  bench unit (Tailscale 1.106.4, 2026-12-08) log uploads took 22-25 KB of a
+  ~145 KB cold cellular wake, and 0 with the flag. `tools/install_system.py`
+  adds it to `FLAGS` in `/etc/default/tailscaled`, from the next boot. The
+  catch: Tailscale support can't see the node's logs.
 
 ## What a cellular wake sends
 
