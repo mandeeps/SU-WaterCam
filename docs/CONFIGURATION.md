@@ -180,7 +180,7 @@ These are listed so a reader of `/run` and `/tmp` knows what they are:
 | `/run/watercam-rtc-untrusted` | rtc_early_clock |
 | `/run/wittypi-log-offset` | this boot's offset into wittyPi.log |
 | `/tmp/watercam-gps-window` | the GPS window ran this boot |
-| `/tmp/watercam-lora-health.json`, `/tmp/watercam-version.json`, `/tmp/watercam-usb` | caches |
+| `/tmp/watercam-lora-health.json`, `/tmp/watercam-version.json`, `/tmp/watercam-usb` (USB holders, with `.lock` and `.on` beside it) | caches |
 | the capture folder's unverified-time file | `capture_time.UNVERIFIED_FILENAME` |
 
 ## To review later

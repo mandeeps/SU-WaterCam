@@ -179,16 +179,31 @@ def cellular_state(conn):
     return active, (rc == 0 and auto == "no")
 
 
-def cellular_up(conn):
-    if not conn:
-        log("no cellular connection set (a Wi-Fi-only unit): the modem isn't used")
-        return False
-    # The modem is on USB, which is off unless something holds it (tools/usb_power.py)
+#: The session's USB holder (tools/usb_power.py)
+USB_HOLDER = "remote-session"
+
+
+def _usb_prune():
+    """USB off if no live holder is left: ticktalk, stopped for the session, may
+    have held it when it was stopped (tools/usb_power.prune)."""
     try:
         from tools import usb_power
     except ImportError:
         import usb_power
-    if usb_power.acquire("cellular"):
+    usb_power.prune()
+
+
+def cellular_up(conn):
+    if not conn:
+        log("no cellular connection set (a Wi-Fi-only unit): the modem isn't used")
+        return False
+    # The modem is on USB, which is off unless something holds it (tools/usb_power.py).
+    # The session's holder has its own name: an upload's "cellular" holder is not ours to remove.
+    try:
+        from tools import usb_power
+    except ImportError:
+        import usb_power
+    if usb_power.acquire(USB_HOLDER):
         usb_power.wait_for("/dev/cdc-wdm*", 60)
     rc, out = _run(["nmcli", "--wait", "90", "connection", "up", conn], timeout=100)
     if rc != 0:
@@ -204,7 +219,7 @@ def cellular_down(conn):
         from tools import usb_power
     except ImportError:
         import usb_power
-    usb_power.release("cellular")
+    usb_power.release(USB_HOLDER)
 
 
 def tailscale_online():
@@ -557,6 +572,7 @@ def stop(shutdown=False, handler=None, reason="requested"):
         _, managed = cellular_state(conn)
         if managed and not state.get("cellular_was_up"):
             cellular_down(conn)
+        _usb_prune()
         emergency = _runtime_flag("emergency_mode")
         if emergency:
             # emergency mode manages the Witty Pi itself (backstop shutdown alarm, next
