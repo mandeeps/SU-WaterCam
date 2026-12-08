@@ -1120,8 +1120,15 @@ def apply_command_frame(frame: bytes, apply_parts: Callable[[List[Dict[str, str]
     A frame applied before (tools/command_log.py) isn't applied again: the
     server resends until it has the ack, so it gets the same result again.
     apply_parts(parts) returns apply_downlink_command()'s dict.
-    Returns {"seq", "result" (0 applied, 1 partly, 2 rejected), "duplicate",
-    "applied", "skipped"}.
+    Returns {"seq", "result" (0 applied, 1 partly, 2 rejected, None: don't ack),
+    "duplicate", "applied", "skipped", "retry"}.
+
+    A frame that could not be applied now (a write failed with a lock timeout
+    or an OSError, even one the writer only logged, or a part raised) is
+    neither recorded nor acked (result None, retry True): the server keeps it
+    pending and resends it, and the resend applies the whole frame again. Its
+    parts that did apply are applied twice; the frames with more than one part
+    are the dashboard's parameter settings, which a second time changes nothing.
     """
     try:
         from tools import command_log
@@ -1131,21 +1138,33 @@ def apply_command_frame(frame: bytes, apply_parts: Callable[[List[Dict[str, str]
     prior = command_log.seen(frame)
     if prior is not None:
         print(f"📥 Command seq {frame[0]} already applied (result {prior}): acking again")
-        return {"seq": frame[0], "result": prior, "duplicate": True, "applied": [], "skipped": []}
+        return {"seq": frame[0], "result": prior, "duplicate": True, "applied": [], "skipped": [], "retry": False}
     parsed = parse_command_frame(frame)
     if parsed is None:
-        return {"seq": 0, "result": command_log.REJECTED, "duplicate": False, "applied": [], "skipped": ["<empty>"]}
+        return {"seq": 0, "result": command_log.REJECTED, "duplicate": False, "applied": [],
+                "skipped": ["<empty>"], "retry": False}
     seq, parts = parsed
     if not parts:
         print(f"⚠️ Command seq {seq}: not a valid frame ({frame.hex()}); rejected")
         result = {"applied": [], "skipped": ["<frame>"]}
     else:
-        result = apply_parts(parts)
+        with config_io.watch_not_saved() as not_saved:
+            try:
+                result = apply_parts(parts)
+            except Exception as e:      # noqa: BLE001 - one command must not stop the others' acks
+                not_saved.append(e)
+                result = {"applied": [], "skipped": []}
+        if not_saved:
+            why = "; ".join(f"{type(e).__name__}: {e}" for e in not_saved[:3])
+            print(f"⚠️ Command seq {seq}: could not be applied now ({why}); not acked, so the "
+                  "server's resend applies it again")
+            return {"seq": seq, "result": None, "duplicate": False, "applied": result["applied"],
+                    "skipped": result["skipped"], "retry": True}
     code = command_log.APPLIED if not result["skipped"] else (
         command_log.PARTLY if result["applied"] else command_log.REJECTED)
     command_log.record(frame, code)
     return {"seq": seq, "result": code, "duplicate": False,
-            "applied": result["applied"], "skipped": result["skipped"]}
+            "applied": result["applied"], "skipped": result["skipped"], "retry": False}
 
 
 def apply_downlink_command(
@@ -1434,6 +1453,9 @@ def handle_downlink_reply(
             continue
         r = apply_command_frame(frame, lambda parts: apply_downlink_command({"parts": parts},
                                                                             set_param_fn=set_param_fn))
+        if r["retry"]:
+            print(f"📬 {label}: command {cid} (seq {r['seq']}): not applied now; not acked, so it is offered again")
+            continue
         acks.append({"id": cid, "result": r["result"]})
         applied_all.extend(r["applied"])
         what = "already applied" if r["duplicate"] else (", ".join(r["applied"]) or "nothing applied")

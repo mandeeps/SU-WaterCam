@@ -514,26 +514,30 @@ class LoRaHandler:
                 "LoRa serial port already owned by another process"
             ) from None
     
-    def update_config(self, key: str, value: Any):
-        """Set a runtime parameter from a LoRa command, in runtime_config.json.
+    def update_config(self, key: str, value: Any) -> bool:
+        """Set a runtime parameter from a LoRa command, in runtime_config.json; False if refused.
 
         The daemon's runtime callback validates and stores it (set_parameter);
         without one (a handler used on its own), set_parameter is called here.
+        A callback that returns nothing counts as stored.
         """
         debug(f"Runtime callback registered: {self.runtime_callback is not None}")
         if self.runtime_callback:
             try:
                 debug(f"Calling runtime callback with key='{key}', value={value}")
-                self.runtime_callback(key, value)
+                ok = self.runtime_callback(key, value)
                 debug("Runtime callback completed successfully")
+                return ok is not False
             except Exception as e:
                 print(f"⚠️ LoRa: error storing {key}={value!r}: {e}")
                 import traceback
                 traceback.print_exc()
-        else:
-            debug("No runtime callback registered")
-            if not _runtime().set_parameter(key, value):
-                print(f"⚠️ LoRa: {key}={value!r} not stored")
+                return False
+        debug("No runtime callback registered")
+        if not _runtime().set_parameter(key, value):
+            print(f"⚠️ LoRa: {key}={value!r} not stored")
+            return False
+        return True
 
     def get_config(self, key: str, default: Any = None) -> Any:
         """A setting, from runtime_config.json (see lookup_setting)."""
@@ -1105,6 +1109,11 @@ class LoRaHandler:
         except ImportError:
             from transmit_ip import apply_command_frame
         r = apply_command_frame(frame, self._apply_parts)
+        if r['retry']:
+            # No reply, so no ack: the server resends it (API app/node_delivery.py)
+            # and offers it over IP, and the resend applies it again
+            print(f"📥 Server command seq {r['seq']}: not applied now; not acked")
+            return
         print(f"📥 Server command seq {r['seq']}: applied {r['applied']} skipped {r['skipped']}"
               f"{' (already applied)' if r['duplicate'] else ''}; ack result {r['result']}")
         self._reply_with_status(ack=(r['seq'], r['result']))
@@ -1207,6 +1216,12 @@ class LoRaHandler:
             print(f'🛠️ Remote debug command, value {value!r}: queued for remote-debug.service')
         except Exception as e:
             print(f"⚠️ Remote debug command failed: {e}")
+            # Not queued: not acked, so the server's resend tries again (as over IP)
+            try:
+                from tools import config_io
+            except ImportError:
+                import config_io
+            config_io.note_not_saved(e)
 
     def _send_debug_reply(self, hex_payload: str) -> None:
         """Transmit a debug-status reply (runs on its own thread; see decode())."""

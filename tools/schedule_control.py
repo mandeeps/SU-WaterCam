@@ -52,6 +52,7 @@ _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
 
+from tools import config_io             # noqa: E402
 from tools import recovery_boot as rb   # noqa: E402
 from tools import sun                   # noqa: E402
 
@@ -284,6 +285,8 @@ def apply(s: Schedule, wittypi_dir: str = rb.WITTYPI_DIR, now: Optional[datetime
             raise RuntimeError("no wake in the schedule")
         (arm or rb.arm_startup)(wake)
     except (OSError, RuntimeError, ValueError) as e:
+        if isinstance(e, OSError):      # a write or the RTC failed: the server's resend retries
+            config_io.note_not_saved(e)
         try:
             if had_prev:
                 os.replace(prev, path)
