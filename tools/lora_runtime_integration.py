@@ -157,10 +157,12 @@ class LoRaRuntimeManager:
         self.lora_handler = lora_handler
         try:
             def sync_lora_command(key, value):
+                # The handler acks a refused value as skipped (update_config)
                 if self.set_parameter(key, value):
                     print(f"LoRa sync: '{key}' updated to {self.get_parameter(key)}")
-                else:
-                    print(f"LoRa sync: '{key}' rejected value {value!r}")
+                    return True
+                print(f"LoRa sync: '{key}' rejected value {value!r}")
+                return False
 
             self.lora_handler.set_runtime_callback(sync_lora_command)
             self.lora_handler.start_listening()

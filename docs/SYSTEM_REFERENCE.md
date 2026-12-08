@@ -59,6 +59,13 @@ powers a sleeping Pi on, and `1B 9B HH` sets its watchdog. See
 Each frame gets one result: `0` applied, `1` partly applied (some blocks out of
 range), `2` rejected (invalid frame, or nothing applied).
 
+A frame that could not be applied *now* gets no result and no ack: a write
+failed with a config lock held past its 30 s timeout or an OSError (a full or
+read-only disk, a busy RTC), or a block raised. The node doesn't record it, so
+the server's next resend (over LoRa, or offered at the next IP poll) applies the whole
+frame again; one that keeps failing expires after 24 h instead of showing as
+rejected (`config_io.watch_not_saved`, `transmit_ip.apply_command_frame`).
+
 ### Dedup
 
 The server keeps resending a command until the node acks it, over LoRa and by
@@ -104,7 +111,7 @@ applied either.
 
 The dashboard sets the wake schedule with one command (7-byte value): a daily window, an interval and an awake time, in the site's local time. Wakes are start, start + interval, ... while a wake begins before end; start == end is all day (a last wake with no off time before the next day's first is dropped), end < start crosses midnight.
 
-The node (`tools/schedule_control.py`, as `pi`, no root needed) writes `~/wittypi/schedule.wpi` as one day of ON/OFF states from BEGIN (the old file kept as `schedule.wpi.prev`), and arms the next wake with the shutdown path's code (`tools/recovery_boot.py`). If writing or arming fails, the old file is put back and the command is acked rejected. The Witty Pi daemon reads the new file at the next boot.
+The node (`tools/schedule_control.py`, as `pi`, no root needed) writes `~/wittypi/schedule.wpi` as one day of ON/OFF states from BEGIN (the old file kept as `schedule.wpi.prev`), and arms the next wake with the shutdown path's code (`tools/recovery_boot.py`). If writing or arming fails, the old file is put back; the command is not acked, so the server's resend tries again (an invalid schedule is acked rejected). The Witty Pi daemon reads the new file at the next boot.
 
 Start and end can follow the sun: an hour byte of `F0` means sunrise and `F1` sunset, with the minute byte a signed offset in minutes (-120..120), e.g. `F0 1E F1 F1` = sunrise+30 to sunset-15. The node computes sunrise and sunset itself (`tools/sun.py`, no network) from its learned home position, else its last GPS fix (08:00-16:15 until it has one), and rewrites the schedule once the window has moved 10 min or more; `sc` then also carries today's window (`SR+30-SS-15/60/10 0742-1751`). A sun-following start is rounded to the nearest point of the interval's clock grid (the hour for hourly wakes, :00/:30 for 30 or 90 min), so SR+30 at a 07:25 sunrise starts at 08:00, not 07:55; a sunrise start is never earlier than 20 minutes after sunrise (`MIN_AFTER_SUNRISE`), so with SR+30 the first wake falls 20-80 minutes after sunrise, about 30 on average (`on_grid`).
 

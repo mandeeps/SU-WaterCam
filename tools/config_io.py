@@ -15,10 +15,15 @@ those defaults over its real config.
   separate file because the config file itself is replaced on every write. It waits
   at most LOCK_TIMEOUT_S (tools/lock_utils.flock_deadline) and then raises
   ConfigLockTimeout: a holder that hung must not stall every later step.
+- watch_not_saved(): collects the writes in this thread that failed for a reason that
+  may pass (a lock timeout, an OSError), even ones the writer caught and only logged.
+  A server command uses it to tell "could not apply now" from "refused"
+  (tools/transmit_ip.apply_command_frame).
 """
 import contextlib
 import json
 import os
+import threading
 import time
 
 try:
@@ -32,6 +37,32 @@ LOCK_TIMEOUT_S = 30
 
 class ConfigUnreadable(ValueError):
     """Neither the config file nor its backup could be parsed."""
+
+
+_watch = threading.local()
+
+
+@contextlib.contextmanager
+def watch_not_saved():
+    """Collect in a list the errors of writes in this thread that failed and may work
+    later: lock timeouts and OSErrors in locked() and write_json(), and whatever a
+    writer passes to note_not_saved(). Nested watches also report to the outer one."""
+    outer = getattr(_watch, "errors", None)
+    errors = []
+    _watch.errors = errors
+    try:
+        yield errors
+    finally:
+        _watch.errors = outer
+        if outer is not None:
+            outer.extend(errors)
+
+
+def note_not_saved(exc):
+    """Report a write that failed and may work later to this thread's watch, if any."""
+    errors = getattr(_watch, "errors", None)
+    if errors is not None:
+        errors.append(exc)
 
 
 class ConfigLockTimeout(TimeoutError):
@@ -69,9 +100,14 @@ def locked(path, timeout_s=None):
     try:
         cm.__enter__()
     except TimeoutError:
-        raise ConfigLockTimeout(
+        exc = ConfigLockTimeout(
             f"{path}: another process has held {path}.lock for {timeout_s:g} s; "
-            "not changing the file") from None
+            "not changing the file")
+        note_not_saved(exc)
+        raise exc from None
+    except OSError as e:     # the lock file can't be opened (full or read-only disk)
+        note_not_saved(e)
+        raise
     try:
         yield
     finally:
@@ -119,7 +155,11 @@ def write_json(path, data, mode=0o600, indent=2):
         mode = st.st_mode & 0o777
     except OSError:
         pass
-    fd = os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, mode)
+    try:
+        fd = os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, mode)
+    except OSError as e:
+        note_not_saved(e)
+        raise
     try:
         with os.fdopen(fd, "w") as f:
             json.dump(data, f, indent=indent, separators=None if indent else (',', ':'))
@@ -136,7 +176,9 @@ def write_json(path, data, mode=0o600, indent=2):
         except (OSError, ValueError, UnicodeDecodeError):
             pass
         os.replace(tmp, path)
-    except BaseException:
+    except BaseException as e:
+        if isinstance(e, OSError):
+            note_not_saved(e)
         for leftover in (tmp, tmp + ".bak"):
             try:
                 os.unlink(leftover)
