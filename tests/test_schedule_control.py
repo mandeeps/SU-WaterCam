@@ -289,6 +289,18 @@ def test_apply_rearms_the_emergency_backstop(tmp_path, monkeypatch):
                        clock=lambda: NOW.timestamp())
     assert ok, msg
     assert calls == [(1000.0, 24)]
+    # The log must not claim the schedule's next wake is armed: the backstop's alarms hold
+    assert "emergency mode: backstop re-armed" in msg and "next wake" not in msg
+
+
+def test_apply_outside_emergency_reports_the_next_wake(tmp_path, monkeypatch):
+    monkeypatch.setattr(rb, "log_to_wittypi", lambda *a: None)
+    monkeypatch.setattr(sc, "_rearm_emergency_backstop", lambda: False)
+    _fake_rtc(monkeypatch)
+    (tmp_path / "schedule.wpi").write_text("OLD\n")
+    ok, msg = sc.apply(_s(), wittypi_dir=str(tmp_path), now=NOW, set_param={}.__setitem__,
+                       clock=lambda: NOW.timestamp())
+    assert ok and msg.endswith("next wake 2026-10-22 14:00"), msg
 
 
 def test_rearm_emergency_backstop_clears_the_cache_and_never_raises(monkeypatch):
