@@ -403,7 +403,9 @@ class Installer:
         except OSError:
             self.add("warn", TAILSCALED_DEFAULTS, "missing (is Tailscale installed?)")
             return
-        m = re.search(r'^FLAGS=(["\']?)(.*?)\1[ \t]*$', text, re.M)
+        # The last FLAGS line is the one tailscaled gets (systemd's EnvironmentFile)
+        matches = list(re.finditer(r'^FLAGS=(["\']?)(.*?)\1[ \t]*$', text, re.M))
+        m = matches[-1] if matches else None
         flags = m.group(2).split() if m else []
         if TAILSCALED_NO_LOGS in flags:
             self.add("edit", TAILSCALED_DEFAULTS, f"{TAILSCALED_NO_LOGS} already")

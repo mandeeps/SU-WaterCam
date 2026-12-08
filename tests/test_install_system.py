@@ -332,6 +332,9 @@ def test_tailscaled_log_uploads_turned_off_without_a_restart(root):
     ('FLAGS="--verbose=1"\n', 'FLAGS="--verbose=1 --no-logs-no-support"\n'),
     ("FLAGS='--verbose=1'\n", 'FLAGS="--verbose=1 --no-logs-no-support"\n'),
     ('PORT="41641"\n', 'PORT="41641"\nFLAGS="--no-logs-no-support"\n'),
+    # two FLAGS lines: the last one counts
+    ('FLAGS="--no-logs-no-support"\nFLAGS="--verbose=1"\n',
+     'FLAGS="--no-logs-no-support"\nFLAGS="--verbose=1 --no-logs-no-support"\n'),
 ])
 def test_tailscaled_flags_kept_or_added(root, before, after):
     (root / "etc/default/tailscaled").write_text(before)
