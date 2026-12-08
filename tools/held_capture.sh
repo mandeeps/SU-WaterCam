@@ -11,10 +11,16 @@
 # probe are intercepted; every other doas call (uhubctl powering USB for the
 # cellular modem and GPS, for one) goes on to the real doas, so a held wake
 # exercises the same paths as a real one. The
-# drop-in, the stand-in and runtime_config.json are put back afterwards,
-# whatever happens (trap). Results in OUT_DIR: runner.log, wake.journal,
+# drop-in, the stand-in and the test's settings in runtime_config.json are put
+# back afterwards, whatever happens (trap). Results in OUT_DIR: runner.log, wake.journal,
 # lora_daemon.journal, doas.log, captures.txt, lora_last_sent.before/.after,
-# and result.json (written last: its presence means the run is over).
+# and result.json (written last: its presence means the run is over). The exit
+# status is 0 only if result.json says "done".
+#
+# The config is changed and put back by tools/held_capture_config.py under the
+# config lock. Only the test's own settings go back (iteration_count,
+# iteration_boot_id, ip_upload.enabled); a setting a command changed during the
+# run is kept, and logged.
 #
 # Each run starts from iteration_count 0 (in the test's runtime_config.json),
 # so the wake takes its usual shutdown_iteration_limit captures. The count only
@@ -51,6 +57,7 @@ done
 [ -n "$OUT" ] || { echo "$USAGE" >&2; exit 2; }
 REPO=${WATERCAM_REPO:-/home/pi/SU-WaterCam}
 CFG=$REPO/runtime_config.json
+CFG_TOOL="$(cd "$(dirname "$0")" && pwd)/held_capture_config.py"
 # Overridable for the tests only
 TEST=${HELD_CAPTURE_RUN_DIR:-/run/ticktalk-test}
 DROPIN=${HELD_CAPTURE_DROPIN:-/etc/systemd/system/ticktalk.service.d/zz-no-shutdown-test.conf}
@@ -101,7 +108,14 @@ REASON="did not finish"
 finish() {
   systemctl stop ticktalk 2>/dev/null
   [ "$KEEP_SCHEDULE" = 1 ] || restore_schedule
-  [ -f "$OUT/runtime_config.json.orig" ] && { cp "$OUT/runtime_config.json.orig" "$CFG"; chown pi:pi "$CFG"; }
+  if [ -f "$OUT/runtime_config.json.orig" ]; then
+    if python3 -B "$CFG_TOOL" restore "$CFG" "$OUT"; then
+      log "test settings put back in runtime_config.json"
+    else
+      STATUS=error; REASON="could not put the test settings in runtime_config.json back (the original is in runtime_config.json.orig)"
+      log "$REASON"
+    fi
+  fi
   rm -f "$DROPIN"
   systemctl daemon-reload
   systemctl reset-failed ticktalk 2>/dev/null
@@ -116,13 +130,13 @@ finish() {
     "$STATUS" "$REASON" "$MODE" "$(date -Is)" > "$OUT/result.json.tmp"
   mv "$OUT/result.json.tmp" "$OUT/result.json"
   chown -R pi:pi "$OUT"
+  [ "$STATUS" = done ] || exit 1   # exit in an EXIT trap sets the script's status
 }
 trap finish EXIT
 
 if systemctl is-active -q ticktalk; then
   REASON="ticktalk is already running"; log "$REASON"; exit 1
 fi
-cp "$CFG" "$OUT/runtime_config.json.orig"
 cp "$REPO/data/lora_last_sent.json" "$OUT/lora_last_sent.before" 2>/dev/null
 ls -d "$REPO"/images/2* 2>/dev/null | sort > "$OUT/images.before"
 if [ "$KEEP_SCHEDULE" = 0 ]; then
@@ -141,22 +155,8 @@ if [ "$KEEP_SCHEDULE" = 0 ]; then
   fi
 fi
 
-# The test's settings, written in place (owner and mode kept); the original
-# comes back in finish()
-if ! python3 - "$CFG" "$MODE" <<'PY'
-import json, sys
-path, mode = sys.argv[1], sys.argv[2]
-with open(path, "r+") as f:
-    cfg = json.load(f)
-    cfg["iteration_count"] = 0
-    if mode == "ip":
-        cfg.setdefault("ip_upload", {})["enabled"] = True
-    f.seek(0)
-    json.dump(cfg, f, indent=2)
-    f.write("\n")
-    f.truncate()
-PY
-then
+# The test's settings (the original is saved in $OUT and put back in finish())
+if ! python3 -B "$CFG_TOOL" apply "$CFG" "$MODE" "$OUT"; then
   REASON="could not write the test settings to runtime_config.json"; log "$REASON"; exit 1
 fi
 if [ "$MODE" = ip ]; then
