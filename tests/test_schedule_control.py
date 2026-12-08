@@ -244,3 +244,69 @@ def test_sun_schedule_rewritten_only_when_the_window_moves_10_min(tmp_path, monk
     day7 = datetime(2026, 3, 27, 12, 0)
     out = sc.refresh(now=day7, get_param=get, clock=lambda: day7.timestamp(), **kw)
     assert out.startswith("rewritten (the sun window moved"), out
+
+
+def _fake_rtc(monkeypatch):
+    """rb.i2c_set/i2c_get on a dict of registers, with a shutdown alarm already armed."""
+    regs = {r: 0x11 for r in rb.ALARM2_REGS}
+    monkeypatch.setattr(rb, "i2c_set", regs.__setitem__)
+    monkeypatch.setattr(rb, "i2c_get", lambda r: regs.get(r, 0))
+    return regs
+
+
+def test_arm_startup_by_default_still_clears_the_shutdown_alarm(monkeypatch):
+    regs = _fake_rtc(monkeypatch)
+    rb.arm_startup(datetime(2026, 10, 22, 14, 0).timestamp())
+    assert [regs[r] for r in rb.ALARM2_REGS] == [0, 0, 0, 0]
+    assert [regs[r] for r in rb.ALARM1_REGS] == [0x00, 0x00, 0x14, 0x22]
+
+
+def test_apply_keeps_the_shutdown_alarm_of_this_wake(tmp_path, monkeypatch):
+    """A 15 95 mid-wake must not clear the shutdown alarm (end of this slot or the
+    emergency backstop); only the startup alarm moves to the new schedule."""
+    monkeypatch.setattr(rb, "log_to_wittypi", lambda *a: None)
+    monkeypatch.setattr(sc, "_rearm_emergency_backstop", lambda *a, **k: None)
+    regs = _fake_rtc(monkeypatch)
+    (tmp_path / "schedule.wpi").write_text("OLD\n")
+    ok, msg = sc.apply(_s(), wittypi_dir=str(tmp_path), now=NOW, set_param={}.__setitem__,
+                       clock=lambda: NOW.timestamp())
+    assert ok, msg
+    assert [regs[r] for r in rb.ALARM2_REGS] == [0x11] * 4
+    assert [regs[r] for r in rb.ALARM1_REGS] == [0x00, 0x00, 0x14, 0x22]
+
+
+def test_apply_rearms_the_emergency_backstop(tmp_path, monkeypatch):
+    monkeypatch.setattr(rb, "log_to_wittypi", lambda *a: None)
+    _fake_rtc(monkeypatch)
+    calls = []
+    real = sc._rearm_emergency_backstop
+    params = {"emergency_mode": True, "emergency_since": 1000.0, "emergency_max_hours": 24}
+    monkeypatch.setattr(sc, "_rearm_emergency_backstop",
+                        lambda: real(get_param=lambda k, d=None: params.get(k, d),
+                                     arm_backstop=lambda *a: calls.append(a)))
+    (tmp_path / "schedule.wpi").write_text("OLD\n")
+    ok, msg = sc.apply(_s(), wittypi_dir=str(tmp_path), now=NOW, set_param={}.__setitem__,
+                       clock=lambda: NOW.timestamp())
+    assert ok, msg
+    assert calls == [(1000.0, 24)]
+
+
+def test_rearm_emergency_backstop_clears_the_cache_and_never_raises(monkeypatch):
+    import time
+    from tools import wittypi_control as wc
+    since = time.time() - 3600              # an emergency that began an hour ago
+    params = {"emergency_mode": True, "emergency_since": since, "emergency_max_hours": 24}
+    get = lambda k, d=None: params.get(k, d)        # noqa: E731
+    monkeypatch.setitem(wc._backstop_armed_for, "deadline", None)
+    written = []
+    monkeypatch.setattr(wc, "set_startup_at", lambda t: written.append(("start", t)) or True)
+    monkeypatch.setattr(wc, "set_shutdown_at", lambda t: written.append(("stop", t)) or True)
+    deadline = wc.emergency_backstop_deadline(since, 24)
+    wc._backstop_armed_for["deadline"] = deadline          # "already armed" in this process
+    sc._rearm_emergency_backstop(get_param=get)
+    assert ("stop", deadline) in written
+    sc._rearm_emergency_backstop(get_param=lambda k, d=None: 1 / 0)   # must not raise
+    params["emergency_mode"] = False
+    written.clear()
+    sc._rearm_emergency_backstop(get_param=get)
+    assert written == []
