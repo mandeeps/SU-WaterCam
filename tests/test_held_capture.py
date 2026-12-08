@@ -25,6 +25,8 @@ case "$1" in
     if [ "$svc" = ticktalk ]; then
       cp "$WATERCAM_REPO/runtime_config.json" "$STATE/wake_config.json"
       cat "$STATE/lora_daemon" > "$STATE/wake_lora_daemon" 2>/dev/null
+      # What else touches the config during the wake (the wake itself, a command)
+      [ -n "$WAKE_EDIT" ] && "$WATERCAM_REPO/venv/bin/python" -c "$WAKE_EDIT" "$WATERCAM_REPO/runtime_config.json"
       mkdir -p "$WATERCAM_REPO/images/20261112-213015"
       printf '%s\n' "$WAKE_JOURNAL" > "$STATE/journal"
       # A real wake writes its schedule and arms the next start-up, as on 005
@@ -90,7 +92,7 @@ def held(tmp_path):
     config = {"iteration_count": 3, "shutdown_iteration_limit": 2,
               "ip_upload": {"enabled": False, "server_url": "https://x"}}
 
-    def run(*args, lora="active", journal="", config=config):
+    def run(*args, lora="active", journal="", config=config, wake_edit=""):
         cfg = repo / "runtime_config.json"
         cfg.write_text(json.dumps(config))
         cfg.chmod(0o600)
@@ -98,7 +100,7 @@ def held(tmp_path):
         (state / "ticktalk").write_text("inactive")
         out = tmp_path / "out"
         env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "STATE": str(state),
-               "WATERCAM_REPO": str(repo), "WAKE_JOURNAL": journal,
+               "WATERCAM_REPO": str(repo), "WAKE_JOURNAL": journal, "WAKE_EDIT": wake_edit,
                "HELD_CAPTURE_RUN_DIR": str(tmp_path / "run"),
                "HELD_CAPTURE_DROPIN": str(tmp_path / "dropin" / "zz-test.conf"),
                "HELD_CAPTURE_LORA_HEALTH": str(tmp_path / "lora-health.json"),
@@ -231,3 +233,142 @@ def test_unreadable_alarms_are_left_alone_but_the_schedule_is_put_back(held):
     assert "could not read the Witty Pi alarms" in r["log"]
     assert not (held.wittypi / "schedule.wpi").exists()
     assert "alarms set back" not in r["log"]
+
+
+# ── the config: only the test's settings go back, under the lock (#401) ──────
+
+# Edits the config the way a writer in tools/ does (config_io.locked + write_json)
+EDIT = """
+import sys
+sys.path.insert(0, %r)
+import config_io
+path = sys.argv[1]
+with config_io.locked(path):
+    cfg = config_io.read_json(path)
+%s
+    config_io.write_json(path, cfg)
+""" % (str(ROOT / "tools"), "{}")
+
+
+def _edit(*lines):
+    return EDIT.replace("{}", "\n".join("    " + line for line in lines))
+
+
+def test_a_setting_a_command_changed_during_the_run_is_kept(held):
+    r = held("--ip", journal="✅ IP uplink OK", wake_edit=_edit(
+        'cfg["iteration_count"] = 2',                       # the wake counts its captures
+        'cfg["iteration_boot_id"] = "this-boot"',
+        'cfg["ip_upload"]["cellular_data_cap_mb"] = 80',    # 1C 9C raised the cap
+        'cfg["shutdown_iteration_limit"] = 4'))             # a settings downlink
+    assert r["result"]["status"] == "done"
+    after = r["config_after"]
+    assert after["iteration_count"] == 3 and "iteration_boot_id" not in after   # as before
+    assert after["ip_upload"]["enabled"] is False                               # as before
+    assert after["ip_upload"]["cellular_data_cap_mb"] == 80                     # kept
+    assert after["ip_upload"]["server_url"] == "https://x"
+    assert after["shutdown_iteration_limit"] == 4                               # kept
+    assert "kept ip_upload.cellular_data_cap_mb" in r["log"]
+    assert "kept shutdown_iteration_limit" in r["log"]
+    assert "kept iteration" not in r["log"]          # the test's own settings aren't news
+    assert r["mode_after"] == 0o600
+
+
+def test_without_changes_the_config_comes_back_as_it_was(held):
+    config = {"iteration_count": 5, "iteration_boot_id": "old", "x": [1, 2]}
+    r = held("--ip", journal="✅ IP uplink OK", config=config)
+    assert r["wake_config"]["ip_upload"] == {"enabled": True}
+    assert r["config_after"] == config             # the ip_upload the test made is gone
+    assert "kept" not in r["log"]
+
+
+def test_a_failed_run_exits_1_and_a_good_one_0(held):
+    assert held(config=None)["rc"] == 1      # first: later runs leave a .bak it would recover from
+    assert held()["rc"] == 0
+    assert held("--ip", journal="📡 IP uplink disabled")["rc"] == 1
+
+
+def test_the_restore_waits_for_the_lock_and_gives_up_without_writing(tmp_path):
+    sys.path.insert(0, str(ROOT / "tools"))
+    import config_io
+    import held_capture_config as hc
+    cfg = tmp_path / "runtime_config.json"
+    cfg.write_text(json.dumps({"iteration_count": 3}))
+    out = tmp_path / "out"
+    out.mkdir()
+    assert hc.main(["apply", str(cfg), "lora", str(out)]) == 0
+    assert json.loads(cfg.read_text())["iteration_count"] == 0
+    with config_io.locked(str(cfg)):
+        with pytest.raises(config_io.ConfigLockTimeout):
+            hc.restore(str(cfg), str(out), lock_timeout_s=0.2)
+        assert json.loads(cfg.read_text())["iteration_count"] == 0     # not written unlocked
+    assert hc.restore(str(cfg), str(out)) == 0
+    assert json.loads(cfg.read_text())["iteration_count"] == 3
+
+
+def test_apply_gives_up_on_a_held_lock(tmp_path, monkeypatch):
+    sys.path.insert(0, str(ROOT / "tools"))
+    import config_io
+    import held_capture_config as hc
+    monkeypatch.setattr(config_io, "LOCK_TIMEOUT_S", 0.2)
+    cfg = tmp_path / "runtime_config.json"
+    cfg.write_text(json.dumps({"iteration_count": 3}))
+    with config_io.locked(str(cfg)):
+        assert hc.main(["apply", str(cfg), "ip", str(tmp_path)]) == 1
+    assert json.loads(cfg.read_text()) == {"iteration_count": 3}
+    assert not (tmp_path / "runtime_config.json.orig").exists()   # so finish() restores nothing
+
+
+def test_as_root_the_lock_file_goes_to_the_config_owner(tmp_path, monkeypatch):
+    sys.path.insert(0, str(ROOT / "tools"))
+    import held_capture_config as hc
+    cfg = tmp_path / "runtime_config.json"
+    cfg.write_text("{}")
+    calls = []
+    monkeypatch.setattr(hc.os, "geteuid", lambda: 0)
+    real_fstat = os.fstat
+
+    def fstat(fd):              # the lock file as root would have made it
+        st = real_fstat(fd)
+        return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, 0, 0, *st[6:]))
+    monkeypatch.setattr(hc.os, "fstat", fstat)
+    monkeypatch.setattr(hc.os, "fchown", lambda fd, uid, gid: calls.append((uid, gid)))
+    hc._own_lock_file(str(cfg))
+    assert (tmp_path / "runtime_config.json.lock").exists()
+    assert calls == [(cfg.stat().st_uid, cfg.stat().st_gid)]
+
+
+def _hc():
+    sys.path.insert(0, str(ROOT / "tools"))
+    import held_capture_config
+    return held_capture_config
+
+
+def test_an_unreadable_config_at_the_end_gets_the_whole_original(tmp_path):
+    hc = _hc()
+    cfg = tmp_path / "runtime_config.json"
+    cfg.write_text(json.dumps({"iteration_count": 3, "a": 1}))
+    assert hc.apply(str(cfg), "lora", str(tmp_path)) == 0
+    for p in (cfg, tmp_path / "runtime_config.json.bak"):
+        p.write_text("{broken")
+    assert hc.restore(str(cfg), str(tmp_path)) == 0
+    assert json.loads(cfg.read_text()) == {"iteration_count": 3, "a": 1}
+
+
+def test_ip_with_a_null_ip_upload_is_refused(tmp_path):
+    hc = _hc()
+    cfg = tmp_path / "runtime_config.json"
+    cfg.write_text(json.dumps({"ip_upload": None}))
+    assert hc.apply(str(cfg), "ip", str(tmp_path)) == 1
+    assert json.loads(cfg.read_text()) == {"ip_upload": None}
+
+
+def test_a_reused_out_dir_never_restores_an_older_run(tmp_path, monkeypatch):
+    hc = _hc()
+    import config_io
+    cfg = tmp_path / "runtime_config.json"
+    (tmp_path / "runtime_config.json.orig").write_text(json.dumps({"iteration_count": 99}))
+    cfg.write_text(json.dumps({"iteration_count": 3}))
+    monkeypatch.setattr(config_io, "LOCK_TIMEOUT_S", 0.2)
+    with config_io.locked(str(cfg)):
+        assert hc.main(["apply", str(cfg), "lora", str(tmp_path)]) == 1
+    assert not (tmp_path / "runtime_config.json.orig").exists()
