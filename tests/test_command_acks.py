@@ -497,6 +497,16 @@ class TestLoRaFrames:
         assert handler.config["emergency_mode"] is False
         assert [c.kwargs["ack"] for c in handler.reply.call_args_list] == [(1, 0), (2, 0)]
 
+    def test_emergency_hours_printed_as_applied(self, handler, capsys):
+        # #403: HH above 168 is stored and shown as 168; 00 shows the stored
+        # value as the graph applies it, so a hand-edited 500 shows 168
+        handler.decode("012191FF")                           # 0xFF = 255 h
+        assert handler.config["emergency_max_hours"] == 168
+        assert "Emergency mode on for 168 h" in capsys.readouterr().out
+        handler.get_config = lambda k, d=None: 500 if k == "emergency_max_hours" else d
+        handler.decode("02219100")
+        assert "Emergency mode on for 168.0 h" in capsys.readouterr().out
+
     def test_remote_debug_and_status_request(self, handler):
         with patch.object(LoRaHandler, "_start_remote_debug") as rd:
             handler.decode("03189803")

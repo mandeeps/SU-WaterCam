@@ -75,12 +75,18 @@ EMERGENCY_BACKSTOP_RESTART_S = 600
 #: emergency can't run a unit that nobody visits flat over the winter.
 #: Same value as tools/max_awake.EMERGENCY_NO_LIMIT_CAP_HOURS.
 EMERGENCY_NO_LIMIT_CAP_HOURS = 72
+#: The longest emergency: the top of emergency_max_hours' range in
+#: tools/config_schema.py, which the remote paths already enforce. A larger
+#: value set by hand in runtime_config.json ends here too.
+#: Same value as tools/max_awake.EMERGENCY_MAX_HOURS_CAP.
+EMERGENCY_MAX_HOURS_CAP = 168
 
 
 def emergency_hours(max_hours):
     """emergency_max_hours as it applies: a bad value (not a number, or a bool)
     is the 24 h default, a numeric string counts as its number, and 0 (or less),
-    NaN, inf or an int too large for a float is EMERGENCY_NO_LIMIT_CAP_HOURS.
+    NaN, inf or an int too large for a float is EMERGENCY_NO_LIMIT_CAP_HOURS,
+    and a value above EMERGENCY_MAX_HOURS_CAP is that cap.
     tools/max_awake.emergency_hours applies the same rule
     (tests/test_emergency_backstop.py checks they agree)."""
     import math
@@ -94,7 +100,7 @@ def emergency_hours(max_hours):
         return 24.0
     if not math.isfinite(hours) or hours <= 0:     # NaN, inf, 0 or negative
         return float(EMERGENCY_NO_LIMIT_CAP_HOURS)
-    return hours
+    return min(hours, float(EMERGENCY_MAX_HOURS_CAP))
 _backstop_armed_for = {'deadline': None}
 
 
