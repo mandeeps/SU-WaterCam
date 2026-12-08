@@ -23,6 +23,8 @@ What it does, and only when something differs from the repo:
   `--confirm-firewall` (which enables them for boot) runs from a new SSH session
   first; a reboot before that also comes back without them;
 - sets gpsd DEVICES="" (quectel-gnss.service hands gpsd the port);
+- adds --no-logs-no-support to tailscaled's FLAGS: its log uploads cost ~23 KB of a
+  cellular wake (docs/CELLULAR_DATA.md); from the next boot, Tailscale isn't restarted;
 - sets the cellular profile's gsm.mtu to 1420 while it is automatic (0), never over a
   value already set: the stored profile only, used from the next bring-up (#377);
 - removes units and drop-ins that releases have retired;
@@ -175,6 +177,8 @@ RETIRED = [
 
 PACKAGES = ["i2c-tools", "gpsd", "opendoas", "nftables", "uhubctl", "tio"]
 GPSD_DEFAULTS = "/etc/default/gpsd"
+TAILSCALED_DEFAULTS = "/etc/default/tailscaled"
+TAILSCALED_NO_LOGS = "--no-logs-no-support"
 
 
 # ---------------------------------------------------------------------------
@@ -303,6 +307,7 @@ class Installer:
             self.plan_item(item)
         self.plan_journald()
         self.plan_gpsd()
+        self.plan_tailscaled_flags()
         self.plan_cellular_mtu()
         self.plan_retired()
         self.plan_wittypi_patch()
@@ -388,6 +393,31 @@ class Installer:
                 f.write(new)
         self.add("edit", GPSD_DEFAULTS, 'set DEVICES="" (quectel-gnss.service hands gpsd the port)',
                  run=fix, tags=("gpsd",))
+
+    def plan_tailscaled_flags(self) -> None:
+        """--no-logs-no-support in tailscaled's FLAGS, other flags kept. Takes effect when
+        tailscaled next starts (the next boot): restarting it here could cut the session."""
+        path = node_path(TAILSCALED_DEFAULTS)
+        try:
+            text = open(path).read()
+        except OSError:
+            self.add("warn", TAILSCALED_DEFAULTS, "missing (is Tailscale installed?)")
+            return
+        m = re.search(r'^FLAGS=(["\']?)(.*?)\1[ \t]*$', text, re.M)
+        flags = m.group(2).split() if m else []
+        if TAILSCALED_NO_LOGS in flags:
+            self.add("edit", TAILSCALED_DEFAULTS, f"{TAILSCALED_NO_LOGS} already")
+            return
+        line = 'FLAGS="' + " ".join(flags + [TAILSCALED_NO_LOGS]) + '"'
+
+        def fix():
+            self.backup(path)
+            new = text[:m.start()] + line + text[m.end():] if m else text.rstrip("\n") + "\n" + line + "\n"
+            with open(path, "w") as f:
+                f.write(new)
+        self.add("edit", TAILSCALED_DEFAULTS,
+                 f"add {TAILSCALED_NO_LOGS} to FLAGS (no log uploads over cellular; from the next boot)",
+                 run=fix, tags=("tailscale",))
 
     def cellular_connection(self) -> str:
         try:
