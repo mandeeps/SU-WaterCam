@@ -252,6 +252,30 @@ def _write_atomic(path: str, text: str) -> None:
     os.replace(tmp, path)
 
 
+def _rearm_emergency_backstop(get_param=None, arm_backstop=None) -> bool:
+    """In emergency mode, write the emergency backstop's alarms again.
+
+    The new schedule's startup alarm replaced the backstop's restart, and the process
+    that armed the backstop only rewrites it when its deadline moves
+    (wittypi_control._backstop_armed_for). True if it re-armed the backstop (its alarms then
+    hold, not the schedule's next wake). Never raises: the schedule is applied.
+    """
+    try:
+        if get_param is None:
+            from tools.lora_runtime_integration import get_parameter as get_param
+        if not get_param("emergency_mode", False):
+            return False
+        if arm_backstop is None:
+            from tools import wittypi_control as wc
+            wc._backstop_armed_for["deadline"] = None       # this process: write it now
+            arm_backstop = wc.arm_emergency_backstop
+        arm_backstop(get_param("emergency_since", None), get_param("emergency_max_hours", 24))
+        return True
+    except Exception as e:      # noqa: BLE001 - must not undo a schedule that was applied
+        print(f"⚠️ Emergency backstop not re-armed after the schedule change: {e}")
+        return False
+
+
 def apply(s: Schedule, wittypi_dir: str = rb.WITTYPI_DIR, now: Optional[datetime] = None,
           arm=None, set_param=None, clock=time.time,
           where: Optional[Tuple[float, float]] = None) -> Tuple[bool, str]:
@@ -283,7 +307,13 @@ def apply(s: Schedule, wittypi_dir: str = rb.WITTYPI_DIR, now: Optional[datetime
         wake = rb.next_on_start(parsed, clock() + ARM_MARGIN_S)
         if wake is None:
             raise RuntimeError("no wake in the schedule")
-        (arm or rb.arm_startup)(wake)
+        if arm is None:
+            # Keep the shutdown alarm: it ends this wake (or is the emergency backstop).
+            # It is the old schedule's slot end; if the new startup passes while the Pi
+            # is up, wittypi-next-wake.service (ensure_next_wake) re-arms at shutdown.
+            rb.arm_startup(wake, clear_shutdown=False)
+        else:
+            arm(wake)
     except (OSError, RuntimeError, ValueError) as e:
         if isinstance(e, OSError):      # a write or the RTC failed: the server's resend retries
             config_io.note_not_saved(e)
@@ -300,11 +330,15 @@ def apply(s: Schedule, wittypi_dir: str = rb.WITTYPI_DIR, now: Optional[datetime
     set_param("schedule", {**s.as_dict(), "utc_offset_min": _offset_min(now),
                            "window": [clock_s.start, clock_s.end], "window_note": how})
     set_param("monitoring_frequency", s.interval)
+    emergency = arm is None and _rearm_emergency_backstop()
     shown = s.label() + (f" ({how})" if s.follows_sun else "")
     try:
         rb.log_to_wittypi(f"Schedule {shown} written", clock())
     except OSError:
         pass
+    if emergency:
+        return True, (f"schedule {shown} applied; emergency mode: backstop re-armed, the schedule's "
+                      f"wakes ({datetime.fromtimestamp(wake):%Y-%m-%d %H:%M} next) follow once it ends")
     return True, f"schedule {shown} applied; next wake {datetime.fromtimestamp(wake):%Y-%m-%d %H:%M}"
 
 

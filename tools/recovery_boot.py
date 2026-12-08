@@ -213,13 +213,20 @@ def boot_time_from_rtc() -> float:
         return rtc_now() - float(f.read().split()[0])
 
 
-def arm_startup(wake: float) -> None:
+def arm_startup(wake: float, clear_shutdown: bool = True) -> None:
+    """Arm the startup alarm for `wake`; with clear_shutdown, also clear the shutdown alarm.
+
+    Clear it only when the unit is about to go down anyway (a deferred recovery boot,
+    ensure_next_wake at shutdown). Mid-wake (schedule_control.apply) the shutdown alarm
+    is the end of this slot, or the emergency backstop, and must stay.
+    """
     t = datetime.fromtimestamp(wake)
     for reg, value in zip(ALARM1_REGS, (t.second, t.minute, t.hour, t.day)):
         i2c_set(reg, _bcd(value))
-    # The daemon armed a shutdown for the end of this ON slot; it is moot now.
-    for reg in ALARM2_REGS:
-        i2c_set(reg, 0)
+    if clear_shutdown:
+        # The daemon armed a shutdown for the end of this ON slot; it is moot now.
+        for reg in ALARM2_REGS:
+            i2c_set(reg, 0)
     readback = [i2c_get(reg) for reg in ALARM1_REGS]
     if readback != [_bcd(v) for v in (t.second, t.minute, t.hour, t.day)]:
         raise RuntimeError(f"startup alarm read back as {readback}")
