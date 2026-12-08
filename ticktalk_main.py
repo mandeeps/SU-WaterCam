@@ -2511,6 +2511,10 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
                 elif too_late:
                     print(f"⚠️ IP uplink: not bringing up {cell} (end of the wake near, or another bring-up stuck) "
                           "— reading queued")
+                elif tx.cellular_last_upload_only and not last_upload:
+                    # One bring-up a wake: this reading queues and goes after the last
+                    # upload's own (its drain), with no idle link between captures
+                    print(f"📶 IP uplink: {cell} waits for this wake's last upload — reading queued")
                 else:
                     print(f"📶 IP uplink: server unreachable — bringing up {cell}")
                     cell_t0 = _time.monotonic()

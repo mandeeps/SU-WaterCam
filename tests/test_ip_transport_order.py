@@ -54,6 +54,7 @@ def _tx(reachable, only_if_lora=True, cellular="Quectel"):
     tx.poll_downlink.return_value = {"success": True, "commands": []}
     tx.backlog_oldest.return_value = None
     tx.max_queue_age_days = 7.0
+    tx.cellular_last_upload_only = False
     return tx
 
 
@@ -305,6 +306,45 @@ class TestWiFiThenCellular:
         m["up"].assert_called_once()
         tx._drain_queue.assert_not_called()
         assert m["result"]["success"] is True
+
+    def test_last_upload_only_queues_an_earlier_reading_without_cellular(self):
+        tx = _tx(reachable=False)
+        tx.cellular_last_upload_only = True
+        with patch("tools.wake_gate.count_upload", return_value=False):
+            m = _run(tx)
+        m["up"].assert_not_called()
+        m["down"].assert_not_called()
+        tx.send_uplink.assert_not_called()
+        tx.keep_queued.assert_called_once()
+        assert m["result"]["status"] == "queued"
+
+    def test_last_upload_only_brings_cellular_up_on_the_last_upload_and_drains(self):
+        tx = _tx(reachable=False)
+        tx.cellular_last_upload_only = True
+        tx._drain_queue.return_value = {"drained": 1, "failed": False, "failed_file": None, "drained_ts": [1]}
+        with patch("tools.wake_gate.count_upload", return_value=True):
+            m = _run(tx)
+        m["up"].assert_called_once_with("Quectel", 90)
+        tx.send_uplink.assert_called_once()
+        tx._drain_queue.assert_called_once_with(metered=True, skip=tx._enqueue_live.return_value, stop_at=None)
+        m["down"].assert_called_once_with("Quectel")
+        assert m["result"]["success"] is True
+
+    def test_last_upload_only_still_uses_wifi_on_any_upload(self):
+        tx = _tx(reachable=True)
+        tx.cellular_last_upload_only = True
+        with patch("tools.wake_gate.count_upload", return_value=False):
+            m = _run(tx, wifi=True)
+        tx.send_uplink.assert_called_once()
+        m["up"].assert_not_called()
+
+    def test_last_upload_only_uses_a_session_already_up(self):
+        tx = _tx(reachable=False)
+        tx.cellular_last_upload_only = True
+        with patch("tools.wake_gate.count_upload", return_value=False):
+            m = _run(tx, later_status=ON_DEMAND_UP)    # up by the time this upload looks
+        tx.send_uplink.assert_called_once()
+        m["up"].assert_not_called()
 
     def test_wifi_drains_on_any_upload(self):
         tx = _tx(reachable=True)
@@ -959,6 +999,11 @@ class TestConfig:
         tx = self._tx(tmp_path, {"cellular_connection": 5, "cellular_connect_timeout_s": "x"})
         assert tx.cellular_connection == ""
         assert tx.cellular_connect_timeout_s == 90
+
+    def test_cellular_last_upload_only_needs_a_real_true(self, tmp_path):
+        assert self._tx(tmp_path, {}).cellular_last_upload_only is False
+        assert self._tx(tmp_path, {"cellular_last_upload_only": "yes"}).cellular_last_upload_only is False
+        assert self._tx(tmp_path, {"cellular_last_upload_only": True}).cellular_last_upload_only is True
 
 
 def _proc(rc=0, out=""):
