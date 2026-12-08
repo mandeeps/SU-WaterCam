@@ -1216,6 +1216,12 @@ class LoRaHandler:
             print(f'🛠️ Remote debug command, value {value!r}: queued for remote-debug.service')
         except Exception as e:
             print(f"⚠️ Remote debug command failed: {e}")
+            # Not queued: not acked, so the server's resend tries again (as over IP)
+            try:
+                from tools import config_io
+            except ImportError:
+                import config_io
+            config_io.note_not_saved(e)
 
     def _send_debug_reply(self, hex_payload: str) -> None:
         """Transmit a debug-status reply (runs on its own thread; see decode())."""

@@ -214,3 +214,10 @@ def test_lora_refused_parameter_is_acked_as_rejected(handler):
 def test_lora_callback_returning_nothing_counts_as_stored(handler):
     handler.decode("0d109032")
     handler.reply.assert_called_once_with(ack=(13, command_log.APPLIED))
+
+
+def test_lora_remote_debug_not_queued_is_retried(handler):
+    with patch("tools.remote_debug.request", side_effect=OSError("no space left on device")):
+        handler.decode("0e189803")
+    handler.reply.assert_not_called()
+    assert command_log.seen(bytes.fromhex("0e189803")) is None
