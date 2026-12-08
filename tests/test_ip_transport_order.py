@@ -336,7 +336,8 @@ class TestWiFiThenCellular:
         tx = _tx(reachable=False)
         tx.cellular_last_upload_only = True
         with patch("tools.wake_gate.count_upload", return_value=False), \
-             patch("tools.ip_fallback.plan", return_value=(True, "stale", "test")):
+             patch("tools.ip_fallback.plan", return_value=(True, "stale", "test")), \
+             patch("tools.cellular_warmup.holding", return_value=False):
             m = _run(tx)
         m["up"].assert_called_once()
         tx.send_uplink.assert_called_once()
