@@ -73,8 +73,8 @@ def write_capture_time(directory: str, when: Optional[float] = None) -> int:
     ts = int(when if when is not None else time.time())
     try:
         ts = _unique(os.path.dirname(os.path.abspath(directory)), ts)
-    except Exception:
-        pass                            # never block a capture over its ID
+    except Exception as e:              # never block a capture over its ID
+        print(f"⚠️ Capture ID not checked for repeats ({e}); using {ts}")
     try:
         with open(os.path.join(directory, FILENAME), "w") as fh:
             fh.write(f"{ts}\n")
