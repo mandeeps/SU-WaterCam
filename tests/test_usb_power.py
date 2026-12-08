@@ -32,8 +32,9 @@ def test_acquire_switches_on_again_after_another_process_turned_usb_off(monkeypa
     release turned USB off; this process's next acquire must switch it on again."""
     switched = _record_switches(monkeypatch)
     assert usb_power.acquire("cellular") is True
-    # Another process's last release() turns USB off here: nothing in this
-    # process sees it.
+    # Another process's last release() turns USB off here (and records it in
+    # the shared marker): nothing in this process's memory sees it.
+    usb_power._mark_on(False)
     switched.clear()
     assert usb_power.acquire("cellular") is True
     assert switched == ["on"]
@@ -183,3 +184,43 @@ def test_off_is_recorded_in_a_marker_the_other_user_made(monkeypatch):
     switched.clear()
     assert usb_power.prune() is False
     assert switched == []
+
+
+def test_a_holder_with_an_end_time_outlives_its_process(monkeypatch):
+    """The remote session's holder is taken by a tick process that exits at once
+    (remote-debug.service is a oneshot): it counts until its end time."""
+    switched = _record_switches(monkeypatch)
+    now = time.time()
+    usb_power.acquire("remote-session", until=now + 600)
+    with open(os.path.join(usb_power.HOLDERS_DIR, "remote-session")) as f:
+        assert f.read() == f"until {now + 600:.0f}"
+    usb_power.acquire("gps")
+    assert usb_power.release("gps") is False       # the session still holds it
+    assert usb_power.holders() == ["remote-session"]
+    monkeypatch.setattr(usb_power.time, "time", lambda: now + 601)
+    assert usb_power.holders() == []                # lapsed
+    switched.clear()
+    assert usb_power.prune() is True and switched == ["off"]
+
+
+def test_extend_moves_the_end_time_without_switching(monkeypatch):
+    switched = _record_switches(monkeypatch)
+    now = time.time()
+    assert usb_power.extend("remote-session", now + 60) is False   # not held: nothing
+    assert usb_power.holders() == []
+    usb_power.acquire("remote-session", until=now - 1)
+    switched.clear()
+    assert usb_power.extend("remote-session", now + 600) is True
+    assert usb_power.holders() == ["remote-session"] and switched == []
+
+
+def test_the_same_holder_again_does_not_switch_while_usb_is_on(monkeypatch):
+    """acquire("audio") runs every iteration: no uhubctl while nobody turned USB
+    off; after another process's last release it switches again."""
+    switched = _record_switches(monkeypatch)
+    usb_power.acquire("audio")
+    usb_power.acquire("audio")
+    assert switched == ["on"]
+    usb_power._mark_on(False)        # another process's last release
+    usb_power.acquire("audio")
+    assert switched == ["on", "on"]

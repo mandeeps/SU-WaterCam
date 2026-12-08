@@ -501,7 +501,7 @@ def test_a_session_brings_cellular_up_past_the_data_cap(node, monkeypatch):
     monkeypatch.setattr(cellular_health, "policy",
                         lambda *a, **k: cellular_health.Policy(False, False, False, "cellular data cap reached"))
     monkeypatch.setattr(cellular_health, "_cap_reason", lambda: "cellular data cap reached")
-    monkeypatch.setattr(usb_power, "acquire", lambda name: False)
+    monkeypatch.setattr(usb_power, "acquire", lambda name, **k: False)
     monkeypatch.setattr(rd, "cellular_up", REAL_CELLULAR_UP)
     st = rd.start(30, source="lora")
     ups = [c.args[0] for c in node.run.call_args_list if c.args[0][:1] == ["nmcli"] and "up" in c.args[0]]
@@ -541,3 +541,19 @@ def test_stop_turns_usb_off_when_only_a_dead_holder_is_left(node, monkeypatch):
     switched.clear()
     rd.stop()
     assert switched == ["off"]
+
+
+def test_session_usb_holder_lasts_until_the_session_ends(node, monkeypatch):
+    """#380 review: the tick that starts the session exits at once, so the
+    holder carries the session's end (plus slack), and an extension moves it."""
+    from tools import usb_power
+    monkeypatch.setattr(usb_power, "_switch", lambda a: True)
+    monkeypatch.setattr(rd, "cellular_up", REAL_CELLULAR_UP)
+    monkeypatch.setattr(usb_power, "wait_for", lambda *a: True)
+    path = os.path.join(usb_power.HOLDERS_DIR, "remote-session")
+    st = rd.start(30, source="lora")
+    with open(path) as f:
+        assert f.read() == f"until {st['until'] + rd.UNTIL_SLACK_S:.0f}"
+    st = rd.start(120, source="lora")                # extended
+    with open(path) as f:
+        assert f.read() == f"until {st['until'] + rd.UNTIL_SLACK_S:.0f}"

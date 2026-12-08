@@ -7,13 +7,14 @@ by default. A user takes it with acquire(name) and gives it back with
 release(name); the last release turns it off. The users are:
 
 - "gps": one live fix a day, on a knock and on request (tools/gps_window.py);
-- "cellular": a cellular upload or remote session (tools/transmit_ip.py,
-  tools/remote_debug.py);
+- "cellular": a cellular upload (tools/transmit_ip.py);
 - "audio": recording, when audio_recording_enabled (ticktalk_main.py).
 
-- "remote-session": a remote debug session's cellular link (tools/remote_debug.py,
-  run as root; its own name, so the session and an upload never remove each
-  other's holder).
+- "remote-session": a remote debug session's cellular link (tools/remote_debug.py;
+  its own name, so the session and an upload never remove each other's
+  holder). The session is started by a short-lived tick process, so this
+  holder carries the session's end time instead of a PID (acquire(name,
+  until=...)) and counts until then.
 
 Holders are files in HOLDERS_DIR (/tmp, cleared at boot), so processes share
 them. Turning USB on after early boot keeps the modem's start-up current away
@@ -50,9 +51,10 @@ UHUBCTL = "/usr/sbin/uhubctl"
 HUBS = ("1-1", "2")
 
 HOLDERS_DIR = "/tmp/watercam-usb"
-#: Wait at most this long for another process's acquire or release (each runs
-#: uhubctl, up to 10 s per hub); then go ahead without the lock
-LOCK_WAIT_S = 30
+#: Wait at most this long for another process's acquire or release; then go
+#: ahead without the lock. Above the longest turn-off: the usage sample waits
+#: up to 30 s for its lock, then uhubctl up to 10 s per hub.
+LOCK_WAIT_S = 60
 
 
 def _switch(action: str) -> bool:
@@ -81,7 +83,7 @@ def _mark_on(on: bool) -> None:
         try:
             fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o666)
             try:
-                os.fchmod(fd, 0o666)   # root (remote session) and pi share it
+                os.fchmod(fd, 0o666)   # root (field_setup under sudo) and pi share it
             except OSError:
                 pass
         except OSError:                 # the other user's file: write it without O_CREAT
@@ -113,7 +115,7 @@ def _holders_lock(timeout_s: float = None):
     try:
         fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o666)
         try:
-            os.fchmod(fd, 0o666)       # root (remote session) and pi share it
+            os.fchmod(fd, 0o666)       # root (field_setup under sudo) and pi share it
         except OSError:
             pass
     except OSError:
@@ -156,7 +158,7 @@ def _alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
         return True
-    except PermissionError:      # another user's process (root's remote session): alive
+    except PermissionError:      # another user's process (field_setup under sudo): alive
         return True
     except (OSError, ValueError):
         return False
@@ -174,10 +176,15 @@ def holders() -> list:
         path = os.path.join(HOLDERS_DIR, name)
         try:
             with open(path) as f:
-                pid = int(f.read().strip() or 0)
-        except (OSError, ValueError):
-            pid = 0
-        if pid and _alive(pid):
+                text = f.read().strip()
+            if text.startswith("until "):         # a holder with an end time, not a process
+                live_now = time.time() < float(text.split()[1])
+            else:
+                pid = int(text or 0)
+                live_now = bool(pid) and _alive(pid)
+        except (OSError, ValueError, IndexError):
+            live_now = False
+        if live_now:
             live.append(name)
         else:
             try:
@@ -187,20 +194,52 @@ def holders() -> list:
     return live
 
 
-def acquire(name: str) -> bool:
-    """USB on for `name` until release(name); True if USB is (now) on."""
+def _holder_text(until) -> str:
+    return f"until {until:.0f}" if until is not None else str(os.getpid())
+
+
+def acquire(name: str, until: float = None) -> bool:
+    """USB on for `name` until release(name); True if USB is (now) on. The holder
+    counts while this process lives, or with `until` (a time.time()) until then,
+    for a holder taken by a process that exits before the user is done."""
     with _holders_lock():
+        path = os.path.join(HOLDERS_DIR, name)
+        try:
+            with open(path) as f:
+                same = f.read().strip() == _holder_text(until)
+        except OSError:
+            same = False
+        if same and _marked_on():
+            # This holder again (audio, every iteration) and nobody turned USB
+            # off since (that clears the mark): no need to switch
+            return True
         try:
             os.makedirs(HOLDERS_DIR, exist_ok=True)
             try:
-                os.chmod(HOLDERS_DIR, 0o1777)      # root (remote session) and pi share it
+                os.chmod(HOLDERS_DIR, 0o1777)      # root (field_setup under sudo) and pi share it
             except OSError:
                 pass
             with open(os.path.join(HOLDERS_DIR, name), "w") as f:
-                f.write(str(os.getpid()))
+                f.write(_holder_text(until))
         except OSError as e:
             print(f"⚠️ USB holder {name} not recorded: {e}")
         return usb_power_on()
+
+
+def extend(name: str, until: float) -> bool:
+    """Move the end time of `name`'s holder, if it holds USB; no switching.
+    True if the holder was there."""
+    with _holders_lock():
+        path = os.path.join(HOLDERS_DIR, name)
+        if not os.path.exists(path):
+            return False
+        try:
+            with open(path, "w") as f:
+                f.write(_holder_text(until))
+            return True
+        except OSError as e:
+            print(f"⚠️ USB holder {name} not extended: {e}")
+            return False
 
 
 def _off(why: str) -> bool:

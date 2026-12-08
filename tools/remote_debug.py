@@ -181,6 +181,28 @@ def cellular_state(conn):
 
 #: The session's USB holder (tools/usb_power.py)
 USB_HOLDER = "remote-session"
+#: The holder's life when the session's end can't be read
+DEFAULT_HOLDER_S = 60 * 60
+
+
+def _usb_holder_until():
+    """When the session's USB holder lapses: the session's end plus UNTIL_SLACK_S."""
+    until = (load_state() or {}).get("until")
+    if not isinstance(until, (int, float)):
+        until = time.time() + DEFAULT_HOLDER_S
+    return until + UNTIL_SLACK_S
+
+
+def _usb_extend(until):
+    """A session extended: its USB holder lasts as long (no switching)."""
+    try:
+        try:
+            from tools import usb_power
+        except ImportError:
+            import usb_power
+        usb_power.extend(USB_HOLDER, until + UNTIL_SLACK_S)
+    except Exception as e:   # noqa: BLE001
+        log(f"USB holder not extended: {e}")
 
 
 def _usb_prune():
@@ -203,7 +225,8 @@ def cellular_up(conn):
         from tools import usb_power
     except ImportError:
         import usb_power
-    if usb_power.acquire(USB_HOLDER):
+    # Until the session ends (plus slack): the tick that took it exits at once
+    if usb_power.acquire(USB_HOLDER, until=_usb_holder_until()):
         usb_power.wait_for("/dev/cdc-wdm*", 60)
     rc, out = _run(["nmcli", "--wait", "90", "connection", "up", conn], timeout=100)
     if rc != 0:
@@ -458,6 +481,7 @@ def start(minutes=DEFAULT_MINUTES, source="cli", handler=None, connection="cellu
         state["until"] = time.time() + minutes * 60
         log(f"session until {time.strftime('%H:%M', time.localtime(state['until']))} ({minutes} min, from {source})")
         _write_json(STATE_FILE, state)
+        _usb_extend(state["until"])
         if extending:
             # already up: the API resends the command until it hears from the node
             send_status(state, handler)
