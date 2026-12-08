@@ -205,6 +205,15 @@ def finish() -> bool:
     return off
 
 
+def holding() -> bool:
+    """True while the warm-up holds the modem's USB power. Never raises."""
+    try:
+        from tools.usb_power import HOLDERS_DIR
+        return os.path.exists(os.path.join(HOLDERS_DIR, HOLDER))
+    except Exception:   # noqa: BLE001
+        return False
+
+
 def _finish_warmup() -> bool:
     try:
         if os.path.exists(MARKER):

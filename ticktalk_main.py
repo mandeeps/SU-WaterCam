@@ -2511,9 +2511,13 @@ def ip_uplink_transmit(bitmap, _sensor_tracker, dirname):
                 elif too_late:
                     print(f"⚠️ IP uplink: not bringing up {cell} (end of the wake near, or another bring-up stuck) "
                           "— reading queued")
-                elif tx.cellular_last_upload_only and not last_upload:
+                elif (tx.cellular_last_upload_only and not last_upload and not fallback
+                      and not cellular_warmup.holding()):
                     # One bring-up a wake: this reading queues and goes after the last
-                    # upload's own (its drain), with no idle link between captures
+                    # upload's own (its drain), with no idle link between captures.
+                    # Not for a forced IP fallback (ip_fallback.plan has already stamped
+                    # it, so a later upload would be refused it), nor while the warm-up
+                    # holds the modem (this upload's finish() would power it off)
                     print(f"📶 IP uplink: {cell} waits for this wake's last upload — reading queued")
                 else:
                     print(f"📶 IP uplink: server unreachable — bringing up {cell}")

@@ -310,7 +310,8 @@ class TestWiFiThenCellular:
     def test_last_upload_only_queues_an_earlier_reading_without_cellular(self):
         tx = _tx(reachable=False)
         tx.cellular_last_upload_only = True
-        with patch("tools.wake_gate.count_upload", return_value=False):
+        with patch("tools.wake_gate.count_upload", return_value=False), \
+             patch("tools.cellular_warmup.holding", return_value=False):
             m = _run(tx)
         m["up"].assert_not_called()
         m["down"].assert_not_called()
@@ -329,6 +330,26 @@ class TestWiFiThenCellular:
         tx._drain_queue.assert_called_once_with(metered=True, skip=tx._enqueue_live.return_value, stop_at=None)
         m["down"].assert_called_once_with("Quectel")
         assert m["result"]["success"] is True
+
+    def test_last_upload_only_not_for_a_forced_ip_fallback(self):
+        # ip_fallback.plan stamps the fallback when it picks it: a later upload would be refused it
+        tx = _tx(reachable=False)
+        tx.cellular_last_upload_only = True
+        with patch("tools.wake_gate.count_upload", return_value=False), \
+             patch("tools.ip_fallback.plan", return_value=(True, "stale", "test")):
+            m = _run(tx)
+        m["up"].assert_called_once()
+        tx.send_uplink.assert_called_once()
+
+    def test_last_upload_only_not_while_the_warmup_holds_the_modem(self):
+        # this upload's finish() would power the warmed-up modem off before the last upload
+        tx = _tx(reachable=False)
+        tx.cellular_last_upload_only = True
+        with patch("tools.wake_gate.count_upload", return_value=False), \
+             patch("tools.cellular_warmup.holding", return_value=True):
+            m = _run(tx)
+        m["up"].assert_called_once()
+        tx.send_uplink.assert_called_once()
 
     def test_last_upload_only_still_uses_wifi_on_any_upload(self):
         tx = _tx(reachable=True)
