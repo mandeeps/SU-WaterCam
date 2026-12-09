@@ -66,7 +66,7 @@ LOCK_POLL_S = 0.2
 
 
 @contextlib.contextmanager
-def _locked(queue_dir: str, wait_s: float = None):
+def _locked(queue_dir: str, wait_s: Optional[float] = None):
     """Hold the queue's flock around a read-modify-write.  The lock is per open
     file, so it also excludes other threads that open it themselves.
 
@@ -74,7 +74,8 @@ def _locked(queue_dir: str, wait_s: float = None):
     warning, as when the lock file can't be opened.  Without the lock, a writer
     racing another on the same record can lose an update, write back a bitmap
     that was just superseded, or leave an unreadable record (skipped by readers);
-    each needs a stuck holder and a second writer at that moment, and is better
+    or (two captures in one second) one entry replaces the other; each needs a
+    stuck holder and a second writer at that moment, and is better
     than a hung unit or a capture that is never queued."""
     wait_s = LOCK_WAIT_S if wait_s is None else wait_s
     try:
@@ -96,6 +97,9 @@ def _locked(queue_dir: str, wait_s: float = None):
                                    wait_s)
                     break
                 time.sleep(LOCK_POLL_S)
+            except OSError as exc:      # flock itself failed: as with no lock file
+                logger.warning("LoRa S&F: queue lock failed (%s): going without", exc)
+                break
         yield
     finally:
         os.close(fd)        # closing releases the flock
