@@ -516,6 +516,19 @@ class TestLoRaFrames:
         handler.decode("045001")
         handler.reply.assert_called_once_with(ack=(4, 0))
 
+    def test_remote_debug_not_queued_is_not_acked_and_the_resend_applies(self, handler):
+        # A debug request that remote-debug.service can't be handed (a write
+        # failed) must not be acked over LoRa, or the server stops resending it
+        from tools import remote_debug
+        with patch.object(remote_debug, "request", side_effect=OSError("disk full")) as req:
+            handler.decode("0b189803")
+        req.assert_called_once()
+        handler.reply.assert_not_called()
+        with patch.object(remote_debug, "request") as req:
+            handler.decode("0b189803")                       # the server's resend
+        req.assert_called_once()
+        handler.reply.assert_called_once_with(ack=(11, 0))
+
     def test_invalid_frame_is_acked_as_rejected(self, handler):
         handler.decode("0affffff")
         handler.reply.assert_called_once_with(ack=(10, 2))
