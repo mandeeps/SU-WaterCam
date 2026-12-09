@@ -71,8 +71,11 @@ def _locked(queue_dir: str, wait_s: float = None):
     file, so it also excludes other threads that open it themselves.
 
     After wait_s (LOCK_WAIT_S) without the lock, goes ahead without it, with a
-    warning, as when the lock file can't be opened: files are replaced atomically,
-    so the worst case is one lost update, not a hung unit or a lost capture."""
+    warning, as when the lock file can't be opened.  Without the lock, a writer
+    racing another on the same record can lose an update, write back a bitmap
+    that was just superseded, or leave an unreadable record (skipped by readers);
+    each needs a stuck holder and a second writer at that moment, and is better
+    than a hung unit or a capture that is never queued."""
     wait_s = LOCK_WAIT_S if wait_s is None else wait_s
     try:
         os.makedirs(queue_dir, exist_ok=True)
@@ -397,8 +400,12 @@ def supersede_bitmaps(
     """Clear the bitmaps of entries captured at or before *captured_at*: a newer
     bitmap was queued or sent.  An entry left with nothing to send is removed.
     Not counted as dropped.  Returns the number of bitmaps cleared (never raises)."""
-    with _locked(queue_dir):
-        return _supersede_locked(captured_at, queue_dir)
+    try:
+        with _locked(queue_dir):
+            return _supersede_locked(captured_at, queue_dir)
+    except OSError as exc:
+        logger.warning("LoRa S&F: could not supersede bitmaps: %s", exc)
+        return 0
 
 
 def _supersede_locked(captured_at: float, queue_dir: str) -> int:
@@ -449,8 +456,12 @@ def remove_delivered(
     removed (never raises).
     """
     wanted = {int(ts) for ts in delivered_ts}
-    with _locked(queue_dir):
-        return _remove_locked(wanted, queue_dir)
+    try:
+        with _locked(queue_dir):
+            return _remove_locked(wanted, queue_dir)
+    except OSError as exc:
+        logger.warning("LoRa S&F: could not remove delivered entries: %s", exc)
+        return 0
 
 
 def _remove_locked(wanted: set, queue_dir: str) -> int:

@@ -57,3 +57,14 @@ def test_lock_taken_without_wait_when_free(tmp_path):
     t0 = time.monotonic()
     assert lsf.enqueue("aa", None, 1000.0, queue_dir=q)
     assert time.monotonic() - t0 < lsf.LOCK_WAIT_S
+
+
+def test_remove_and_supersede_never_raise_on_lock_error(tmp_path, monkeypatch):
+    q = str(tmp_path / "q")
+    assert lsf.enqueue("aa", "bb", 1000.0, queue_dir=q)
+
+    def boom(fd, op):
+        raise OSError(37, "No locks available")
+    monkeypatch.setattr(lsf.fcntl, "flock", boom)
+    assert lsf.supersede_bitmaps(2000.0, queue_dir=q) == 0
+    assert lsf.remove_delivered([1000], queue_dir=q) == 0
