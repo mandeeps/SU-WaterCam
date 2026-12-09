@@ -3,7 +3,9 @@
 **Measured:** 2026-10-07 on unit 006 (T-Mobile LTE, Quectel EC25), by recording
 `wwan0` and `tailscale0` with `tcpdump` during a real ticktalk wake with WiFi off.
 `tailscale0` carries our own traffic before encryption; the rest of what crosses
-`wwan0` is overhead. Two wakes of about 100 s each.
+`wwan0` is overhead. Two wakes of about 100 s each. Measured again on current
+software on 2026-12-08 (bench unit 005, see
+[below](#bench-capture-on-current-software-2026-12-08)).
 
 Cellular is the last resort: LoRa first, then WiFi (see
 [IP_TRANSMISSION.md](IP_TRANSMISSION.md#transport-order-lora-wifi-cellular)).
@@ -96,6 +98,11 @@ captures a wake. Its counter (`cellular_kib_total`, in KiB) showed:
 - **An hour held awake with cellular up** (a remote session) used about
   2.5 MiB. This was measured once, on two units on 2026-12-05. Keep remote
   sessions on cellular short.
+- **After the fixes: 0.9–1.2 MiB a day** per cellular-only unit (two units,
+  2026-12-07 to 12-08, on v2026.11.9 with `gsm.mtu` 1420), about 100–135 KiB
+  a wake over 9 hourly wakes. The day with the v2026.11.9 update over cellular
+  read 1.15 and 1.72 MiB (the install took about 160 KB, its whole session
+  about 300 KB). At that rate a one-time 500 MB SIM lasts more than a year.
 
 ## Path MTU on 1NCE (2026-12-05)
 
@@ -159,6 +166,60 @@ breaks connections. So:
 - **The readiness check** warns when a cellular unit's profile is still on
   automatic (#377).
 
+## Bench capture on current software (2026-12-08)
+
+Bench unit 005 on v2026.11.9, set up as a cellular-only unit (WiFi off, LoRa
+down, 2 captures, warm-up off, audio off), cold cellular wake each time,
+`tcpdump -i any` (scripted: a cold cellular-only wake wrapped in a capture).
+The capture's `wwan0` bytes matched the unit's cellular counter to the byte.
+Three wakes, 144–146 KB each:
+
+| Per wake, on `wwan0` | KB |
+|---|---|
+| Tailscale relay (DERP, home region), which carries our API traffic | 79–83 |
+| Tailscale coordination server | 29–32 |
+| Tailscale log uploads | 22–25 |
+| Other (other relay regions, direct-path and STUN probes) | 5–14 |
+| *Our API traffic, measured inside `tailscale0`* | *44–53* |
+
+- **About 100 KB comes in the first 15 s** after the link comes up (Tailscale
+  reconnecting), as in October.
+- **The API echoed every upload back:** each `POST /ip/uplink` (about 10 KB,
+  mostly the base64 flood bitmap) got a 13.5 KB reply holding the stored
+  reading with the bitmap as hex, so each bitmap byte crossed the link about
+  3.3 times. The node reads only `device_id`, the presence of `decoded` and
+  `commands` from the reply. Fixed in the API (WaterCam-Team/API #323,
+  deployed 2026-12-08): the reply carries `camera_flood_bitmap_bytes`
+  instead of the bitmap; deployed units needed no change. The saving grows
+  with the bitmap (13–30 KB a wake), so it matters most in a flood.
+- **Tailscale log uploads now cost 22–25 KB a wake** (0 in October). With
+  `--no-logs-no-support` they were 0 over three more wakes; `install_system.py`
+  sets it (#410).
+- **The link sits idle between the two uploads** for 26–32 s while the second
+  capture runs, costing 15–22 KB a wake.
+- Without the echo and the log uploads, a wake on this unit is expected at
+  roughly 70–90 KB (an estimate, not yet measured with both in place).
+
+### Cellular only for the wake's last upload (tried, not adopted)
+
+To save the idle link between captures, a test flag (#411) queued the first
+reading and brought cellular up once, for the last upload. A/B on 005, four
+cold wakes alternating, similar bitmap sizes:
+
+| | Today (link up from the first upload) | Last upload only |
+|---|---|---|
+| Cellular per wake | 99.0 / 90.2 KB | 98.4 / 74.7 KB |
+| Modem on | 60 s | 27–30 s |
+| Wake length | 157–158 s | 187–190 s |
+| Energy per wake | 425–427 J | 440–444 J |
+
+About 8 KB less data (within the wake-to-wake spread) for about 16 J (4%)
+more energy and the first reading 1.5–2 min later: today the 25–29 s bring-up
+overlaps the second capture, and moved to the end it lengthens the wake. A
+second of wake costs about twice a second of modem
+([POWER_ANALYSIS.md](POWER_ANALYSIS.md#the-lte-modem)). Not adopted; #411
+closed.
+
 ## Options not yet tried (Tailscale stays, for remote access)
 
 | Option | Saves (estimate) | Needs |
@@ -167,6 +228,9 @@ breaks connections. So:
 | On the node, drop RFC1918 destinations on `wwan0` (nftables) so the private-address probes never reach the modem | 28–80 KB per wake, and most of the steady cost | **Measured 2026-10-12, now on by default** (guide 1.5.1, `config/nftables/watercam-cellular.nft`): 19–28 KB per wake down to 0, see below. Dropped at `wwan0`'s egress hook, because a drop in an output chain makes the send fail with `EPERM`, and `tailscaled` answers that by rebinding and re-running netcheck (`maybeRebindOnError`), which probes every relay region. |
 | Tighten the ACL so `tag:watercam` only sees the API server and admin machines (006 sees 11 peers, mostly shared-in devices) | ~15–25 KB, plus fewer updates while up | Tailnet admin (the ACL is kept in the admin console, not in this repository). |
 | Inbound UDP to the API server's Tailscale port through the campus firewall, so a direct path forms | ~10–25 KB | Campus IT |
+| Turn off Tailscale log uploads (`--no-logs-no-support`) | 22–25 KB per wake | **Done:** `install_system.py` (#410); from each unit's next boot after the release. Cost: Tailscale support can't see node logs. |
+| API reply without the echoed bitmap | 13–30 KB per wake | **Done:** WaterCam-Team/API #323, server side only. |
+| Bring cellular up only for the wake's last upload | ~8 KB (noise) | **Tried, not adopted** (#411): costs ~4% more energy a wake, see above. |
 | Drop the `/health` probes over cellular; one POST per wake | ~5 KB | **Done:** after bringing cellular up, the node waits on `tailscale status` (local, no traffic) instead of probing `/health` every 2 s, and the POST is the check. The WiFi-side check is unchanged. |
 
 Together these were expected to bring a cellular wake to roughly 40–70 KB. That was
