@@ -101,8 +101,9 @@ captures a wake. Its counter (`cellular_kib_total`, in KiB) showed:
 - **After the fixes: 0.9–1.2 MiB a day** per cellular-only unit (two units,
   2026-12-07 to 12-08, on v2026.11.9 with `gsm.mtu` 1420), about 100–135 KiB
   a wake over 9 hourly wakes. The day with the v2026.11.9 update over cellular
-  read 1.15 and 1.72 MiB (the install took about 160 KB, its whole session
-  about 300 KB). At that rate a one-time 500 MB SIM lasts more than a year.
+  read 1.15 and 1.72 MiB (the install took about 170 KB both ways, its whole
+  session about 470 KB in total). At the after-fixes rate a one-time 500 MB
+  SIM lasts more than a year.
 
 ## Path MTU on 1NCE (2026-12-05)
 
