@@ -1,5 +1,10 @@
 """write_capture_time: two captures in the same second get different IDs."""
 
+import os
+from datetime import datetime
+
+import pytest
+
 from tools import capture_time as ct
 
 
@@ -39,6 +44,7 @@ def test_bump_limit_is_max_bump_s(tmp_path):
     assert ct.write_capture_time(_new(tmp_path / "b", "d"), 1000) == 1000
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write a 0444 file")
 def test_unwritable_lock_warns_and_uses_plain_time(tmp_path, capsys):
     lock = tmp_path / (ct.LAST_FILENAME + ".lock")
     lock.write_text("")
@@ -47,3 +53,10 @@ def test_unwritable_lock_warns_and_uses_plain_time(tmp_path, capsys):
     assert ct.write_capture_time(d, 1000) == 1000
     assert ct.capture_time(d) == 1000
     assert "not checked for repeats" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("suffix", ["", "-2", "-fallback"])
+def test_name_fallback_reads_suffixed_folders(tmp_path, suffix):
+    d = tmp_path / ("20261208-170000" + suffix)
+    d.mkdir()                                       # no capture_time file
+    assert ct.capture_time(str(d)) == int(datetime(2026, 12, 8, 17, 0, 0).timestamp())

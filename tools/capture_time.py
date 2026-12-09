@@ -110,7 +110,7 @@ def _unique(parent: str, ts: int) -> int:
 def capture_time(directory: Optional[str]) -> int:
     """The capture time for a capture directory.
 
-    Falls back to parsing the directory name (YYYYmmdd-HHMMSS, local time;
+    Falls back to parsing the directory name (YYYYmmdd-HHMMSS[-N|-fallback], local time;
     ambiguous only in the repeated hour when clocks go back), then to now.
     """
     if directory:
@@ -120,7 +120,10 @@ def capture_time(directory: Optional[str]) -> int:
         except (OSError, ValueError):
             pass
         try:
-            return int(datetime.strptime(os.path.basename(directory.rstrip("/")),
+            # First 15 characters: a same-second folder is named ...-2, -3 (tools/capture_dir.py)
+            # and a failed one ...-fallback. A bumped ID is not in the name, so it reads
+            # as the plain second here.
+            return int(datetime.strptime(os.path.basename(directory.rstrip("/"))[:15],
                                          "%Y%m%d-%H%M%S").timestamp())
         except ValueError:
             pass
