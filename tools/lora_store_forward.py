@@ -58,10 +58,22 @@ DEFAULT_MAX_AGE_DAYS = 7
 LOCK_NAME = ".lock"
 
 
+# Every holder does a few small file operations under the lock, so a wait this
+# long means a holder that hung.  Waiting forever would hang the capture graph's
+# step (tools/lock_utils.py), and the unit would never upload or shut down.
+LOCK_WAIT_S = 30.0
+LOCK_POLL_S = 0.2
+
+
 @contextlib.contextmanager
-def _locked(queue_dir: str):
-    """Hold the queue's flock (blocking) around a read-modify-write.  The lock is
-    per open file, so it also excludes other threads that open it themselves."""
+def _locked(queue_dir: str, wait_s: float = None):
+    """Hold the queue's flock around a read-modify-write.  The lock is per open
+    file, so it also excludes other threads that open it themselves.
+
+    After wait_s (LOCK_WAIT_S) without the lock, goes ahead without it, with a
+    warning, as when the lock file can't be opened: files are replaced atomically,
+    so the worst case is one lost update, not a hung unit or a lost capture."""
+    wait_s = LOCK_WAIT_S if wait_s is None else wait_s
     try:
         os.makedirs(queue_dir, exist_ok=True)
         fd = os.open(os.path.join(queue_dir, LOCK_NAME), os.O_RDWR | os.O_CREAT, 0o644)
@@ -70,7 +82,17 @@ def _locked(queue_dir: str):
         yield
         return
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        deadline = time.monotonic() + wait_s
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    logger.warning("LoRa S&F: queue lock still held after %.0f s: going without",
+                                   wait_s)
+                    break
+                time.sleep(LOCK_POLL_S)
         yield
     finally:
         os.close(fd)        # closing releases the flock
