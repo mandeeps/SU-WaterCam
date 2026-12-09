@@ -865,9 +865,9 @@ def get_time(trigger):
     try:
         from tools.capture_time import write_capture_time
         now = datetime.now()
-        directory = path.join(repo_root, "images", now.strftime('%Y%m%d-%H%M%S'))
-        if not path.exists(directory):
-            makedirs(directory)
+        from tools.capture_dir import make_fresh
+        # Always a new folder: two captures in the same second must not share one
+        directory = make_fresh(path.join(repo_root, "images"), now.strftime('%Y%m%d-%H%M%S'))
         write_capture_time(directory, now.timestamp())
         return directory
     except Exception as e:
@@ -878,7 +878,12 @@ def get_time(trigger):
         now = datetime.now()
         fallback = path.join(repo_root, "images", now.strftime('%Y%m%d-%H%M%S') + "-fallback")
         try:
-            makedirs(fallback, exist_ok=True)
+            try:
+                from tools.capture_dir import make_fresh
+                fallback = make_fresh(path.join(repo_root, "images"),
+                                      now.strftime('%Y%m%d-%H%M%S') + "-fallback")
+            except Exception:
+                makedirs(fallback, exist_ok=True)
             try:
                 from tools.capture_time import write_capture_time
                 write_capture_time(fallback, now.timestamp())
