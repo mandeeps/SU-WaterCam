@@ -58,10 +58,26 @@ DEFAULT_MAX_AGE_DAYS = 7
 LOCK_NAME = ".lock"
 
 
+# Every holder does a few small file operations under the lock, so a wait this
+# long means a holder that hung.  Waiting forever would hang the capture graph's
+# step (tools/lock_utils.py), and the unit would never upload or shut down.
+LOCK_WAIT_S = 30.0
+LOCK_POLL_S = 0.2
+
+
 @contextlib.contextmanager
-def _locked(queue_dir: str):
-    """Hold the queue's flock (blocking) around a read-modify-write.  The lock is
-    per open file, so it also excludes other threads that open it themselves."""
+def _locked(queue_dir: str, wait_s: Optional[float] = None):
+    """Hold the queue's flock around a read-modify-write.  The lock is per open
+    file, so it also excludes other threads that open it themselves.
+
+    After wait_s (LOCK_WAIT_S) without the lock, goes ahead without it, with a
+    warning, as when the lock file can't be opened.  Without the lock, a writer
+    racing another on the same record can lose an update, write back a bitmap
+    that was just superseded, or leave an unreadable record (skipped by readers);
+    or (two captures in one second) one entry replaces the other; each needs a
+    stuck holder and a second writer at that moment, and is better
+    than a hung unit or a capture that is never queued."""
+    wait_s = LOCK_WAIT_S if wait_s is None else wait_s
     try:
         os.makedirs(queue_dir, exist_ok=True)
         fd = os.open(os.path.join(queue_dir, LOCK_NAME), os.O_RDWR | os.O_CREAT, 0o644)
@@ -70,7 +86,20 @@ def _locked(queue_dir: str):
         yield
         return
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        deadline = time.monotonic() + wait_s
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    logger.warning("LoRa S&F: queue lock still held after %.0f s: going without",
+                                   wait_s)
+                    break
+                time.sleep(LOCK_POLL_S)
+            except OSError as exc:      # flock itself failed: as with no lock file
+                logger.warning("LoRa S&F: queue lock failed (%s): going without", exc)
+                break
         yield
     finally:
         os.close(fd)        # closing releases the flock
@@ -375,8 +404,12 @@ def supersede_bitmaps(
     """Clear the bitmaps of entries captured at or before *captured_at*: a newer
     bitmap was queued or sent.  An entry left with nothing to send is removed.
     Not counted as dropped.  Returns the number of bitmaps cleared (never raises)."""
-    with _locked(queue_dir):
-        return _supersede_locked(captured_at, queue_dir)
+    try:
+        with _locked(queue_dir):
+            return _supersede_locked(captured_at, queue_dir)
+    except OSError as exc:
+        logger.warning("LoRa S&F: could not supersede bitmaps: %s", exc)
+        return 0
 
 
 def _supersede_locked(captured_at: float, queue_dir: str) -> int:
@@ -427,8 +460,12 @@ def remove_delivered(
     removed (never raises).
     """
     wanted = {int(ts) for ts in delivered_ts}
-    with _locked(queue_dir):
-        return _remove_locked(wanted, queue_dir)
+    try:
+        with _locked(queue_dir):
+            return _remove_locked(wanted, queue_dir)
+    except OSError as exc:
+        logger.warning("LoRa S&F: could not remove delivered entries: %s", exc)
+        return 0
 
 
 def _remove_locked(wanted: set, queue_dir: str) -> int:
