@@ -25,3 +25,11 @@ def test_an_unopenable_lock_file_does_not_block_the_step(monkeypatch, tmp_path):
     monkeypatch.setattr(clock_lock, "LOCK_FILE", str(tmp_path / "missing-dir" / "lock"))
     with clock_lock.held(wait_s=0) as got:
         assert got is False
+
+
+def test_going_ahead_without_the_lock_is_logged(monkeypatch, tmp_path, caplog):
+    monkeypatch.setattr(clock_lock, "LOCK_FILE", str(tmp_path / "missing-dir" / "lock"))
+    with caplog.at_level("WARNING", logger="tools.clock_lock"):
+        with clock_lock.held("GPS", wait_s=0):
+            pass
+    assert "GPS: clock lock" in caplog.text and "going ahead without it" in caplog.text

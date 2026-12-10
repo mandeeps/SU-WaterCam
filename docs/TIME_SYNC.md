@@ -78,7 +78,9 @@ The server's time is carried forward by the monotonic clock from the reply, and 
 is not applied if GPS or network time set the clock meanwhile, so a step is never
 applied twice. The server's step and GPS's each read the time source, set the clock
 and re-arm the alarms under one lock (`tools/clock_lock.py`); a GPS fix also clears
-a saved refusal of the server's time.
+a saved refusal of the server's time. syncTime.sh (at boot, as root) doesn't take the
+lock, so a step it makes in the moment between the server step's source check and
+its set could still add up with it (not seen; the window is milliseconds).
 
 The GPS window also comes due when the last fix lies more than 5 minutes in the
 future, since the clock must then be wrong (`tools/gps_window.py`). A fix more

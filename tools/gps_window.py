@@ -72,7 +72,7 @@ ATTEMPT_FILE = os.path.join(_REPO, "data", "gps_window_attempt.json")
 TIME_SOURCE = "/run/watercam-time-source"
 SET_CLOCK = "/usr/local/sbin/watercam-set-clock"
 # A server time refused as over 24 h off (tools/transmit_ip.py); cleared once GPS sets the clock
-CLOCK_REFUSED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "clock_refused.json")
+from tools.clock_lock import CLOCK_REFUSED   # noqa: E402
 #: Once per boot: a second start_if_due() in the same boot (a knock seen later) runs only if this is absent.
 #: It also holds the window's deadline and, once it ends, done: wait_until_done() reads it,
 #: from whichever process calls shutdown.
@@ -277,10 +277,12 @@ def _set_clock_from(packet) -> None:
         ts = None
     if not ts:
         return
+    fix_mono = time.monotonic()     # the fix's time is carried forward by any wait for the lock
     from tools import clock_lock
     event = {"t": int(time.time()), "source": "gps", "ok": True, "applied": False}
     try:
-        with clock_lock.held():   # read, set and re-arm as one step, under correct_clock's lock too
+        with clock_lock.held("GPS"):   # read, set and re-arm as one step, under correct_clock's lock too
+            ts += time.monotonic() - fix_mono
             offset = ts - time.time()
             try:
                 with open(TIME_SOURCE) as f:

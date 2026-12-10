@@ -1592,7 +1592,7 @@ PUBLIC_TIME_TIMEOUT_S = 20
 # OpenSSL's X509_V_FLAG_NO_CHECK_TIME: certificates are checked (chain, name) but not their
 # dates, which are judged by the very clock in doubt (a clock days off fails a fresh certificate)
 _SSL_NO_CHECK_TIME = 0x200000
-CLOCK_REFUSED = os.path.join(_REPO, "data", "clock_refused.json")
+from tools.clock_lock import CLOCK_REFUSED   # noqa: E402 - one path, shared with gps_window
 # Set by syncTime.sh (LoRa, network or GPS time at boot) or by SET_CLOCK; /run is cleared at boot
 TIME_SOURCE = "/run/watercam-time-source"
 # This boot's check, so it runs once: holds the boot id, so a /tmp that survives reboots is fine
@@ -1809,7 +1809,7 @@ def correct_clock(uplink_result: Dict[str, Any]) -> Optional[float]:
         mark_clock_verified()      # the clock agrees with the server: later captures are fine
         return None
     from tools import clock_lock
-    with clock_lock.held():
+    with clock_lock.held("server time"):
         # Under the lock GPS takes too: read, set and re-arm as one step
         source = _time_source()
         if source in ("network", "gps", "server"):

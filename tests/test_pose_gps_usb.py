@@ -250,9 +250,10 @@ def test_gps_overrides_the_server_only_when_far_off(monkeypatch, tmp_path, sourc
     from datetime import datetime, timezone
     packet = MagicMock(time=datetime.fromtimestamp(now + offset, timezone.utc).isoformat())
     with patch("tools.gps_window.time.time", return_value=now), \
+         patch("tools.gps_window.time.monotonic", return_value=100.0), \
          patch("tools.gps_window.subprocess.run", return_value=MagicMock(returncode=0)) as run, \
          patch("tools.lora_time.log_event"):
-        gps_window._set_clock_from(packet)
+        gps_window._set_clock_from(packet)       # (monotonic fixed: the 60 s boundary is exact)
     assert run.called == applied
 
 
@@ -541,3 +542,26 @@ def test_a_gps_step_waits_for_a_clock_step_in_progress(monkeypatch, tmp_path):
             src.write_text("server")               # the server's step finished meanwhile
         worker.join(5)
     assert calls == []
+
+
+def test_a_fix_that_waited_for_the_lock_is_carried_forward(monkeypatch, tmp_path):
+    # Review of 97996e7: the fix's time was applied as it was before the wait (up to 30 s old)
+    import threading
+    import time as real_time
+    from datetime import datetime, timezone
+    from tools import clock_lock, ensure_next_wake
+    (tmp_path / "src").write_text("")
+    monkeypatch.setattr(gps_window, "TIME_SOURCE", str(tmp_path / "src"))
+    monkeypatch.setattr(ensure_next_wake, "rearm_after_step", lambda off: None)
+    now = 2_000_000_000.0
+    packet = MagicMock(time=datetime.fromtimestamp(now + 3600, timezone.utc).isoformat())
+    calls = []
+    with patch("tools.gps_window.time.time", return_value=now), \
+         patch("tools.gps_window.subprocess.run", side_effect=lambda cmd, **k: calls.append(cmd) or MagicMock(returncode=0)), \
+         patch("tools.lora_time.log_event"):
+        with clock_lock.held():
+            worker = threading.Thread(target=gps_window._set_clock_from, args=(packet,))
+            worker.start()
+            real_time.sleep(1.3)                   # the server's step holds the lock this long
+        worker.join(5)
+    assert calls and calls[0][-2] == str(int(now + 3601))      # the fix, 1.3 s later
