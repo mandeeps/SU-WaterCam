@@ -218,6 +218,44 @@ def test_due_reasons(cache):
     assert gps_window.reasons()[0].startswith("last fix 25 h ago")
 
 
+def test_a_fix_in_the_future_means_the_clock_is_wrong(cache, monkeypatch):
+    # 010, 2026-12-09: the RTC lost a day, so the last fix (and the last try)
+    # looked hours old or in the future, and no window ran until the server's
+    # correction got through. A fix more than the slack ahead of the clock is due
+    monkeypatch.setattr(gps_window, "last_attempt", lambda path=None: time.time() + 22 * 3600)
+    cache.update(gps_lat=1.0, gps_lon=2.0, fix_time=time.time() + 22 * 3600)
+    assert gps_window.reasons() == ["last fix is in the future (clock wrong?)"]
+    # A small backward step after a fix (a clock correction) isn't a wrong clock
+    monkeypatch.setattr(gps_window, "last_attempt", lambda path=None: time.time() + 60)
+    cache["fix_time"] = time.time() + 60
+    assert gps_window.reasons() == []
+
+
+def test_future_fix_slack_boundary(cache, monkeypatch):
+    now = 2_000_000_000.0
+    monkeypatch.setattr(gps_window, "last_attempt", lambda path=None: now + 400)
+    cache.update(gps_lat=1.0, gps_lon=2.0, fix_time=now + 299)
+    assert gps_window.reasons(now=now) == []
+    cache["fix_time"] = now + 301
+    assert gps_window.reasons(now=now) == ["last fix is in the future (clock wrong?)"]
+
+
+@pytest.mark.parametrize("source,offset,applied", [
+    ("server", 0.6, False), ("server", 60, False), ("server", 3600, True), ("server", -86400, True),
+    ("lora", 5, True), ("", 5, True), ("network", 3600, False), ("gps", 3600, False)])
+def test_gps_overrides_the_server_only_when_far_off(monkeypatch, tmp_path, source, offset, applied):
+    (tmp_path / "src").write_text(source)
+    monkeypatch.setattr(gps_window, "TIME_SOURCE", str(tmp_path / "src"))
+    now = 2_000_000_000.0
+    from datetime import datetime, timezone
+    packet = MagicMock(time=datetime.fromtimestamp(now + offset, timezone.utc).isoformat())
+    with patch("tools.gps_window.time.time", return_value=now), \
+         patch("tools.gps_window.subprocess.run", return_value=MagicMock(returncode=0)) as run, \
+         patch("tools.lora_time.log_event"):
+        gps_window._set_clock_from(packet)
+    assert run.called == applied
+
+
 def test_window_holds_usb_only_while_it_runs(monkeypatch):
     monkeypatch.setattr(gps_window, "run_window", REAL_RUN_WINDOW)
     calls = []

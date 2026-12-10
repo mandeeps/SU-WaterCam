@@ -1578,6 +1578,19 @@ RETURN_LEG_MAX_S = 0.25
 MAX_CLOCK_STEP_S = 24 * 3600
 RTC_UNTRUSTED = "/run/watercam-rtc-untrusted"
 CLOCK_FLOOR = 1767225600              # 2026-01-01, as watercam-set-clock
+# An offset over MAX_CLOCK_STEP_S with a valid RTC is still applied when another source backs it
+# (#419: 010's RTC lost exactly a day on 2026-12-08, and five wakes were stamped a day early):
+# public https time that agrees within CLOCK_AGREE_S (if it disagrees, the API's time is refused);
+# else a whole number of days (1-WHOLE_DAYS_MAX) within CLOCK_AGREE_S, which is how an RTC's date
+# goes wrong; else the same offset, within CLOCK_AGREE_S, at a later boot (CLOCK_REFUSED keeps it).
+# A refused offset also asks for a GPS fix (tools/gps_window.py), whose time has no such limit.
+CLOCK_AGREE_S = 60
+WHOLE_DAYS_MAX = 31
+PUBLIC_TIME_TIMEOUT_S = 20
+# OpenSSL's X509_V_FLAG_NO_CHECK_TIME: certificates are checked (chain, name) but not their
+# dates, which are judged by the very clock in doubt (a clock days off fails a fresh certificate)
+_SSL_NO_CHECK_TIME = 0x200000
+CLOCK_REFUSED = os.path.join(_REPO, "data", "clock_refused.json")
 # Set by syncTime.sh (LoRa, network or GPS time at boot) or by SET_CLOCK; /run is cleared at boot
 TIME_SOURCE = "/run/watercam-time-source"
 # This boot's check, so it runs once: holds the boot id, so a /tmp that survives reboots is fine
@@ -1598,6 +1611,115 @@ def _time_source() -> str:
             return f.read().strip()
     except OSError:
         return ""
+
+
+def _load_network_time():
+    """config/wittypi/network_time.py (standard library only; it lives outside tools/)."""
+    import importlib.util
+    path = os.path.join(_REPO, "config", "wittypi", "network_time.py")
+    spec = importlib.util.spec_from_file_location("watercam_network_time", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _public_offset() -> Optional[float]:
+    """Public https time (network_time.PUBLIC, certificates checked) minus the clock, or None
+    if none answered within PUBLIC_TIME_TIMEOUT_S. On a thread with a deadline, since name
+    lookups ignore the request timeouts; only asked when an offset over a day was refused."""
+    import threading
+    found: List[float] = []
+
+    def ask():
+        try:
+            import ssl
+            import urllib.request
+            nt = _load_network_time()
+
+            def opener(req, timeout, context):
+                ctx = ssl.create_default_context()
+                ctx.verify_flags |= _SSL_NO_CHECK_TIME
+                return urllib.request.urlopen(req, timeout=timeout, context=ctx)
+
+            for url in nt.PUBLIC:
+                ts = nt.fetch_date(url, opener=opener)
+                if ts is not None and nt.CLOCK_FLOOR <= ts < nt.CLOCK_CEILING:
+                    found.append(ts - time.time())
+                    return
+        except Exception as exc:      # noqa: BLE001 - a second opinion never breaks the upload
+            logger.warning("public time not read: %s", exc)
+
+    t = threading.Thread(target=ask, name="public-time", daemon=True)
+    t.start()
+    t.join(PUBLIC_TIME_TIMEOUT_S)
+    return found[0] if found else None
+
+
+def _request_gps_fix() -> None:
+    """Ask for a GPS window (as the server's 19 99 does): this wake if there's time, else the next."""
+    try:
+        from tools import gps_window
+        gps_window.request()
+    except Exception as exc:          # noqa: BLE001
+        logger.warning("GPS fix not requested: %s", exc)
+
+
+def _read_refused() -> Optional[Dict[str, Any]]:
+    try:
+        with open(CLOCK_REFUSED) as f:
+            state = json.load(f)
+        offset = float(state["offset"])
+        if not math.isfinite(offset):
+            return None
+        return {"boot": str(state.get("boot", "")), "offset": offset}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
+def _save_refused(offset: float, boot: str) -> None:
+    try:
+        tmp = CLOCK_REFUSED + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump({"boot": boot, "offset": round(offset, 3), "t": int(time.time())}, f)
+        os.replace(tmp, CLOCK_REFUSED)
+    except OSError as exc:
+        logger.warning("refused clock offset not saved: %s", exc)
+
+
+def _clear_refused() -> None:
+    try:
+        os.unlink(CLOCK_REFUSED)
+    except OSError:
+        pass
+
+
+def _whole_days(offset: float) -> bool:
+    days = round(offset / 86400)
+    return 1 <= abs(days) <= WHOLE_DAYS_MAX and abs(offset - days * 86400) <= CLOCK_AGREE_S
+
+
+def _large_offset_backed(offset: float, boot: str) -> Optional[str]:
+    """For an offset over MAX_CLOCK_STEP_S with a valid RTC: what backs it, or None (refused)."""
+    public = _public_offset()
+    if public is not None:
+        if abs(public - offset) <= CLOCK_AGREE_S:
+            return "public time agrees"
+        logger.warning("server time is %.1f h %s the clock, but public time is %.0f s off it: "
+                       "the server's time is wrong; not applied", abs(offset) / 3600,
+                       "ahead of" if offset > 0 else "behind", public)
+        _clear_refused()
+        return None
+    if _whole_days(offset):
+        return f"a whole number of days ({round(offset / 86400):+d})"
+    saved = _read_refused()
+    if saved and boot and saved["boot"] != boot and abs(saved["offset"] - offset) <= CLOCK_AGREE_S:
+        return "the same offset at an earlier boot"
+    _save_refused(offset, boot)
+    _request_gps_fix()            # only when refused: a fix can't change a clock the server just set
+    logger.warning("server time is %.1f h %s the clock: more than %d h and nothing backs it yet, "
+                   "not applied (the RTC looks valid; #203); checked again at the next boot and by GPS",
+                   abs(offset) / 3600, "ahead of" if offset > 0 else "behind", MAX_CLOCK_STEP_S // 3600)
+    return None
 
 
 def server_time(uplink_result: Dict[str, Any]) -> Optional[float]:
@@ -1643,8 +1765,10 @@ def correct_clock(uplink_result: Dict[str, Any]) -> Optional[float]:
     reply, so the check sends nothing extra either way.
     """
     result = uplink_result or {}
-    if not (result.get("server_time") or result.get("server_date")) or not os.path.exists(SET_CLOCK) \
-            or _time_source() in ("network", "gps", "server"):
+    if _time_source() in ("network", "gps", "server"):
+        _clear_refused()          # a trusted source set the clock this boot
+        return None
+    if not (result.get("server_time") or result.get("server_date")) or not os.path.exists(SET_CLOCK):
         return None
     boot = _boot_id()
     try:
@@ -1664,10 +1788,14 @@ def correct_clock(uplink_result: Dict[str, Any]) -> Optional[float]:
     # The clock when the reply arrived; whatever ran since is carried forward below
     offset = server - (result.get("received_at") or time.time())
     if abs(offset) > MAX_CLOCK_STEP_S and not os.path.exists(RTC_UNTRUSTED) and time.time() >= CLOCK_FLOOR:
-        logger.warning("server time is %.1f h %s the clock: more than %d h, not applied "
-                       "(the RTC looks valid; #203)", abs(offset) / 3600,
-                       "ahead of" if offset > 0 else "behind", MAX_CLOCK_STEP_S // 3600)
-        return None
+        backed = _large_offset_backed(offset, boot)
+        if backed is None:
+            return None
+        logger.warning("server time is %.1f h %s the clock, over %d h, but %s: applying it (#419)",
+                       abs(offset) / 3600, "ahead of" if offset > 0 else "behind",
+                       MAX_CLOCK_STEP_S // 3600, backed)
+        # Time spent asking is carried by the clock itself: offset stays clock-relative
+    _clear_refused()
     if abs(offset) <= CLOCK_TOLERANCE_S:
         from tools.capture_time import mark_clock_verified
         mark_clock_verified()      # the clock agrees with the server: later captures are fine
@@ -1688,7 +1816,30 @@ def correct_clock(uplink_result: Dict[str, Any]) -> Optional[float]:
         return None
     logger.warning("clock was %.2f s %s the server's; corrected (system and RTC)",
                    abs(offset), "behind" if offset > 0 else "ahead of")
+    if abs(offset) > CLOCK_AGREE_S:
+        _rearm_next_wake(offset)
     return offset
+
+
+def _rearm_next_wake(offset: float) -> None:
+    """After a large step, fix the Witty Pi alarms at once rather than only at shutdown. The
+    Witty Pi daemon armed them at boot in the old clock's terms (a day late after an RTC that
+    lost a day; in the past after one that gained), and a wake that dies before a clean
+    shutdown would leave them so. The shutdown alarm (this slot's end, and the backstop for a
+    frozen Pi) moves by the step; the startup is chosen as at shutdown (ensure_next_wake)."""
+    try:
+        from datetime import datetime
+        from tools import ensure_next_wake as enw
+        rb = enw.rb
+        regs = [rb.i2c_get(r) for r in rb.ALARM2_REGS]
+        old = enw.armed_startup(regs, time.time() - offset)     # decoded on the old clock
+        if old is not None:
+            t = datetime.fromtimestamp(old + offset)
+            for reg, value in zip(rb.ALARM2_REGS, (t.second, t.minute, t.hour, t.day)):
+                rb.i2c_set(reg, rb._bcd(value))
+        enw.main(["--keep-shutdown-alarm"])
+    except Exception as exc:      # noqa: BLE001 - the shutdown hook tries again
+        logger.warning("Witty Pi alarms not re-armed after the clock step: %s", exc)
 
 
 def _modem_state() -> str:

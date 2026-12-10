@@ -6,12 +6,21 @@ import pytest
 
 from tools import transmit_ip
 
+REAL_PUBLIC_OFFSET = transmit_ip._public_offset
+REAL_REARM = transmit_ip._rearm_next_wake
+REARMED = []
+
 
 @pytest.fixture(autouse=True)
 def fresh_boot(tmp_path, monkeypatch):
     monkeypatch.setattr(transmit_ip, "TIME_SOURCE", str(tmp_path / "time-source"))
     monkeypatch.setattr(transmit_ip, "CLOCK_CHECKED", str(tmp_path / "clock-checked"))
     monkeypatch.setattr(transmit_ip, "_boot_id", lambda: "boot-1")
+    monkeypatch.setattr(transmit_ip, "CLOCK_REFUSED", str(tmp_path / "clock_refused.json"))
+    monkeypatch.setattr(transmit_ip, "_public_offset", lambda: None)      # no network in tests
+    monkeypatch.setattr(transmit_ip, "_request_gps_fix", lambda: None)
+    REARMED.clear()
+    monkeypatch.setattr(transmit_ip, "_rearm_next_wake", lambda off: REARMED.append(off))
     return tmp_path
 
 
@@ -179,3 +188,179 @@ def test_root_runs_the_clock_helper_without_doas(monkeypatch):
          patch("tools.transmit_ip.subprocess.run", return_value=MagicMock(returncode=0)) as run:
         transmit_ip.correct_clock(_result(2_000_003_600))
     assert run.call_args[0][0] == ["/usr/local/sbin/watercam-set-clock", "2000003600.700"]
+
+
+# ── Offsets over 24 h with a valid RTC (#419: 010 lost a day on 2026-12-08) ──
+
+DAY = 86400
+
+
+def _big(offset, monkeypatch, boot="boot-1", public=None, now=2_000_000_000.0):
+    """correct_clock with an RTC that looks valid; returns (offset applied or None, helper args)."""
+    monkeypatch.setattr(transmit_ip, "_boot_id", lambda: boot)
+    monkeypatch.setattr(transmit_ip, "_public_offset", lambda: public)
+    return _correct({"server_time": f"{now + offset:.3f}", "rtt_s": 0}, now=now)
+
+
+def test_a_whole_day_off_is_applied_at_once(monkeypatch):
+    # 010's 06:02 wake: 86400.x s behind, nothing else to ask
+    offset, args = _big(DAY + 0.5, monkeypatch)
+    assert offset == pytest.approx(DAY + 0.5) and args == [f"{2_000_000_000 + DAY + 0.5:.3f}"]
+
+
+def test_whole_days_within_60_s_up_to_31_days(monkeypatch):
+    for i, off in enumerate((2 * DAY - 10, -DAY + 30, 31 * DAY + 59, -31 * DAY)):
+        offset, _ = _big(off, monkeypatch, boot=f"b{i}")
+        assert offset == pytest.approx(off), off
+    for i, off in enumerate((DAY + 3600, 90000.5, 32 * DAY, DAY + 61)):
+        transmit_ip._clear_refused()                              # each on its own, not confirming another
+        offset, args = _big(off, monkeypatch, boot=f"n{i}")
+        assert offset is None and args == [], off
+
+
+def test_other_offsets_need_a_second_boot_that_agrees(monkeypatch, fresh_boot):
+    offset, args = _big(DAY + 3600, monkeypatch, boot="boot-1")
+    assert offset is None and args == []                          # refused, saved
+    assert (fresh_boot / "clock_refused.json").exists()
+    offset, args = _big(DAY + 3600 + 20, monkeypatch, boot="boot-2")
+    assert offset == pytest.approx(DAY + 3620)                    # agrees within 60 s: applied
+    assert not (fresh_boot / "clock_refused.json").exists()
+
+
+def test_a_second_boot_that_disagrees_is_refused_and_replaces_the_saved_one(monkeypatch):
+    assert _big(DAY + 3600, monkeypatch, boot="boot-1")[0] is None
+    assert _big(DAY + 7200, monkeypatch, boot="boot-2")[0] is None        # 3600 s apart
+    assert _big(DAY + 7230, monkeypatch, boot="boot-3")[0] == pytest.approx(DAY + 7230)
+
+
+def test_the_same_boot_never_confirms_itself(monkeypatch):
+    assert _big(DAY + 3600, monkeypatch, boot="boot-1")[0] is None
+    transmit_ip_reset()                                           # even if the per-boot mark is lost
+    assert _big(DAY + 3600, monkeypatch, boot="boot-1")[0] is None
+
+
+def test_public_time_that_agrees_applies_any_offset(monkeypatch):
+    offset, _ = _big(DAY + 3600, monkeypatch, public=DAY + 3600 + 1.5)
+    assert offset == pytest.approx(DAY + 3600)                    # the API's own, more precise, offset
+
+
+def test_public_time_that_disagrees_vetoes_even_a_whole_day(monkeypatch, fresh_boot):
+    # The RTC is right and the API's clock is a day off: the public servers say so
+    offset, args = _big(DAY + 0.4, monkeypatch, public=0.3)
+    assert offset is None and args == []
+    assert not (fresh_boot / "clock_refused.json").exists()       # nothing saved to confirm later
+
+
+def test_a_refused_offset_asks_for_a_gps_fix(monkeypatch):
+    asked = []
+    monkeypatch.setattr(transmit_ip, "_request_gps_fix", lambda: asked.append(1))
+    _big(DAY + 3600, monkeypatch)
+    assert asked == [1]
+    asked.clear()
+    _big(3600, monkeypatch, boot="boot-9")                        # under 24 h: no request
+    _big(DAY + 0.5, monkeypatch, boot="boot-10")                  # applied: a fix couldn't change it
+    _big(DAY + 7200, monkeypatch, boot="boot-11", public=DAY + 7200)
+    _big(DAY, monkeypatch, boot="boot-12", public=0.0)            # vetoed: the clock is right
+    assert asked == []
+
+
+def test_a_clock_that_agrees_clears_a_saved_refusal(monkeypatch, fresh_boot):
+    assert _big(DAY + 3600, monkeypatch, boot="boot-1")[0] is None
+    offset, args = _big(0.5, monkeypatch, boot="boot-2")
+    assert offset is None and args == []
+    assert not (fresh_boot / "clock_refused.json").exists()
+
+
+def test_an_untrusted_rtc_still_applies_at_once(monkeypatch):
+    monkeypatch.setattr(transmit_ip, "_boot_id", lambda: "boot-u")
+    with patch("tools.transmit_ip.os.path.exists",
+               side_effect=lambda p: p in (transmit_ip.SET_CLOCK, transmit_ip.RTC_UNTRUSTED)), \
+         patch("tools.transmit_ip.time.time", return_value=2_000_000_000.0), \
+         patch("tools.transmit_ip.subprocess.run", return_value=MagicMock(returncode=0)) as run:
+        offset = transmit_ip.correct_clock({"server_time": f"{2_000_000_000 + DAY + 3600:.3f}", "rtt_s": 0})
+    assert offset == pytest.approx(DAY + 3600) and run.call_count == 1
+
+
+def test_a_corrupt_state_file_is_ignored(monkeypatch, fresh_boot):
+    (fresh_boot / "clock_refused.json").write_text("{not json")
+    assert _big(DAY + 3600, monkeypatch, boot="boot-1")[0] is None
+    assert _big(DAY + 3600, monkeypatch, boot="boot-2")[0] == pytest.approx(DAY + 3600)
+
+
+def test_negative_offsets_on_every_path(monkeypatch):
+    # The RTC a day or more AHEAD
+    assert _big(-(DAY + 3600), monkeypatch, boot="b1")[0] is None
+    assert _big(-(DAY + 3610), monkeypatch, boot="b2")[0] == pytest.approx(-(DAY + 3610))
+    assert _big(-(DAY + 5), monkeypatch, boot="b3")[0] == pytest.approx(-(DAY + 5))
+    assert _big(-(3 * DAY), monkeypatch, boot="b4", public=-(3 * DAY) - 20)[0] == pytest.approx(-3 * DAY)
+    assert _big(-(DAY + 9), monkeypatch, boot="b5", public=1.0)[0] is None
+
+
+def test_a_large_step_re_arms_the_witty_pi_at_once(monkeypatch):
+    _big(DAY + 0.5, monkeypatch, boot="r1")
+    assert REARMED == [pytest.approx(DAY + 0.5)]
+    REARMED.clear()
+    _correct({"server_time": "2000000010.000", "rtt_s": 0})       # 10 s: the alarms are fine
+    assert REARMED == []
+
+
+def test_re_arm_moves_the_shutdown_alarm_and_keeps_it(monkeypatch):
+    from datetime import datetime
+    from tools import ensure_next_wake as enw
+    rb = enw.rb                                                   # imported as top-level recovery_boot
+    now = datetime(2026, 12, 9, 6, 5, 0).timestamp()              # after the step
+    old_end = datetime(2026, 12, 8, 6, 12, 0)                     # armed at boot on a clock a day slow
+    regs = {r: rb._bcd(v) for r, v in zip(rb.ALARM2_REGS, (old_end.second, old_end.minute,
+                                                              old_end.hour, old_end.day))}
+    written, calls = {}, []
+    monkeypatch.setattr(rb, "i2c_get", lambda r: regs.get(r, 0))
+    monkeypatch.setattr(rb, "i2c_set", lambda r, v: written.__setitem__(r, v))
+    monkeypatch.setattr(enw, "main", lambda argv: calls.append(argv) or 0)
+    with patch("tools.transmit_ip.time.time", return_value=now):
+        REAL_REARM(DAY)
+    assert [written[r] for r in rb.ALARM2_REGS] == [rb._bcd(v) for v in (0, 12, 6, 9)]   # 12-09 06:12
+    assert calls == [["--keep-shutdown-alarm"]]
+
+
+def test_ensure_next_wake_can_keep_the_shutdown_alarm(monkeypatch):
+    from tools import ensure_next_wake as enw
+    seen = []
+    monkeypatch.setattr(enw.rb, "arm_startup", lambda wake, clear_shutdown=True: seen.append(clear_shutdown))
+    monkeypatch.setattr(enw.rb, "rtc_now", lambda: 2_000_000_000.0)
+    monkeypatch.setattr(enw.rb, "i2c_get", lambda r: 0)
+    enw._arm_and_check(2_000_003_600.0, keep_shutdown=True)
+    enw._arm_and_check(2_000_003_600.0)
+    assert seen == [False, True]
+
+
+def test_public_time_ignores_certificate_dates_and_times_out(monkeypatch):
+    import ssl
+    import types
+    contexts = []
+
+    def fetch_date(url, opener):
+        with patch("urllib.request.urlopen", side_effect=lambda req, timeout, context: contexts.append(context)):
+            opener("req", timeout=8, context=None)
+        return 2_000_000_100.0
+
+    nt = types.SimpleNamespace(PUBLIC=("https://a",), fetch_date=fetch_date,
+                               CLOCK_FLOOR=1_767_225_600, CLOCK_CEILING=4_102_444_800)
+    monkeypatch.setattr(transmit_ip, "_load_network_time", lambda: nt)
+    with patch("tools.transmit_ip.time.time", return_value=2_000_000_000.0):
+        assert REAL_PUBLIC_OFFSET() == pytest.approx(100.0)
+    assert contexts[0].verify_flags & transmit_ip._SSL_NO_CHECK_TIME
+    assert contexts[0].verify_mode == ssl.CERT_REQUIRED and contexts[0].check_hostname
+
+    import time as _time
+    nt.fetch_date = lambda url, opener: _time.sleep(3)             # a name lookup that hangs
+    monkeypatch.setattr(transmit_ip, "PUBLIC_TIME_TIMEOUT_S", 0.2)
+    t0 = _time.monotonic()
+    assert REAL_PUBLIC_OFFSET() is None
+    assert _time.monotonic() - t0 < 1.5
+
+
+def test_a_saved_refusal_is_dropped_when_network_or_gps_set_the_clock(monkeypatch, fresh_boot):
+    assert _big(DAY + 3600, monkeypatch, boot="boot-1")[0] is None
+    monkeypatch.setattr(transmit_ip, "_time_source", lambda: "network")
+    assert _big(DAY + 3600, monkeypatch, boot="boot-2")[0] is None
+    assert not (fresh_boot / "clock_refused.json").exists()

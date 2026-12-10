@@ -7,7 +7,8 @@ A fixed camera doesn't need a fix every wake: the last one is cached
 is taken at a wake when:
 
 - the last one is gps_fix_interval_h old or more (runtime parameter, default 24 h),
-  or there is none at all, and no window was tried in the last interval: one
+  or there is none at all, or it lies in the future (the clock is wrong:
+  FUTURE_FIX_SLACK_S), and no window was tried in the last interval: one
   try a day, so a unit that can't see the sky doesn't spend every wake on it.
   After BACKOFF_AFTER failed tries in a row, one every BACKOFF_INTERVALS intervals;
   Both are counted ATTEMPT_SLACK_H (15 min) short, so the daily try lands on
@@ -60,6 +61,10 @@ DEFAULT_AWAKE_MIN = 5
 #: a wake's captures and boot jitter, well under the gap to the wake before (an hour at
 #: hourly wakes), so the try stays on the same wake each day and doesn't creep earlier
 ATTEMPT_SLACK_H = 0.25
+#: A last fix more than this ahead of the clock means the clock is wrong (an RTC
+#: that lost a day, as 010's on 2026-12-08): a fix is due then, as with a last try
+#: in the future. A small backward step after a fix (a clock correction) stays under it
+FUTURE_FIX_SLACK_S = 300
 POLL_S = 3
 REQUEST_FILE = os.path.join(_REPO, "data", "gps_request.json")
 #: When the last window started (the once-a-day rule)
@@ -166,6 +171,8 @@ def reasons(now: Optional[float] = None, requested: bool = False, pose_wake: boo
         age = last_live_fix_age_s(now)
         if age is None:
             out.append("no fix yet")
+        elif age < -FUTURE_FIX_SLACK_S:
+            out.append("last fix is in the future (clock wrong?)")
         elif age >= due_s:
             out.append(f"last fix {age / 3600:.0f} h ago")
     if pose_wake:
@@ -254,9 +261,9 @@ def _wait_for_fix(timeout_s: float) -> Optional[dict]:
 
 
 def _set_clock_from(packet) -> None:
-    """Set the clock from the fix unless network time, GPS or the server's time set
-    it this boot: a clock from LoRa time or the RTC is corrected when it is 2 s
-    or more off (docs/TIME_SYNC.md).
+    """Set the clock from the fix unless network time or GPS set it this boot, or the
+    server's time did and the fix agrees with it within a minute: a clock from LoRa
+    time or the RTC is corrected when it is 2 s or more off (docs/TIME_SYNC.md).
 
     Either way the fix's offset goes into the time sync log, next to LoRa time's
     (tools/lora_time.py), to compare the two on the same unit (docs/TIME_SYNC.md)."""
@@ -277,7 +284,9 @@ def _set_clock_from(packet) -> None:
     event = {"t": int(time.time()), "source": "gps", "ok": True, "offset_s": round(offset, 3),
              "clock_from": source or "rtc", "applied": False}
     try:
-        if source in ("network", "gps", "server") or abs(offset) < 2:
+        # The server's time is set to the millisecond and wins over a fix's whole seconds;
+        # a fix more than a minute off it means the server's time was wrong (#419)
+        if source in ("network", "gps") or (source == "server" and abs(offset) <= 60) or abs(offset) < 2:
             return
         r = subprocess.run(as_root(SET_CLOCK, str(int(ts)), "gps"), capture_output=True, text=True, timeout=15)
         if r.returncode == 0:

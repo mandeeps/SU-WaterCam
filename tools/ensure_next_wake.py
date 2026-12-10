@@ -144,10 +144,14 @@ def _read_armed(now: float) -> Optional[float]:
         return None
 
 
-def _arm_and_check(wake: float, margin_s: float = MARGIN_S) -> Optional[str]:
+def _arm_and_check(wake: float, margin_s: float = MARGIN_S, keep_shutdown: bool = False) -> Optional[str]:
     """Arm `wake`; None if it holds and lies in the future by the RTC, else the problem."""
     try:
-        rb.arm_startup(wake)        # raises if the registers don't read back as written
+        # raises if the registers don't read back as written
+        if keep_shutdown:
+            rb.arm_startup(wake, clear_shutdown=False)
+        else:
+            rb.arm_startup(wake)
     except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as e:
         return f"could not arm the startup alarm ({e})"
     try:
@@ -166,6 +170,8 @@ def _arm_and_check(wake: float, margin_s: float = MARGIN_S) -> Optional[str]:
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0])
     p.add_argument("--dry-run", action="store_true", help="report the decision, change nothing")
+    p.add_argument("--keep-shutdown-alarm", action="store_true",
+                   help="mid-wake (after a clock step): leave this slot's shutdown alarm armed")
     args = p.parse_args(argv)
 
     if os.path.exists(rb.RECOVERY_MARK):
@@ -201,7 +207,7 @@ def main(argv=None) -> int:
         print(why)
         if wake is None or args.dry_run:
             return 0
-        problem = _arm_and_check(wake)
+        problem = _arm_and_check(wake, keep_shutdown=args.keep_shutdown_alarm)
         if problem is None:
             break
         print(problem + ("; retrying" if attempt == 1 else ""))
