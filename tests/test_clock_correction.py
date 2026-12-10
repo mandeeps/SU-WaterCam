@@ -676,3 +676,16 @@ def test_a_gps_agreement_this_boot_clears_an_earlier_refusal(monkeypatch, fresh_
     clock_lock.mark_gps_agreed()
     assert _big(DAY + 3600, monkeypatch)[0] is None
     assert not refused.exists()
+
+
+def test_a_gps_agreement_during_the_check_stops_a_step_public_time_backs(monkeypatch, fresh_boot):
+    # Review of 8ec7569: the public-time path had no test of a mark that appears during the check
+    from tools import clock_lock
+    monkeypatch.setattr(clock_lock, "boot_id", lambda: "boot-1")
+
+    def public_agrees_while_gps_agrees():
+        clock_lock.mark_gps_agreed()
+        return DAY + 3600
+    monkeypatch.setattr(transmit_ip, "_public_offset", public_agrees_while_gps_agrees)
+    offset, args = _correct({"server_time": f"{2_000_000_000.0 + DAY + 3600:.3f}", "rtt_s": 0})
+    assert offset is None and args == []

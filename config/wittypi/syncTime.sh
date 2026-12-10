@@ -18,7 +18,8 @@
 # (as the stock script did) only adds up to a second of error per boot. Later in
 # the wake the server's time (tools/transmit_ip.py correct_clock) and the daily GPS
 # window (tools/gps_window.py) still correct a clock that came from LoRa or the RTC;
-# GPS also corrects network time that came from our own server ($TIME_FROM "api").
+# GPS also corrects network time that came from our own server ($TIME_FROM "api")
+# when a fix is more than a minute off it.
 # docs/TIME_SYNC.md has the whole picture.
 
 # include utilities script in same directory
@@ -100,7 +101,7 @@ if [[ -n "$net" ]]; then
   log "  Applying network time ($net_from) to system..."
   sudo date -u -s @$net_ts >/dev/null
   system_to_rtc
-  echo "$net_from" > $TIME_FROM  # first: GPS overrides network time from our server ("api") only
+  echo "$net_from" > $TIME_FROM  # before the source: gps_window reads the source, then this file
   echo network > $TIME_SOURCE   # tools/transmit_ip.py correct_clock and the GPS window skip then
   exit 0
 fi
