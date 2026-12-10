@@ -58,6 +58,7 @@ CODE_CONNECTION = {"18 98": "cellular", "18 99": "wifi", "18 9A": "auto"}
 WIFI_TAILSCALE_WAIT_S = 45
 RETRY_S = 300             # an unreachable session tries again this often
 REBOOT_AFTER = 3          # failed retries before one restart
+RESTART_TRIES = 2         # restart attempts a session, if one doesn't happen
 #: The one restart is tools/safe_restart.power_cycle (startup alarm, then halt),
 #: never a reboot: the Witty Pi cuts power when the Pi goes down, so a reboot
 #: leaves the unit off.
@@ -547,8 +548,9 @@ def _retry():
     The session survives the restart: tick() re-establishes it. The restart runs
     after the lock is released (it can take minutes: stopping ticktalk, the halt),
     so a start or stop from LoRa or the CLI isn't held up; "rebooted" is saved
-    first, so it happens once, and cleared again if the restart didn't happen
-    (the unit is still up), so a later retry tries again."""
+    first, so it happens once. A restart that didn't happen (the unit is still
+    up) goes back to connecting every RETRY_S, and is tried again after another
+    REBOOT_AFTER failed retries, at most RESTART_TRIES times a session."""
     with _Lock():
         state = load_state()
         if not state or not state.get("active") or state.get("tailscale"):
@@ -566,12 +568,19 @@ def _retry():
     if restart:
         log(f"still unreachable after {REBOOT_AFTER} retries: restarting")
         if not power_cycle():
-            # still up: let a later retry try the restart again
+            # still up: back to connecting; another restart only after REBOOT_AFTER
+            # more failed retries, and at most RESTART_TRIES in all
             with _Lock():
                 state = load_state()
                 if state and state.get("active"):
-                    state["rebooted"] = False
+                    state["restart_failures"] = state.get("restart_failures", 0) + 1
+                    if state["restart_failures"] < RESTART_TRIES:
+                        state["rebooted"] = False
+                    state["retries"] = 0
+                    state["last_try"] = time.time()
                     _write_json(STATE_FILE, state)
+                    log(f"restart failed ({state['restart_failures']} of {RESTART_TRIES}): "
+                        "staying up and connecting again")
         return None
     return state
 

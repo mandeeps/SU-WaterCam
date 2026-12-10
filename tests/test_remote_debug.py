@@ -619,7 +619,7 @@ def test_the_restart_waits_only_briefly_for_the_wittypi_daemon(node, monkeypatch
     assert asked == [rd.RESTART_READY_TIMEOUT_S]
 
 
-def test_a_failed_restart_is_tried_again_at_the_next_retry(node, monkeypatch):
+def test_a_failed_restart_goes_back_to_connecting_then_tries_again(node, monkeypatch):
     results = [False, True]
     calls = []
     monkeypatch.setattr(rd, "power_cycle", lambda: calls.append(1) or results.pop(0))
@@ -628,10 +628,25 @@ def test_a_failed_restart_is_tried_again_at_the_next_retry(node, monkeypatch):
         _rewind_last_try()
         rd.tick()
     assert len(calls) == 1 and not rd.load_state()["rebooted"]
+    for _ in range(5):                             # ticks with no retry due: nothing at all
+        rd.tick()
+    assert len(calls) == 1
+    connects = node.wifi.call_count
+    for _ in range(rd.REBOOT_AFTER):               # back to connecting, no restart yet
+        _rewind_last_try()
+        rd.tick()
+    assert len(calls) == 1 and node.wifi.call_count == connects + rd.REBOOT_AFTER
     _rewind_last_try()
     rd.tick()
     assert len(calls) == 2 and rd.load_state()["rebooted"]
-    for _ in range(2):
+
+
+def test_restart_attempts_are_capped(node, monkeypatch):
+    calls = []
+    monkeypatch.setattr(rd, "power_cycle", lambda: calls.append(1) or False)
+    rd.start(60, connection="wifi")
+    for _ in range(10 * (rd.REBOOT_AFTER + 1)):
         _rewind_last_try()
         rd.tick()
-    assert len(calls) == 2                         # it worked: no third try
+    assert len(calls) == rd.RESTART_TRIES
+    assert node.wifi.call_count >= 9 * rd.REBOOT_AFTER  # it kept trying to connect
