@@ -20,6 +20,12 @@ CLOCK_REFUSED = os.path.join(_REPO, "data", "clock_refused.json")
 #: /tmp/watercam-clock-checked does, so a /tmp that survives reboots is fine. A server time
 #: over 24 h off is then wrong: not applied, not saved for the next boot (PR #424 review)
 GPS_AGREED = "/tmp/watercam-gps-agreed"
+#: A server offset GPS showed to be wrong (it agreed with the clock, or stepped a server-set clock
+#: back), remembered for VETO_MAX_AGE_S so the same wrong offset isn't applied at every boot
+#: (the clock would flip each boot: server steps it, GPS steps it back; PR #424 review)
+CLOCK_VETOED = os.path.join(_REPO, "data", "clock_vetoed.json")
+VETO_MAX_AGE_S = 3 * 86400
+VETO_AGREE_S = 60
 WAIT_S = 30
 
 
@@ -31,8 +37,14 @@ def held(who: str = "clock step", wait_s: float = WAIT_S):
     got = False
     why = "not had within %.0f s" % wait_s
     try:
-        # Read-only is enough for flock, so a lock file root created first (mode 644) still works
-        f = os.fdopen(os.open(LOCK_FILE, os.O_RDONLY | os.O_CREAT, 0o666), "r")
+        # Read-only is enough for flock, so a lock file root created first (mode 644) still
+        # works; created only when missing (an O_CREAT open of another user's file in the
+        # sticky /tmp is refused under fs.protected_regular)
+        try:
+            fd = os.open(LOCK_FILE, os.O_RDONLY)
+        except FileNotFoundError:
+            fd = os.open(LOCK_FILE, os.O_RDONLY | os.O_CREAT, 0o666)
+        f = os.fdopen(fd, "r")
         end = time.monotonic() + wait_s
         while True:
             try:
@@ -86,4 +98,28 @@ def gps_agreed_this_boot() -> bool:
         with open(GPS_AGREED) as f:
             return bool(boot) and f.read().strip() == boot
     except OSError:
+        return False
+
+
+def save_veto(offset: float) -> None:
+    """GPS showed a server offset (server minus the right time) to be wrong."""
+    import json
+    try:
+        tmp = CLOCK_VETOED + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump({"offset": round(offset, 3), "t": int(time.time())}, f)
+        os.replace(tmp, CLOCK_VETOED)
+    except OSError as exc:
+        logger.warning("vetoed server offset not saved: %s", exc)
+
+
+def vetoed(offset: float) -> bool:
+    """`offset` matches a server offset GPS showed to be wrong in the last VETO_MAX_AGE_S."""
+    import json
+    try:
+        with open(CLOCK_VETOED) as f:
+            saved = json.load(f)
+        age = time.time() - float(saved["t"])
+        return 0 <= age <= VETO_MAX_AGE_S and abs(float(saved["offset"]) - offset) <= VETO_AGREE_S
+    except (OSError, ValueError, TypeError, KeyError):
         return False

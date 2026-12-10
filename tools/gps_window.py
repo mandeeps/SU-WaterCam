@@ -317,6 +317,10 @@ def _set_clock_from(packet) -> None:
             if r.returncode == 0:
                 event["applied"] = True
                 clock_lock.mark_gps_agreed()
+                if from_server:
+                    # The server's offset (its clock minus the fix's) was wrong: overruled for
+                    # 3 days, or the next boot's server time would step it back (PR #424 review)
+                    clock_lock.save_veto(-offset)
                 clock_lock.clear_refused(CLOCK_REFUSED)    # a refused server time is moot now;
                 # a failed step keeps it, so the next boot can still confirm it
                 print(f"🕒 Clock set from GPS ({int(offset):+d} s)")

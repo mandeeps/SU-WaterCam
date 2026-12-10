@@ -97,9 +97,16 @@ clock could not recover. Network time from the public servers (certificates
 checked) is kept, and so is network time when the file is missing (a syncTime.sh
 older than this rule, until `install_system.py --apply` runs). A fix that agrees
 with the clock, or sets it, is marked for this boot (`/tmp/watercam-gps-agreed`,
-holding the boot id); a server time over 24 h off is then wrong whatever backs it,
-so it is neither applied nor saved for the next boot. The public time check runs
-outside the clock lock, so the mark is checked again under it, both before a
+holding the boot id); a server time more than a minute off is then wrong whatever
+backs it, so it is neither applied nor saved for the next boot (within a minute the
+server's millisecond time is finer than a fix's whole seconds). GPS remembers an
+offset it showed wrong, by agreeing with the clock or by stepping a server-set
+clock back, for 3 days (`data/clock_vetoed.json`), and the same offset is refused
+at later boots too; otherwise a server wrong by whole days, with public time
+unreachable, would step the clock at every boot and GPS would step it back. A
+clock set from LoRa time this boot (the LoRa network server's time, independent
+of ours) likewise refuses a server time over 24 h off. The public time check runs
+outside the clock lock, so these are checked again under it, both before a
 refusal is saved and before a backed step is applied.
 
 Not covered: a server whose own clock is wrong passes the whole-day and two-boot

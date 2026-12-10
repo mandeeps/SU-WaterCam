@@ -601,6 +601,14 @@ def test_a_fix_far_off_network_time_from_our_server_wins(monkeypatch, tmp_path):
     assert _fix_against(monkeypatch, tmp_path, "network", "api", 25 * 3600) == (True, True)
 
 
+def test_a_fix_that_steps_a_server_set_clock_back_overrules_its_offset(monkeypatch, tmp_path):
+    # User 12-10 (PR #424 review): the next boots' same server time must not step it again
+    from tools import clock_lock
+    assert _fix_against(monkeypatch, tmp_path, "server", None, -2 * 86400) == (True, True)
+    monkeypatch.setattr(clock_lock.time, "time", lambda: 2_000_000_000.0)
+    assert clock_lock.vetoed(2 * 86400 + 30) and not clock_lock.vetoed(-2 * 86400)
+
+
 def test_a_fix_far_off_public_network_time_is_left(monkeypatch, tmp_path):
     assert _fix_against(monkeypatch, tmp_path, "network", "www.google.com", 25 * 3600) == (False, False)
 
