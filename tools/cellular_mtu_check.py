@@ -80,6 +80,12 @@ TRANSFER_MAX_S = 60
 UPLOAD_PIECE = 8192
 #: How long the job waits for the server after Tailscale (re)starts
 SERVER_WAIT_S = 60
+#: Tailscale must be running again this soon after its restart, or the size fails: at a
+#: size the path can't carry, its own connections stall (005 at 1440 took 42 s,
+#: 2026-12-10; at 1430 and below, about 2 s)
+RECONNECT_S = 30
+#: What Probe.reconnect returns
+RECONNECTED, RESTART_FAILED, NOT_RUNNING = "running", "restart failed", "not running"
 #: How long the job waits for the operator's confirm at the chosen size
 CONFIRM_WINDOW_S = 300
 #: Wi-Fi comes back by itself this long after the job starts (the safety timer) ...
@@ -376,7 +382,7 @@ class Probe:
     """What the sweep does on the unit. Tests replace it; SystemProbe is the real one."""
 
     def set_mtu(self, size: int) -> bool: raise NotImplementedError
-    def reconnect(self) -> bool: raise NotImplementedError
+    def reconnect(self) -> str: raise NotImplementedError     # RECONNECTED, RESTART_FAILED or NOT_RUNNING
     def wait_server(self, timeout_s: float) -> bool: raise NotImplementedError
     def default_iface(self) -> str: raise NotImplementedError
     def server_path(self) -> Optional[Dict[str, Any]]: raise NotImplementedError
@@ -392,7 +398,10 @@ def check_size(probe: Probe, size: int) -> Dict[str, Any]:
     rec: Dict[str, Any] = {"size": size, "at": _now()}
     if not probe.set_mtu(size):
         return {**rec, "outcome": ERROR, "reason": f"could not set the link's MTU to {size}"}
-    if not probe.reconnect():
+    r = probe.reconnect()
+    if r == NOT_RUNNING:
+        return {**rec, "outcome": FAIL, "reason": f"Tailscale didn't connect within {RECONNECT_S} s at this size"}
+    if r != RECONNECTED:
         return {**rec, "outcome": ERROR, "reason": "could not restart Tailscale"}
     if not probe.wait_server(SERVER_WAIT_S):
         return {**rec, "outcome": FAIL, "reason": "the server didn't answer over Tailscale"}
@@ -678,19 +687,19 @@ class SystemProbe(Probe):
         from tools.transmit_ip import set_link_mtu, link_mtu
         return set_link_mtu(self.iface, size) and link_mtu(self.iface) == size
 
-    def reconnect(self) -> bool:
+    def reconnect(self) -> str:
         _run(["ip", "route", "flush", "cache"], timeout=15)     # no path MTU learned at another size
         if _run(["sudo", "-n", "systemctl", "restart", "tailscaled"], timeout=60).returncode != 0:
-            return False
-        end = time.monotonic() + 30
+            return RESTART_FAILED
+        end = time.monotonic() + RECONNECT_S
         while time.monotonic() < end:
             try:
                 if _tailscale_status().get("BackendState") == "Running":
-                    return True
+                    return RECONNECTED
             except ValueError:
                 pass
             time.sleep(2)
-        return False
+        return NOT_RUNNING
 
     def wait_server(self, timeout_s: float) -> bool:
         return self.tx.wait_reachable(timeout_s)
@@ -926,7 +935,7 @@ def run_job(job: str, unit: str, probe_factory: Callable[[Any], Probe] = SystemP
 def check_size_setup_only(probe: Probe, size: int) -> Dict[str, Any]:
     """Put the link back at the chosen size for the confirm: set it, reopen the
     relay connection, and check it announced the size. No transfer."""
-    if not probe.set_mtu(size) or not probe.reconnect():
+    if not probe.set_mtu(size) or probe.reconnect() != RECONNECTED:
         return {"outcome": ERROR, "reason": f"couldn't set {size}"}
     if not probe.wait_server(SERVER_WAIT_S):
         return {"outcome": FAIL, "reason": "the server didn't answer"}

@@ -35,7 +35,11 @@ class FakeProbe(m.Probe):
 
     def reconnect(self):
         self.reconnects += 1
-        return True
+        if self.current == "slow":
+            return m.NOT_RUNNING
+        if self.current == "norestart":
+            return m.RESTART_FAILED
+        return m.RECONNECTED
 
     def wait_server(self, timeout_s):
         return True
@@ -79,6 +83,25 @@ def test_untested_twice_stops_without_a_third_try():
     s = m.sweep(FakeProbe(limit=1460, script={1420: ["advmss", "advmss", "pass"]}))
     assert (s.best, s.complete) == (1400, False)
     assert len([r for r in s.records if r["size"] == 1420]) == 2
+
+
+def test_tailscale_slow_to_connect_at_a_size_fails_that_size():
+    """005, 2026-12-10: at 1440 Tailscale took 42 s to run again; that is the size failing."""
+    s = m.sweep(FakeProbe(limit=1460, script={1440: ["slow", "slow"]}))
+    assert (s.best, s.complete) == (1430, True) and "didn't connect" in s.stop
+    s = m.sweep(FakeProbe(limit=1460, script={1440: ["slow", "pass"]}))
+    assert s.best == 1460
+
+
+def test_a_restart_that_fails_is_an_error_not_a_size_verdict():
+    s = m.sweep(FakeProbe(limit=1460, script={1440: ["norestart"]}))
+    assert (s.best, s.complete) == (1430, False) and s.records[-1]["outcome"] == m.ERROR
+
+
+def test_the_confirm_setup_needs_tailscale_running():
+    p = FakeProbe(limit=1460, script={1430: ["slow"]})
+    assert m.check_size_setup_only(p, 1430)["outcome"] == m.ERROR
+    assert m.check_size_setup_only(FakeProbe(limit=1460), 1430)["outcome"] == m.PASS
 
 
 def test_a_single_failure_gets_a_second_try():
