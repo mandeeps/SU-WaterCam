@@ -147,8 +147,9 @@ EEPROM-backed): after an extension, or after a schedule or emergency-off command
 them. A unit without a `schedule.wpi` (bench, parked) keeps the shutdown alarm cleared, as
 before: a cut there would leave no startup alarm. If the RTC can't be read, the shutdown
 alarm is cleared instead. In emergency mode the startup alarm (the next capture) is left
-alone. An alarm is written day 0 first and its day last, so it never passes through "now"
-while its registers change (the firmware fires an alarm 0-1 s after its time).
+alone. An alarm is written day 0 first and its day last, so it practically never passes
+through "now" while its registers change (the firmware fires an alarm 0-1 s after its time;
+the one remaining case is a half-written 23:59:59 on day 0 at 00:00:00 on the 1st).
 Known limits: after a clock step, `ensure_next_wake` (re-arming after the step) pulls the
 startup alarm to the next slot, which can be before the backstop; the next tick (within 30 s)
 moves it back. A start from the command line during a restart attempt moves the restart's

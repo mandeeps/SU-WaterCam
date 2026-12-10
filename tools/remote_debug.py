@@ -195,11 +195,8 @@ def _sync_end(state):
         _set_end(state, left)
         return left
     _cap_start(state, up, boot)
-    cap = state["start_uptime"] + MAX_MINUTES * 60 - up
-    if left > cap:
-        log(f"session capped at {MAX_MINUTES} min from its start in this boot")
-        state["until"], left = time.time() + cap, cap
-    return left
+    # the cap bounds the time left only: "until" stays, the clock may still be wrong
+    return min(left, state["start_uptime"] + MAX_MINUTES * 60 - up)
 
 
 def _boot_id():
