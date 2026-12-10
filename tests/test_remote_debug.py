@@ -595,3 +595,25 @@ def test_session_usb_holder_lasts_until_the_session_ends(node, monkeypatch):
     st = rd.start(120, source="lora")                # extended
     with open(path) as f:
         assert f.read() == f"until {st['until'] + rd.UNTIL_SLACK_S:.0f}"
+
+
+def test_the_restart_runs_after_the_session_lock_is_released(node, monkeypatch):
+    seen = []
+    def power_cycle():
+        with rd._Lock(blocking=False) as got:
+            seen.append(got)
+        return True
+    monkeypatch.setattr(rd, "power_cycle", power_cycle)
+    rd.start(60, connection="wifi")
+    for _ in range(rd.REBOOT_AFTER + 1):
+        _rewind_last_try()
+        rd.tick()
+    assert seen == [True] and rd.load_state()["rebooted"]
+
+
+def test_the_restart_waits_only_briefly_for_the_wittypi_daemon(node, monkeypatch):
+    from tools import safe_restart as sr
+    asked = []
+    monkeypatch.setattr(sr, "_daemon_ready", lambda timeout_s=0: asked.append(timeout_s) or False)
+    rd.power_cycle()
+    assert asked == [rd.RESTART_READY_TIMEOUT_S]

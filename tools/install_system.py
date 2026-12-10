@@ -185,6 +185,12 @@ GPSD_DEFAULTS = "/etc/default/gpsd"
 BASHRC = "/etc/bash.bashrc"
 NO_REBOOT_GUARD = "/etc/profile.d/hazmapper-no-reboot.sh"
 BASHRC_LINE = f"[ -r {NO_REBOOT_GUARD} ] && . {NO_REBOOT_GUARD}  # HazMapper: no reboots (Witty Pi)"
+#: Masked, so systemd refuses a reboot however it is asked for (the reboot
+#: command, systemctl, shutdown, a script, an apt hook): it leaves a Witty Pi unit off.
+#: Halting (poweroff.target, halt.target) is not affected; reboot -f, which skips
+#: systemd, is. ctrl-alt-del.target is left out: it is an alias of reboot.target,
+#: which systemctl may refuse to mask by its alias name.
+NO_REBOOT_TARGETS = ("reboot.target", "kexec.target", "soft-reboot.target")
 TAILSCALED_DEFAULTS = "/etc/default/tailscaled"
 TAILSCALED_NO_LOGS = "--no-logs-no-support"
 
@@ -321,6 +327,7 @@ class Installer:
         self.plan_retired()
         self.plan_wittypi_patch()
         self.plan_units()
+        self.plan_no_reboot_targets()
         self.plan_deployment_units()
         return self.actions
 
@@ -563,6 +570,16 @@ class Installer:
                      "--confirm-firewall from a new SSH session", run=self.load_firewall, tags=("firewall_load",))
         else:
             self.add("enable", fw, "enabled")
+
+    def plan_no_reboot_targets(self) -> None:
+        for unit in NO_REBOOT_TARGETS:
+            state = self.unit_state(unit)
+            if state in ("masked", "not-found"):     # not-found: this systemd has no such target
+                self.add("enable", unit, state)
+                continue
+            self.add("enable", unit, f"{state}: mask it (a reboot leaves a Witty Pi unit off)",
+                     run=lambda unit=unit: self.check(["systemctl", "mask", unit], f"mask {unit}"),
+                     tags=("mask",))
 
     def load_firewall(self) -> None:
         """Load the rules for a trial: started, NOT enabled, with a rollback armed.

@@ -39,7 +39,8 @@ def _halts(ev):
 
 def test_stops_ticktalk_arms_on_the_rtc_then_halts(events):
     assert sr.power_cycle(run=_runner(events), log=lambda m: None)
-    assert events == [("run", STOP), ("arm", RTC + 180), ("run", HALT)]
+    actions = [e for e in events if not (e[0] == "run" and "is-active" in e[1])]
+    assert actions == [("run", STOP), ("arm", RTC + 180), ("run", HALT)]
 
 
 def test_delay_has_a_floor(events):
@@ -142,3 +143,65 @@ def test_no_node_code_reboots():
                     if bad.search(line):
                         hits.append(f"{os.path.relpath(path, ROOT)}:{n}: {line.strip()}")
     assert not hits, hits
+
+
+def _systemd(ev, stop_rc, state_before="active", state_after="active", doas_rc=None):
+    """A fake runner for stop_ticktalk: is-active answers state_before, then state_after."""
+    states = [state_before]
+    def run(cmd, timeout=30):
+        ev.append(("run", tuple(cmd)))
+        if "is-active" in cmd:
+            return 0, (states.pop(0) if states else state_after)
+        if "stop" in cmd:
+            if cmd[0] == "doas" and doas_rc is not None:
+                return doas_rc, ""
+            return stop_rc, ""
+        return 0, ""
+    return run
+
+
+def _stops(ev):
+    return [e for e in ev if e[0] == "run" and "stop" in e[1]]
+
+
+def _starts(ev):
+    return [e for e in ev if e[0] == "run" and "start" in e[1]]
+
+
+def test_a_stop_that_times_out_is_not_repeated_and_ticktalk_is_started_again():
+    ev = []
+    assert not sr.stop_ticktalk(_systemd(ev, stop_rc=None), log=lambda m: None)
+    assert len(_stops(ev)) == 1                    # no sudo stop joining the same job
+    assert _starts(ev) == [("run", tuple(sr.START_TICKTALK_CMDS[0]))]
+
+
+def test_doas_refused_falls_back_to_sudo_stop():
+    ev = []
+    assert sr.stop_ticktalk(_systemd(ev, stop_rc=0, doas_rc=1), log=lambda m: None)
+    assert [e[1][0] for e in _stops(ev)] == ["doas", "sudo"] and _starts(ev) == []
+
+
+def test_a_stop_that_finished_late_counts():
+    ev = []
+    assert sr.stop_ticktalk(_systemd(ev, stop_rc=None, state_after="inactive"), log=lambda m: None)
+    assert _starts(ev) == []
+
+
+def test_ticktalk_not_running_before_is_not_started():
+    ev = []
+    assert not sr.stop_ticktalk(_systemd(ev, stop_rc=1, state_before="inactive", state_after="activating"),
+                                log=lambda m: None)
+    assert _starts(ev) == []
+
+
+def test_the_stop_waits_past_ticktalks_stop_timeout():
+    with open(os.path.join(ROOT, "config", "ticktalk.service")) as f:
+        m = re.search(r"^TimeoutStopSec=(\d+)$", f.read(), re.M)
+    assert m and sr.STOP_WAIT_S > int(m.group(1))
+
+
+def test_start_command_matches_the_doas_rule():
+    with open(os.path.join(ROOT, "config", "doas.conf")) as f:
+        rules = f.read()
+    assert ("permit nopass :pi as root cmd /usr/bin/systemctl args "
+            + " ".join(sr.START_TICKTALK_CMDS[0][2:])) in rules

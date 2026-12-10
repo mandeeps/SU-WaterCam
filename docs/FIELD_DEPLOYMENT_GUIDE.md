@@ -70,7 +70,11 @@ Never reboot a unit (`reboot`, `systemctl reboot`, `shutdown -r`): the Witty Pi
 cuts power when the Pi goes down, and nothing turns it on again, so the unit
 stays off until someone presses the button. Once `tools/install_system.py --apply`
 has run (1.3.1), interactive shells for pi and root refuse those commands
-(`/etc/profile.d/hazmapper-no-reboot.sh`, sourced from `/etc/bash.bashrc`).
+(`/etc/profile.d/hazmapper-no-reboot.sh`, sourced from `/etc/bash.bashrc`), and
+`reboot.target`, `kexec.target` and `soft-reboot.target` are masked, so systemd
+refuses a reboot however it is asked for (a script or a package's hook too).
+Halting is not affected. Anything that says "reboot to finish" (a kernel or
+firmware update) needs a halt and the button instead.
 To restart a unit you can't reach by hand, run
 `/home/pi/SU-WaterCam/venv/bin/python /home/pi/SU-WaterCam/tools/safe_restart.py`:
 it arms the Witty Pi startup alarm 3 minutes ahead, reads it back, then halts

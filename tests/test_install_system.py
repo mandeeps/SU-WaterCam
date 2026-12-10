@@ -15,7 +15,7 @@ from tools import install_system as ins  # noqa: E402
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 MUTATING = ("enable", "disable", "restart", "daemon-reload", "systemd-run", "udevadm", "runuser",
-            "fetch", "checkout", "pip", "modify")
+            "fetch", "checkout", "pip", "modify", "mask")
 
 
 class FakeRunner:
@@ -25,6 +25,7 @@ class FakeRunner:
         self.calls = []
         self.gsm_mtu = gsm_mtu  # the Quectel profile's gsm.mtu; None: no such profile
         self.enabled = set(enabled)
+        self.masked = set()
         self.doas_ok = doas_ok
         self.route = route
         self.inactive = {f"{ins.FIREWALL_ROLLBACK_UNIT}.timer"}
@@ -45,7 +46,10 @@ class FakeRunner:
         elif argv[:2] == ["nft", "-c"]:
             rc = 0 if self.nft_ok else 1
         if argv[:2] == ["systemctl", "is-enabled"]:
-            out = "enabled" if argv[2] in self.enabled else "disabled"
+            out = ("masked" if argv[2] in self.masked
+                   else "enabled" if argv[2] in self.enabled else "disabled")
+        elif argv[:2] == ["systemctl", "mask"]:
+            self.masked.add(argv[-1])
         elif argv[:2] == ["systemctl", "enable"]:
             self.enabled.add(argv[-1])
         elif argv[0] == "dpkg-query":
@@ -472,3 +476,20 @@ def test_cellular_mtu_uses_the_configured_connection(tmp_path):
     for bad in (5, "", "  ", None, ["Quectel"]):
         cfg.write_text(json.dumps({"ip_upload": {"cellular_connection": bad}}))
         assert ins.Installer(repo=str(repo), run=FakeRunner()).cellular_connection() == "Quectel", bad
+
+
+def test_reboot_targets_are_masked_once(root):
+    run = FakeRunner(enabled={"ticktalk.service"})
+    inst = plan(run)
+    for t in ins.NO_REBOOT_TARGETS:
+        (a,) = by_target(inst, t)
+        assert a.pending and "mask" in a.detail
+    inst.apply()
+    assert {tuple(c) for c in run.calls if c[:2] == ["systemctl", "mask"]} == \
+        {("systemctl", "mask", t) for t in ins.NO_REBOOT_TARGETS}
+    again = plan(run)
+    assert [a for a in again.actions if a.target in ins.NO_REBOOT_TARGETS and a.pending] == []
+
+
+def test_halt_targets_are_never_masked():
+    assert not {"poweroff.target", "halt.target", "shutdown.target"} & set(ins.NO_REBOOT_TARGETS)

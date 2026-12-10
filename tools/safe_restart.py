@@ -30,11 +30,16 @@ DELAY_S = 180
 MIN_DELAY_S = 180
 HALT_CMDS = (["doas", "/usr/sbin/shutdown", "-h", "now"],
              ["sudo", "-n", "/usr/sbin/shutdown", "-h", "now"])
-#: ticktalk is stopped before the alarm is armed: its stop has no TimeoutStopSec,
-#: and a slow stop during the halt would eat into the alarm's margin. Exactly the
-#: command config/doas.conf permits.
-STOP_TICKTALK_CMDS = (["doas", "/usr/bin/systemctl", "stop", "ticktalk.service"],
-                      ["sudo", "-n", "/usr/bin/systemctl", "stop", "ticktalk.service"])
+#: ticktalk is stopped before the alarm is armed, so a slow stop can't eat into the
+#: alarm's margin during the halt. Exactly the commands config/doas.conf permits.
+SYSTEMCTL = "/usr/bin/systemctl"
+STOP_TICKTALK_CMDS = (["doas", SYSTEMCTL, "stop", "ticktalk.service"],
+                      ["sudo", "-n", SYSTEMCTL, "stop", "ticktalk.service"])
+START_TICKTALK_CMDS = (["doas", SYSTEMCTL, "start", "ticktalk.service", "--no-block"],
+                       ["sudo", "-n", SYSTEMCTL, "start", "ticktalk.service", "--no-block"])
+#: ticktalk.service's TimeoutStopSec (60 s) plus some slack: by then systemd has
+#: killed it, so a stop that is still running has gone wrong
+STOP_WAIT_S = 90
 #: How long to wait for the Witty Pi daemon's SYS_UP right after a boot
 READY_TIMEOUT_S = 120
 
@@ -62,16 +67,41 @@ def _run(cmd, timeout=30):
         return None, str(e)
 
 
-def power_cycle(delay_s=DELAY_S, log=print, run=_run, ready=None):
+def _ticktalk_state(run):
+    return (run([SYSTEMCTL, "is-active", "ticktalk.service"], timeout=15)[1] or "").strip()
+
+
+def stop_ticktalk(run=_run, log=print):
+    """Stop ticktalk.service, once. True when it is stopped. If it can't be, and
+    it was running (or starting), start it again so the unit carries on with its
+    normal cycle instead of sitting idle."""
+    was_running = _ticktalk_state(run) in ("active", "activating", "reloading")
+    for cmd in STOP_TICKTALK_CMDS:
+        rc = run(cmd, timeout=STOP_WAIT_S)[0]
+        if rc == 0:
+            return True
+        if rc is None:
+            break       # timed out: the stop job still runs, a second command would only join it
+    if _ticktalk_state(run) in ("inactive", "failed"):
+        return True     # it finished stopping after all
+    if was_running:
+        log("could not stop ticktalk.service: starting it again")
+        for cmd in START_TICKTALK_CMDS:
+            if run(cmd)[0] == 0:
+                break
+    return False
+
+
+def power_cycle(delay_s=DELAY_S, log=print, run=_run, ready=None, ready_timeout_s=READY_TIMEOUT_S):
     """Check the Witty Pi daemon is up, stop ticktalk, arm the startup alarm
     delay_s ahead on the RTC (read back), halt. True if the halt was started;
     False (and the unit stays up) otherwise."""
     delay_s = max(MIN_DELAY_S, int(delay_s))
-    if not (ready or _daemon_ready)():
+    if not (ready() if ready else _daemon_ready(ready_timeout_s)):
         log("the Witty Pi daemon has not reported ready this boot (or the boot mark is "
             "missing): staying up instead of restarting")
         return False
-    if not any(run(cmd, timeout=120)[0] == 0 for cmd in STOP_TICKTALK_CMDS):
+    if not stop_ticktalk(run, log):
         log("could not stop ticktalk.service: staying up instead of restarting")
         return False
     try:
