@@ -69,6 +69,10 @@ LORA_STOPPED=0
 # A wake ends by asking for the power-off (call_shutdown, after its captures:
 # about 2 min in the field, longer with a bench schedule); this is only the cap
 MAX_S=${HELD_CAPTURE_MAX_S:-900}
+# Seconds since boot: the cap and the journal window must not follow the wall clock, which the
+# wake itself may step by a day or more (tools/transmit_ip.py correct_clock, #419)
+UPTIME=${HELD_CAPTURE_UPTIME:-/proc/uptime}
+mono() { local u; read -r u _ < "$UPTIME"; echo "${u%%.*}"; }
 
 mkdir -p "$OUT"
 exec >>"$OUT/runner.log" 2>&1
@@ -202,12 +206,16 @@ if ! grep -q probe "$TEST/doas.log" 2>/dev/null; then
 fi
 log "doas probe ok"
 
-t0=$(date '+%Y-%m-%d %H:%M:%S'); log "ticktalk start"
+# The journal from here on, by cursor: --since a wall-clock time misses or repeats lines once the
+# wake steps the clock (and the IP check below counts "IP uplink OK" lines)
+t0=$(date '+%Y-%m-%d %H:%M:%S')
+cursor=$(journalctl -n 0 --show-cursor --no-pager 2>/dev/null | sed -n 's/^-- cursor: //p' | tail -1)
+log "ticktalk start"
 systemctl start --no-block ticktalk
 sleep "${HELD_CAPTURE_SETTLE_S:-5}"
-end=$(( $(date +%s) + MAX_S ))
+end=$(( $(mono) + MAX_S ))
 ended() { grep -q "shutdown" "$TEST/doas.log" 2>/dev/null; }
-while systemctl is-active -q ticktalk && ! ended && [ "$(date +%s)" -lt "$end" ]; do sleep 1; done
+while systemctl is-active -q ticktalk && ! ended && [ "$(mono)" -lt "$end" ]; do sleep 1; done
 if ended; then
   # The wake asked for its power-off: its normal end. Let it finish writing.
   log "shutdown requested (intercepted)"
@@ -221,8 +229,9 @@ else
   STATUS=done; REASON=""
 fi
 log "ticktalk ended"
-journalctl -u ticktalk --since "$t0" --no-pager -o short-unix > "$OUT/wake.journal"
-journalctl -u lora_daemon --since "$t0" --no-pager -o short-unix > "$OUT/lora_daemon.journal"
+if [ -n "$cursor" ]; then since=(--after-cursor "$cursor"); else since=(--since "$t0"); fi
+journalctl -u ticktalk "${since[@]}" --no-pager -o short-unix > "$OUT/wake.journal"
+journalctl -u lora_daemon "${since[@]}" --no-pager -o short-unix > "$OUT/lora_daemon.journal"
 cp "$REPO/data/lora_last_sent.json" "$OUT/lora_last_sent.after" 2>/dev/null
 ls -d "$REPO"/images/2* 2>/dev/null | sort > "$OUT/images.after"
 comm -13 "$OUT/images.before" "$OUT/images.after" > "$OUT/captures.txt"
