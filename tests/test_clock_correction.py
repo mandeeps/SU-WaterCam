@@ -97,6 +97,7 @@ def _correct(result, now=2_000_000_000.0, returncodes=(0,)):
     codes = iter(returncodes)
     with patch("tools.transmit_ip.os.path.exists", side_effect=lambda p: p == transmit_ip.SET_CLOCK), \
          patch("tools.transmit_ip.time.time", return_value=now), \
+         patch("tools.transmit_ip.time.monotonic", return_value=500.0), \
          patch("tools.transmit_ip.subprocess.run",
                side_effect=lambda *a, **k: MagicMock(returncode=next(codes), stderr="", stdout="")) as run, \
          patch("tools.capture_time.mark_clock_verified"):
@@ -489,3 +490,47 @@ def test_a_saved_refusal_is_dropped_when_network_or_gps_set_the_clock(monkeypatc
     monkeypatch.setattr(transmit_ip, "_time_source", lambda: "network")
     assert _big(DAY + 3600, monkeypatch, boot="boot-2")[0] is None
     assert not (fresh_boot / "clock_refused.json").exists()
+
+
+def _stepped_during_public_time(monkeypatch, fresh_boot, write_source):
+    """A day-slow clock; while public time is asked (20 s, no answer) the clock steps a day
+    forward to the true time, by GPS (writing its time source) or otherwise."""
+    now, clock, mono = 2_000_000_000.0, [2_000_000_000.0], [500.0]
+
+    def public():
+        clock[0] += DAY + 20
+        mono[0] += 20
+        if write_source:
+            (fresh_boot / "time-source").write_text("gps")
+        return None
+    monkeypatch.setattr(transmit_ip, "_public_offset", public)
+    with patch("tools.transmit_ip.os.path.exists", side_effect=lambda p: p == transmit_ip.SET_CLOCK), \
+         patch("tools.transmit_ip.time.time", side_effect=lambda: clock[0]), \
+         patch("tools.transmit_ip.time.monotonic", side_effect=lambda: mono[0]), \
+         patch("tools.transmit_ip.subprocess.run",
+               return_value=MagicMock(returncode=0, stderr="", stdout="")) as run:
+        offset = transmit_ip.correct_clock({"server_time": f"{now + DAY + 0.5:.3f}", "rtt_s": 0,
+                                            "received_at": now})
+    return offset, [c[0][0][2] for c in run.call_args_list]
+
+
+def test_a_gps_step_while_public_time_is_asked_is_not_applied_again(monkeypatch, fresh_boot):
+    # Review of #424: the whole-day rule added +1 day to a clock GPS had just set right
+    offset, args = _stepped_during_public_time(monkeypatch, fresh_boot, write_source=True)
+    assert offset is None and args == []
+
+
+def test_the_target_is_the_servers_time_carried_by_the_monotonic_clock(monkeypatch, fresh_boot):
+    # Any other step meanwhile: the clock is set to the server's time now, not clock + offset
+    offset, args = _stepped_during_public_time(monkeypatch, fresh_boot, write_source=False)
+    assert offset == pytest.approx(DAY + 0.5)
+    assert args == [f"{2_000_000_000 + DAY + 20.5:.3f}"]
+
+
+def test_a_failed_helper_keeps_the_saved_refusal(monkeypatch, fresh_boot):
+    assert _big(DAY + 3600, monkeypatch, boot="boot-1")[0] is None
+    monkeypatch.setattr(transmit_ip, "_boot_id", lambda: "boot-2")
+    offset, _ = _correct({"server_time": f"{2_000_000_000 + DAY + 3600:.3f}", "rtt_s": 0},
+                         returncodes=(1,))
+    assert offset is None
+    assert (fresh_boot / "clock_refused.json").exists()        # boot 3 can still confirm it

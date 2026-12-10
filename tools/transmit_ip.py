@@ -1727,7 +1727,7 @@ def _large_offset_backed(offset: float, boot: str) -> Optional[str]:
 def server_time(uplink_result: Dict[str, Any]) -> Optional[float]:
     """The server's time when the reply arrived, or None.
 
-    X-Server-Time (Unix time in ms, stamped as the reply went out; API
+    X-Server-Time (Unix time in seconds with 3 decimals, stamped as the reply went out; API
     app/server_time.py) when the server sends it, else the Date header: whole
     seconds, floored, so +0.5 s on average (older servers). Plus the reply's way
     back: half the round trip, at most RETURN_LEG_MAX_S."""
@@ -1789,33 +1789,44 @@ def correct_clock(uplink_result: Dict[str, Any]) -> Optional[float]:
         return None
     # The clock when the reply arrived; whatever ran since is carried forward below
     offset = server - (result.get("received_at") or time.time())
+    # The server's time now, carried forward by the monotonic clock: GPS (its own thread) may
+    # step the system clock while public time is asked, and a target taken as clock + offset
+    # would then add the step twice
+    mono0, server_now = time.monotonic(), time.time() + offset
     if abs(offset) > MAX_CLOCK_STEP_S and not os.path.exists(RTC_UNTRUSTED) and time.time() >= CLOCK_FLOOR:
         backed = _large_offset_backed(offset, boot)
         if backed is None:
             return None
+        source = _time_source()
+        if source in ("network", "gps", "server"):
+            logger.warning("the clock was set from %s time while public time was asked: "
+                           "the server's time is not applied", source)
+            _clear_refused()
+            return None
         logger.warning("server time is %.1f h %s the clock, over %d h, but %s: applying it (#419)",
                        abs(offset) / 3600, "ahead of" if offset > 0 else "behind",
                        MAX_CLOCK_STEP_S // 3600, backed)
-        # Time spent asking is carried by the clock itself: offset stays clock-relative
-    _clear_refused()
     if abs(offset) <= CLOCK_TOLERANCE_S:
+        _clear_refused()
         from tools.capture_time import mark_clock_verified
         mark_clock_verified()      # the clock agrees with the server: later captures are fine
         return None
-    target = time.time() + offset
+    target = server_now + (time.monotonic() - mono0)
     try:
         r = subprocess.run(as_root(SET_CLOCK, f"{target:.3f}"), capture_output=True, text=True, timeout=30)
         if r.returncode == 2:
             # A helper from before fractional seconds (not yet reinstalled): whole seconds
-            target = time.time() + offset
+            target = server_now + (time.monotonic() - mono0)
             r = subprocess.run(as_root(SET_CLOCK, str(int(round(target)))),
                                capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError) as exc:
         logger.warning("clock correction failed: %s", exc)
         return None
     if r.returncode != 0:
+        # A saved refusal stays, so the next boot can still confirm it
         logger.warning("clock correction failed: %s", (r.stderr or r.stdout).strip())
         return None
+    _clear_refused()
     logger.warning("clock was %.2f s %s the server's; corrected (system and RTC)",
                    abs(offset), "behind" if offset > 0 else "ahead of")
     if abs(offset) > CLOCK_AGREE_S:

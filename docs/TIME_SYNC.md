@@ -69,9 +69,14 @@ when something backs it, in this order (`correct_clock` in `tools/transmit_ip.py
 Public time is read with the certificate chain and name checked but not the
 certificates' dates, which a clock days off would misjudge. After any correction
 over a minute, by the server's time or by GPS, the Witty Pi alarms are fixed at
-once, not only at shutdown (`ensure_next_wake.rearm_after_step`): both alarms,
-armed on the old clock, move by the same step, then the startup is checked
-against the schedule as at shutdown, keeping the shutdown alarm.
+once, not only at shutdown (`ensure_next_wake.rearm_after_step`). The shutdown
+alarm, armed on the old clock, moves by the same step, first. A startup alarm
+counted from "now" (an emergency, fallback or recovery wake) moves by the step
+too; one on a schedule slot stays, since a slot is a wall-clock time. Then the
+startup is checked against the schedule as at shutdown, keeping the shutdown alarm.
+The server's time is carried forward by the monotonic clock while public time is
+asked, and it is not applied if GPS or network time set the clock meanwhile, so a
+step is never applied twice.
 
 The GPS window also comes due when the last fix lies more than 5 minutes in the
 future, since the clock must then be wrong (`tools/gps_window.py`). A fix more
