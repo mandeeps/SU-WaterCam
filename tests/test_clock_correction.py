@@ -637,3 +637,42 @@ def test_a_gps_agreement_during_the_public_time_check_stops_the_save(monkeypatch
     monkeypatch.setattr(transmit_ip, "_public_offset", public_while_gps_agrees)
     assert _correct({"server_time": f"{2_000_000_000.0 + DAY + 3600:.3f}", "rtt_s": 0})[0] is None
     assert not (fresh_boot / "clock_refused.json").exists()
+
+
+def _gps_agrees_during_public_check(monkeypatch):
+    from tools import clock_lock
+    monkeypatch.setattr(clock_lock, "boot_id", lambda: "boot-1")
+
+    def public_while_gps_agrees():
+        clock_lock.mark_gps_agreed()
+        return None
+    monkeypatch.setattr(transmit_ip, "_boot_id", lambda: "boot-1")
+    monkeypatch.setattr(transmit_ip, "_public_offset", public_while_gps_agrees)
+
+
+def test_a_gps_agreement_during_the_check_stops_a_whole_day_step(monkeypatch, fresh_boot):
+    # Review of f1a8dde: the backed paths were not checked again under the lock
+    _gps_agrees_during_public_check(monkeypatch)
+    offset, args = _correct({"server_time": f"{2_000_000_000.0 + DAY + 0.5:.3f}", "rtt_s": 0})
+    assert offset is None and args == []
+
+
+def test_a_gps_agreement_during_the_check_stops_a_confirmed_step(monkeypatch, fresh_boot):
+    import json
+    refused = fresh_boot / "clock_refused.json"
+    refused.write_text(json.dumps({"boot": "boot-0", "offset": DAY + 3600, "t": 2_000_000_000 - 3600}))
+    _gps_agrees_during_public_check(monkeypatch)
+    offset, args = _correct({"server_time": f"{2_000_000_000.0 + DAY + 3600:.3f}", "rtt_s": 0})
+    assert offset is None and args == [] and not refused.exists()
+
+
+def test_a_gps_agreement_this_boot_clears_an_earlier_refusal(monkeypatch, fresh_boot):
+    # Review of f1a8dde: the clear in the first check was untested
+    import json
+    from tools import clock_lock
+    refused = fresh_boot / "clock_refused.json"
+    refused.write_text(json.dumps({"boot": "boot-0", "offset": DAY + 3600, "t": 2_000_000_000 - 3600}))
+    monkeypatch.setattr(clock_lock, "boot_id", lambda: "boot-1")
+    clock_lock.mark_gps_agreed()
+    assert _big(DAY + 3600, monkeypatch)[0] is None
+    assert not refused.exists()

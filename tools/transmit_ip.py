@@ -1847,6 +1847,13 @@ def correct_clock(uplink_result: Dict[str, Any]) -> Optional[float]:
                            source)
             _clear_refused()
             return None
+        if big and clock_lock.gps_agreed_this_boot():
+            # GPS agreed while the backing was checked (public time can take 20 s, outside
+            # the lock): the clock is right, whatever backed the server's time (PR #424 review)
+            logger.warning("server time is %.1f h off the clock, but a GPS fix agreed with the clock "
+                           "this boot: the server's time is wrong; not applied", abs(offset) / 3600)
+            _clear_refused()
+            return None
         if big:
             logger.warning("server time is %.1f h %s the clock, over %d h, but %s: applying it (#419)",
                            abs(offset) / 3600, "ahead of" if offset > 0 else "behind",

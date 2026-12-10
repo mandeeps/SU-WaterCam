@@ -267,9 +267,10 @@ def _wait_for_fix(timeout_s: float) -> Optional[dict]:
 
 
 def _set_clock_from(packet) -> None:
-    """Set the clock from the fix unless network time or GPS set it this boot, or the
-    server's time did and the fix agrees with it within a minute: a clock from LoRa
-    time or the RTC is corrected when it is 2 s or more off (docs/TIME_SYNC.md).
+    """Set the clock from the fix unless public network time or GPS set it this boot, or
+    the server's time (or network time from our own server) did and the fix agrees with
+    it within a minute: a clock from LoRa time or the RTC is corrected when it is 2 s or
+    more off (docs/TIME_SYNC.md).
 
     Either way the fix's offset goes into the time sync log, next to LoRa time's
     (tools/lora_time.py), to compare the two on the same unit (docs/TIME_SYNC.md)."""

@@ -19,7 +19,7 @@ to IP time; no setting is needed for that.
 | Every boot, +30 s | **Network time**: the API server's time (tailnet or https; its `X-Server-Time` header, seconds to the millisecond), or public https servers' `Date` header when it is down. Replaces LoRa time only when they disagree by more than 2 s | about 0.1 s (API), 0.5 s (`Date`) | `config/wittypi/syncTime.sh`, `network_time.py` |
 | Then, with neither | **GPS time**, if the modem already has power; otherwise a late LoRa answer, waited for up to 60 s | better than 0.1 s | `syncTime.sh`, `gps_time.py` |
 | After an IP upload, once per boot | The **server's** time in the reply (`X-Server-Time`, else `Date`), unless network or GPS time set the clock this boot; it replaces LoRa time or the RTC when more than 2 s off, set to the millisecond | 0.1-0.3 s over cellular (1 s with `Date` only) | `tools/transmit_ip.py` `correct_clock` |
-| The daily GPS window | **GPS time** from the fix, unless network, GPS or server time set the clock this boot; it replaces LoRa time or the RTC when 2 s or more off | better than 0.1 s | `tools/gps_window.py` |
+| The daily GPS window | **GPS time** from the fix, unless public network time or GPS set the clock this boot, or server time (or network time from our own server) did and the fix is within a minute of it; it replaces LoRa time or the RTC when 2 s or more off | better than 0.1 s | `tools/gps_window.py` |
 
 LoRa time usually answers within `syncTime.sh`'s 30 s wait (the mDot stays
 joined between wakes), so on most boots the clock is right before the first
@@ -94,11 +94,13 @@ server (syncTime.sh records where network time came from in
 `/run/watercam-time-from`): after a wrong server step the next boot's network
 time asks the same server and agrees with the wrong clock, so without this the
 clock could not recover. Network time from the public servers (certificates
-checked) is kept. A fix that agrees with the clock, or sets it, is marked for this
-boot (`/tmp/watercam-gps-agreed`, holding the boot id); a server time over 24 h
-off is then wrong whatever backs it, so it is neither applied nor saved for the
-next boot. The mark is re-checked under the clock lock just before a refusal is
-saved, since the public time check runs outside the lock.
+checked) is kept, and so is network time when the file is missing (a syncTime.sh
+older than this rule, until `install_system.py --apply` runs). A fix that agrees
+with the clock, or sets it, is marked for this boot (`/tmp/watercam-gps-agreed`,
+holding the boot id); a server time over 24 h off is then wrong whatever backs it,
+so it is neither applied nor saved for the next boot. The public time check runs
+outside the clock lock, so the mark is checked again under it, both before a
+refusal is saved and before a backed step is applied.
 
 Not covered: a server whose own clock is wrong passes the whole-day and two-boot
 rules whenever the public servers can't be reached (the API serves its clock
