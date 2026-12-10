@@ -71,7 +71,8 @@ REQUEST_FILE = os.path.join(_REPO, "data", "gps_request.json")
 ATTEMPT_FILE = os.path.join(_REPO, "data", "gps_window_attempt.json")
 TIME_SOURCE = "/run/watercam-time-source"
 SET_CLOCK = "/usr/local/sbin/watercam-set-clock"
-# A server time refused as over 24 h off (tools/transmit_ip.py); cleared once GPS sets the clock
+# A server time refused as over 24 h off (tools/transmit_ip.py); cleared once a fix agrees with
+# the clock or GPS sets it
 from tools.clock_lock import CLOCK_REFUSED   # noqa: E402
 #: Once per boot: a second start_if_due() in the same boot (a knock seen later) runs only if this is absent.
 #: It also holds the window's deadline and, once it ends, done: wait_until_done() reads it,
@@ -290,17 +291,18 @@ def _set_clock_from(packet) -> None:
             except OSError:
                 source = ""
             event.update(offset_s=round(offset, 3), clock_from=source or "rtc")
-            # A fix answers a refused server time either way: it steps the clock, or it agrees
-            # with it and the refused offset was wrong. Kept, a wrong server's same offset at
-            # the next boot would be "confirmed" (PR #424 review)
-            clock_lock.clear_refused(CLOCK_REFUSED)
             # The server's time is set to the millisecond and wins over a fix's whole seconds;
             # a fix more than a minute off it means the server's time was wrong (#419)
             if source in ("network", "gps") or (source == "server" and abs(offset) <= 60) or abs(offset) < 2:
+                # The clock is right, so a refused server offset was wrong: kept, a wrong
+                # server's same offset at the next boot would be "confirmed" (PR #424 review)
+                clock_lock.clear_refused(CLOCK_REFUSED)
                 return
             r = subprocess.run(as_root(SET_CLOCK, str(int(ts)), "gps"), capture_output=True, text=True, timeout=15)
             if r.returncode == 0:
                 event["applied"] = True
+                clock_lock.clear_refused(CLOCK_REFUSED)    # a refused server time is moot now;
+                # a failed step keeps it, so the next boot can still confirm it
                 print(f"🕒 Clock set from GPS ({int(offset):+d} s)")
                 if abs(offset) > 60:
                     try:
