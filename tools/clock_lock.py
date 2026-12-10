@@ -31,7 +31,8 @@ def held(who: str = "clock step", wait_s: float = WAIT_S):
     got = False
     why = "not had within %.0f s" % wait_s
     try:
-        f = open(LOCK_FILE, "a")
+        # Read-only is enough for flock, so a lock file root created first (mode 644) still works
+        f = os.fdopen(os.open(LOCK_FILE, os.O_RDONLY | os.O_CREAT, 0o666), "r")
         end = time.monotonic() + wait_s
         while True:
             try:

@@ -1859,11 +1859,15 @@ def correct_clock(uplink_result: Dict[str, Any]) -> Optional[float]:
                            abs(offset) / 3600, "ahead of" if offset > 0 else "behind",
                            MAX_CLOCK_STEP_S // 3600, backed)
         target = server_now + (time.monotonic() - mono0)
+        # The step actually made: the alarms move by this, not by `offset`, which was measured
+        # on the clock when the reply came (up to ~50 s earlier; PR #424 review)
+        step = target - time.time()
         try:
             r = subprocess.run(as_root(SET_CLOCK, f"{target:.3f}"), capture_output=True, text=True, timeout=30)
             if r.returncode == 2:
                 # A helper from before fractional seconds (not yet reinstalled): whole seconds
                 target = server_now + (time.monotonic() - mono0)
+                step = round(target) - time.time()
                 r = subprocess.run(as_root(SET_CLOCK, str(int(round(target)))),
                                    capture_output=True, text=True, timeout=30)
         except (OSError, subprocess.SubprocessError) as exc:
@@ -1876,8 +1880,8 @@ def correct_clock(uplink_result: Dict[str, Any]) -> Optional[float]:
         _clear_refused()
         logger.warning("clock was %.2f s %s the server's; corrected (system and RTC)",
                        abs(offset), "behind" if offset > 0 else "ahead of")
-        if abs(offset) > CLOCK_AGREE_S:
-            _rearm_next_wake(offset)
+        if abs(step) > CLOCK_AGREE_S:
+            _rearm_next_wake(step)
     return offset
 
 

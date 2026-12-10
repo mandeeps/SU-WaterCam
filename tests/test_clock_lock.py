@@ -33,3 +33,15 @@ def test_going_ahead_without_the_lock_is_logged(monkeypatch, tmp_path, caplog):
         with clock_lock.held("GPS", wait_s=0):
             pass
     assert "GPS: clock lock" in caplog.text and "going ahead without it" in caplog.text
+
+
+def test_a_read_only_lock_file_still_locks(tmp_path, monkeypatch):
+    # PR #424 review: a lock file root created first (644) gave pi EACCES on open("a")
+    import os
+    from tools import clock_lock
+    lock = tmp_path / "lock"
+    lock.write_text("")
+    os.chmod(lock, 0o444)
+    monkeypatch.setattr(clock_lock, "LOCK_FILE", str(lock))
+    with clock_lock.held("test") as got:
+        assert got is True

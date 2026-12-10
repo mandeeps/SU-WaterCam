@@ -689,3 +689,27 @@ def test_a_gps_agreement_during_the_check_stops_a_step_public_time_backs(monkeyp
     monkeypatch.setattr(transmit_ip, "_public_offset", public_agrees_while_gps_agrees)
     offset, args = _correct({"server_time": f"{2_000_000_000.0 + DAY + 3600:.3f}", "rtt_s": 0})
     assert offset is None and args == []
+
+
+def test_the_alarms_move_by_the_step_made_not_the_offset_measured(monkeypatch, fresh_boot):
+    # PR #424 review: the clock moved 0.5 s past the reply's offset, the alarms by the full day
+    # The reply came at 2e9 by the clock; another step then moved the clock a day before ours
+    monkeypatch.setattr(transmit_ip, "_public_offset", lambda: None)
+    monkeypatch.setattr(transmit_ip.time, "time", lambda: 2_000_000_000.0 + DAY)
+    monkeypatch.setattr(transmit_ip.time, "monotonic", lambda: 100.0)
+    with patch("tools.transmit_ip.os.path.exists", side_effect=lambda p: p == transmit_ip.SET_CLOCK), \
+         patch("tools.transmit_ip.subprocess.run", return_value=MagicMock(returncode=0)):
+        transmit_ip.correct_clock({"server_time": f"{2_000_000_000.0 + DAY + 0.5:.3f}",
+                                   "rtt_s": 0, "received_at": 2_000_000_000.0, "received_mono": 100.0})
+    assert REARMED == []            # the clock was already within 0.5 s: no alarm moves a day
+
+
+def test_a_gps_agreement_skips_the_public_time_check(monkeypatch, fresh_boot):
+    # PR #424 review: the first check was masked by the later ones; it saves the 20 s query
+    from tools import clock_lock
+    monkeypatch.setattr(clock_lock, "boot_id", lambda: "boot-1")
+    clock_lock.mark_gps_agreed()
+    asked = []
+    monkeypatch.setattr(transmit_ip, "_public_offset", lambda: asked.append(1))
+    _correct({"server_time": f"{2_000_000_000.0 + DAY + 3600:.3f}", "rtt_s": 0})
+    assert asked == []
