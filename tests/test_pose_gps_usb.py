@@ -556,6 +556,24 @@ def test_a_failed_gps_step_keeps_a_refused_server_time(monkeypatch, tmp_path):
     assert run.called and refused.exists()
 
 
+def test_a_gps_step_that_times_out_keeps_a_refused_server_time(monkeypatch, tmp_path):
+    # Review of 83dea2e: the raising path (helper timeout) was not pinned by a test
+    import subprocess
+    from datetime import datetime, timezone
+    (tmp_path / "src").write_text("")
+    monkeypatch.setattr(gps_window, "TIME_SOURCE", str(tmp_path / "src"))
+    refused = tmp_path / "clock_refused.json"
+    refused.write_text('{"boot": "b1", "offset": 129600.0, "t": 2000000000}')
+    monkeypatch.setattr(gps_window, "CLOCK_REFUSED", str(refused))
+    now = 2_000_000_000.0
+    packet = MagicMock(time=datetime.fromtimestamp(now + 129600, timezone.utc).isoformat())
+    with patch("tools.gps_window.time.time", return_value=now), \
+         patch("tools.gps_window.subprocess.run", side_effect=subprocess.TimeoutExpired("doas", 15)) as run, \
+         patch("tools.lora_time.log_event"):
+        gps_window._set_clock_from(packet)
+    assert run.called and refused.exists()
+
+
 def test_a_gps_step_waits_for_a_clock_step_in_progress(monkeypatch, tmp_path):
     # The server's step holds the lock; GPS reads the source only after it, and leaves a
     # server time that its fix agrees with

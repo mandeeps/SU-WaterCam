@@ -72,7 +72,7 @@ ATTEMPT_FILE = os.path.join(_REPO, "data", "gps_window_attempt.json")
 TIME_SOURCE = "/run/watercam-time-source"
 SET_CLOCK = "/usr/local/sbin/watercam-set-clock"
 # A server time refused as over 24 h off (tools/transmit_ip.py); cleared once a fix agrees with
-# the clock or GPS sets it
+# the clock, GPS sets it, or the clock was already set from network or GPS time
 from tools.clock_lock import CLOCK_REFUSED   # noqa: E402
 #: Once per boot: a second start_if_due() in the same boot (a knock seen later) runs only if this is absent.
 #: It also holds the window's deadline and, once it ends, done: wait_until_done() reads it,
