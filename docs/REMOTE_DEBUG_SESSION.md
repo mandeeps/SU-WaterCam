@@ -131,21 +131,28 @@ upload) can neither cut a session short nor stretch it. Every tick moves the wal
 `until`, which max_awake, the WiFi policy and the last-downlink check read, to now + the
 time left. A start or extension sets the end at most `MAX_MINUTES` (240) from now, and
 never more than 240 min after the session started in this boot. After a restart mid-session
-the time left comes from the wall-clock `until` (the uptime end belongs to the last boot)
-and is capped the same way.
+the uptime end belongs to the last boot, and the clock may not be set yet that soon after
+boot: for the rest of that boot the end follows the wall-clock `until`, as it did before,
+capped the same way, until a start or extension counts it by uptime again. A session started
+by the previous release is counted by uptime from its first tick in the same boot.
 
 **Alarms.** On a unit with a `schedule.wpi`, the session keeps a Witty Pi shutdown alarm at
 its end + 10 min (`ALARM2_SLACK_S`) instead of clearing it: if the Pi hangs or
 remote-debug.service dies, the Witty Pi still powers it off; the clean stop at the end
-normally comes first. The startup alarm is checked to be a schedule slot at least 2 min
-after that cut, and moved to the first such slot if it is unset or earlier. Both are timed
+normally comes first. The startup alarm is moved to the first schedule slot at least 2 min
+after that cut when it is unset or earlier than that; a later one is left as it is. Both are timed
 by the Witty Pi RTC's now + the time left, not the system clock, which can be a day off.
 Each tick only reads them and writes one only when it is off (the alarm registers are
 EEPROM-backed): after an extension, or after a schedule or emergency-off command re-armed
 them. A unit without a `schedule.wpi` (bench, parked) keeps the shutdown alarm cleared, as
 before: a cut there would leave no startup alarm. If the RTC can't be read, the shutdown
-alarm is cleared instead. During the session's one restart attempt the startup alarm is
-the restart's and is left alone.
+alarm is cleared instead. In emergency mode the startup alarm (the next capture) is left
+alone. An alarm is written day 0 first and its day last, so it never passes through "now"
+while its registers change (the firmware fires an alarm 0-1 s after its time).
+Known limits: after a clock step, `ensure_next_wake` (re-arming after the step) pulls the
+startup alarm to the next slot, which can be before the backstop; the next tick (within 30 s)
+moves it back. A start from the command line during a restart attempt moves the restart's
+startup alarm to the first slot after the session.
 
 **Operators:** a session that runs out cuts detached work too (and on a scheduled unit the
 backstop powers the Pi off 10 min later): extend the session before a long operation.
