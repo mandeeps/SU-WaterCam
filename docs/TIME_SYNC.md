@@ -112,12 +112,22 @@ independent of ours) likewise refuses a server time over 24 h off, while the RTC
 is trusted (the guard above). These refusals ask for a GPS fix. A clock that GPS
 or network time set while the server's time was checked refuses it too, with
 nothing remembered (the offset was measured on the clock before that step).
+The public time check runs outside the clock lock, so these are checked again
+under it, both before a refusal is saved and before a backed step is applied.
+
 Known limits: a veto is not renewed by the refusals it causes, so a server that
 stays wrong can win again after 3 days until GPS steps the clock back; public
 time that disagrees with the server refuses it without remembering; network time
-from our own server at boot is not checked against the veto. The public time check runs
-outside the clock lock, so these are checked again under it, both before a
-refusal is saved and before a backed step is applied.
+from our own server at boot is not checked against the veto; syncTime.sh steps the
+clock without the clock lock and without re-arming the alarms (#428), so a late
+LoRa answer that corrects the clock after the server's time was refused could make
+a later GPS fix turn that refusal into a veto of the server's right offset
+(unverified whether an upload can come back that early); the GPS-agreed mark is in
+/tmp like the other per-boot marks, so if root ever creates it (a manual root run)
+later marks by the service user fail and GPS agreement is ignored (logged); if the
+clock helper fails after setting the system clock (its RTC write fails), the step
+is neither marked, vetoed nor re-armed (the shutdown check still re-arms the
+startup alarm).
 
 Not covered: a server whose own clock is wrong passes the whole-day and two-boot
 rules whenever the public servers can't be reached (the API serves its clock
