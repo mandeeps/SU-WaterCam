@@ -1,0 +1,27 @@
+"""tools/clock_lock.py: one clock step at a time."""
+import threading
+
+from tools import clock_lock
+
+
+def test_a_second_holder_waits_and_gives_up_after_its_wait():
+    with clock_lock.held() as first:
+        assert first
+        got = []
+        t = threading.Thread(target=lambda: got.append(clock_lock.held(wait_s=0.3).__enter__()))
+        t.start()
+        t.join(3)
+        assert got == [False]                      # went ahead without it
+
+
+def test_the_lock_is_free_again_afterwards():
+    with clock_lock.held() as a:
+        assert a
+    with clock_lock.held(wait_s=0) as b:
+        assert b
+
+
+def test_an_unopenable_lock_file_does_not_block_the_step(monkeypatch, tmp_path):
+    monkeypatch.setattr(clock_lock, "LOCK_FILE", str(tmp_path / "missing-dir" / "lock"))
+    with clock_lock.held(wait_s=0) as got:
+        assert got is False

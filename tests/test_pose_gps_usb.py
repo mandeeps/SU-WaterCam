@@ -497,3 +497,47 @@ def test_a_knock_on_an_emergency_sleep_wake_still_gets_a_fix(monkeypatch, tmp_pa
 def test_a_server_request_on_an_emergency_sleep_wake_still_gets_a_fix(monkeypatch, tmp_path, cache):
     why, ran = _start(monkeypatch, tmp_path, sleeping=True, requested=True)
     assert why == ["requested by the server"] and len(ran) == 1
+
+
+def test_a_gps_step_clears_a_refused_server_time(monkeypatch, tmp_path):
+    # Review of 1d379aa: a refusal GPS had answered could still be "confirmed" at the next boot
+    from datetime import datetime, timezone
+    from tools import ensure_next_wake
+    (tmp_path / "src").write_text("")
+    monkeypatch.setattr(gps_window, "TIME_SOURCE", str(tmp_path / "src"))
+    refused = tmp_path / "clock_refused.json"
+    refused.write_text('{"boot": "b1", "offset": 90000.0}')
+    monkeypatch.setattr(gps_window, "CLOCK_REFUSED", str(refused))
+    monkeypatch.setattr(ensure_next_wake, "rearm_after_step", lambda off: None)
+    now = 2_000_000_000.0
+    packet = MagicMock(time=datetime.fromtimestamp(now + 3600, timezone.utc).isoformat())
+    with patch("tools.gps_window.time.time", return_value=now), \
+         patch("tools.gps_window.subprocess.run", return_value=MagicMock(returncode=0)), \
+         patch("tools.lora_time.log_event"):
+        gps_window._set_clock_from(packet)
+    assert not refused.exists()
+
+
+def test_a_gps_step_waits_for_a_clock_step_in_progress(monkeypatch, tmp_path):
+    # The server's step holds the lock; GPS reads the source only after it, and leaves a
+    # server time that its fix agrees with
+    import threading
+    from datetime import datetime, timezone
+    from tools import clock_lock
+    src = tmp_path / "src"
+    src.write_text("")
+    monkeypatch.setattr(gps_window, "TIME_SOURCE", str(src))
+    now = 2_000_000_000.0
+    packet = MagicMock(time=datetime.fromtimestamp(now + 30, timezone.utc).isoformat())
+    calls = []
+    with patch("tools.gps_window.time.time", return_value=now), \
+         patch("tools.gps_window.subprocess.run", side_effect=lambda *a, **k: calls.append(a) or MagicMock(returncode=0)), \
+         patch("tools.lora_time.log_event"):
+        with clock_lock.held():
+            worker = threading.Thread(target=gps_window._set_clock_from, args=(packet,))
+            worker.start()
+            worker.join(0.5)
+            assert worker.is_alive()
+            src.write_text("server")               # the server's step finished meanwhile
+        worker.join(5)
+    assert calls == []

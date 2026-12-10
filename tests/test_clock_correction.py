@@ -534,3 +534,41 @@ def test_a_failed_helper_keeps_the_saved_refusal(monkeypatch, fresh_boot):
                          returncodes=(1,))
     assert offset is None
     assert (fresh_boot / "clock_refused.json").exists()        # boot 3 can still confirm it
+
+
+def test_a_step_waits_for_a_gps_step_in_progress_and_then_leaves_it(monkeypatch, fresh_boot):
+    # Review of 1d379aa: GPS stepped between the source check and the helper; both re-armed
+    import threading
+    from tools import clock_lock
+    done = []
+    with clock_lock.held() as got:                 # GPS is mid-step: it holds the lock
+        assert got
+        worker = threading.Thread(target=lambda: done.append(_correct(_result(2_000_003_600))))
+        worker.start()
+        worker.join(0.5)
+        assert worker.is_alive()                   # waiting for the lock
+        (fresh_boot / "time-source").write_text("gps")    # the helper's last act, under the lock
+    worker.join(5)
+    offset, args = done[0]
+    assert offset is None and args == []
+    assert REARMED == []
+
+
+def test_a_step_between_the_reply_and_the_check_is_carried_by_the_monotonic_clock(monkeypatch):
+    # The reply came 30 s ago (monotonic) to a clock an hour slow; the wall clock has been
+    # stepped 30 min forward since, by something that wrote no time source
+    now = 2_000_000_000.0
+    at_reply = now - 30 - 1800
+    result = {"server_time": f"{at_reply + 3600:.3f}", "rtt_s": 0, "received_at": at_reply,
+              "received_mono": 470.0}
+    offset, args = _correct(result, now=now)                  # monotonic 500 in _correct
+    assert offset == pytest.approx(3600)                       # as measured at the reply
+    assert args == [f"{now + 1800:.3f}"]                       # the server's time now, not clock + offset
+
+
+def test_a_refusal_also_survives_a_failed_small_correction(monkeypatch, fresh_boot):
+    assert _big(DAY + 3600, monkeypatch, boot="boot-1")[0] is None
+    monkeypatch.setattr(transmit_ip, "_boot_id", lambda: "boot-2")
+    offset, _ = _correct({"server_time": f"{2_000_000_000 + 7200:.3f}", "rtt_s": 0}, returncodes=(1,))
+    assert offset is None
+    assert (fresh_boot / "clock_refused.json").exists()        # kept until a clock is actually set

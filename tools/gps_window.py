@@ -71,6 +71,8 @@ REQUEST_FILE = os.path.join(_REPO, "data", "gps_request.json")
 ATTEMPT_FILE = os.path.join(_REPO, "data", "gps_window_attempt.json")
 TIME_SOURCE = "/run/watercam-time-source"
 SET_CLOCK = "/usr/local/sbin/watercam-set-clock"
+# A server time refused as over 24 h off (tools/transmit_ip.py); cleared once GPS sets the clock
+CLOCK_REFUSED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "clock_refused.json")
 #: Once per boot: a second start_if_due() in the same boot (a knock seen later) runs only if this is absent.
 #: It also holds the window's deadline and, once it ends, done: wait_until_done() reads it,
 #: from whichever process calls shutdown.
@@ -275,29 +277,32 @@ def _set_clock_from(packet) -> None:
         ts = None
     if not ts:
         return
-    offset = ts - time.time()
+    from tools import clock_lock
+    event = {"t": int(time.time()), "source": "gps", "ok": True, "applied": False}
     try:
-        with open(TIME_SOURCE) as f:
-            source = f.read().strip()
-    except OSError:
-        source = ""
-    event = {"t": int(time.time()), "source": "gps", "ok": True, "offset_s": round(offset, 3),
-             "clock_from": source or "rtc", "applied": False}
-    try:
-        # The server's time is set to the millisecond and wins over a fix's whole seconds;
-        # a fix more than a minute off it means the server's time was wrong (#419)
-        if source in ("network", "gps") or (source == "server" and abs(offset) <= 60) or abs(offset) < 2:
-            return
-        r = subprocess.run(as_root(SET_CLOCK, str(int(ts)), "gps"), capture_output=True, text=True, timeout=15)
-        if r.returncode == 0:
-            event["applied"] = True
-            print(f"🕒 Clock set from GPS ({int(offset):+d} s)")
-            if abs(offset) > 60:
-                try:
-                    from tools import ensure_next_wake
-                    ensure_next_wake.rearm_after_step(offset)     # alarms armed on the old clock
-                except Exception as e:  # noqa: BLE001 - the shutdown hook tries again
-                    print(f"⚠️ Witty Pi alarms not re-armed after the GPS step: {e}")
+        with clock_lock.held():   # read, set and re-arm as one step, under correct_clock's lock too
+            offset = ts - time.time()
+            try:
+                with open(TIME_SOURCE) as f:
+                    source = f.read().strip()
+            except OSError:
+                source = ""
+            event.update(offset_s=round(offset, 3), clock_from=source or "rtc")
+            # The server's time is set to the millisecond and wins over a fix's whole seconds;
+            # a fix more than a minute off it means the server's time was wrong (#419)
+            if source in ("network", "gps") or (source == "server" and abs(offset) <= 60) or abs(offset) < 2:
+                return
+            r = subprocess.run(as_root(SET_CLOCK, str(int(ts)), "gps"), capture_output=True, text=True, timeout=15)
+            if r.returncode == 0:
+                event["applied"] = True
+                clock_lock.clear_refused(CLOCK_REFUSED)    # a refused server time is moot now
+                print(f"🕒 Clock set from GPS ({int(offset):+d} s)")
+                if abs(offset) > 60:
+                    try:
+                        from tools import ensure_next_wake
+                        ensure_next_wake.rearm_after_step(offset)     # alarms armed on the old clock
+                    except Exception as e:  # noqa: BLE001 - the shutdown hook tries again
+                        print(f"⚠️ Witty Pi alarms not re-armed after the GPS step: {e}")
     except (OSError, subprocess.SubprocessError) as e:
         print(f"⚠️ clock not set from GPS: {e}")
     finally:

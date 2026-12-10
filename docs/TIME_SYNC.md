@@ -74,9 +74,11 @@ alarm, armed on the old clock, moves by the same step, first. A startup alarm
 counted from "now" (an emergency, fallback or recovery wake) moves by the step
 too; one on a schedule slot stays, since a slot is a wall-clock time. Then the
 startup is checked against the schedule as at shutdown, keeping the shutdown alarm.
-The server's time is carried forward by the monotonic clock while public time is
-asked, and it is not applied if GPS or network time set the clock meanwhile, so a
-step is never applied twice.
+The server's time is carried forward by the monotonic clock from the reply, and it
+is not applied if GPS or network time set the clock meanwhile, so a step is never
+applied twice. The server's step and GPS's each read the time source, set the clock
+and re-arm the alarms under one lock (`tools/clock_lock.py`); a GPS fix also clears
+a saved refusal of the server's time.
 
 The GPS window also comes due when the last fix lies more than 5 minutes in the
 future, since the clock must then be wrong (`tools/gps_window.py`). A fix more

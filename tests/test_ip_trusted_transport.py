@@ -160,6 +160,10 @@ def _correct(offset_s, tmp_path, monkeypatch, rtc_untrusted=False):
     monkeypatch.setattr(tip, "TIME_SOURCE", str(tmp_path / "time-source"))
     monkeypatch.setattr(tip, "CLOCK_CHECKED", str(tmp_path / "checked"))
     monkeypatch.setattr(tip, "RTC_UNTRUSTED", str(tmp_path / "rtc-untrusted"))
+    monkeypatch.setattr(tip, "CLOCK_REFUSED", str(tmp_path / "clock_refused.json"))
+    # No public time (it was asked over the real network) and no GPS window
+    monkeypatch.setattr(tip, "_public_offset", lambda: None)
+    monkeypatch.setattr(tip, "_request_gps_fix", lambda: None)
     if rtc_untrusted:
         (tmp_path / "rtc-untrusted").write_text("skip: RTC unreadable or not valid\n")
     from email.utils import formatdate
@@ -176,10 +180,16 @@ def test_small_corrections_still_apply(tmp_path, monkeypatch):
     assert _correct(3600, tmp_path, monkeypatch) is not None
 
 
-@pytest.mark.parametrize("offset", [3 * 86400, -3 * 86400])
+@pytest.mark.parametrize("offset", [3 * 86400 + 3600, -3 * 86400 - 3600])
 def test_a_day_or_more_is_refused_with_a_valid_rtc(offset, tmp_path, monkeypatch):
-    # (each case gets its own tmp_path: correct_clock runs once per boot)
+    # (each case gets its own tmp_path: correct_clock runs once per boot). Not a whole number
+    # of days, and nothing else backs it (#419)
     assert _correct(offset, tmp_path, monkeypatch) is None
+
+
+@pytest.mark.parametrize("offset", [3 * 86400, -3 * 86400])
+def test_whole_days_apply_with_a_valid_rtc(offset, tmp_path, monkeypatch):
+    assert _correct(offset, tmp_path, monkeypatch) is not None
 
 
 def test_big_corrections_apply_when_the_rtc_is_untrusted(tmp_path, monkeypatch):
