@@ -182,10 +182,29 @@ def test_expected_advmss_allows_for_headers_and_timestamps():
     assert m.expected_advmss(1500, "10.20.30.40", ts=False) == 1460
 
 
+SS_005_REAL = """Recv-Q Send-Q Local Address:Port    Peer Address:Port
+0      0         10.20.30.40:49064 199.38.181.103:443 
+\t cubic wscale:7,9 rto:216 rtt:14.766/11.212 ato:40 mss:1394 pmtu:1500 rcvmss:1394 advmss:1448 cwnd:10 bytes_sent:7582
+"""
+
+
+def test_005s_ss_shows_no_ts_flag_but_uses_timestamps():
+    """005's ss (2026-12-10) prints no "ts" although advmss is MTU - 52: run 1 of the
+    bench stopped at 1360 (advmss 1308) because only 1320 was accepted."""
+    c = m.parse_ss(SS_005_REAL)[0]
+    assert "ts" not in c and c["advmss"] == 1448
+    assert m.announced(c, 1500)
+    assert m.announced({**c, "advmss": 1308}, 1360) and m.announced({**c, "advmss": 1320}, 1360)
+    for other in m.MTU_CHECK_SIZES:                 # no reading of one size passes for another
+        for adv in (other - 52, other - 40):
+            assert [s for s in m.MTU_CHECK_SIZES if m.announced({**c, "advmss": adv}, s)] == [other]
+
+
 def test_a_connection_without_timestamps_still_counts():
     conns = m.parse_ss(SS_005)
     assert m.announced(conns[0], 1400) and m.announced(conns[1], 1500) and m.announced(conns[2], 1440)
     assert not m.announced(conns[1], 1460) and not m.announced(None, 1400)
+    assert not m.announced({**conns[0], "advmss": 1360}, 1400)     # "ts" shown: only MTU - 52
 
 
 STATUS = {"Peer": {

@@ -66,8 +66,10 @@ MTU_FLOOR, MTU_CAP = MTU_CHECK_SIZES[0], MTU_CHECK_SIZES[-1]
 #: Sent and fetched at each size, and by the confirm (256 KiB: many full-size segments)
 MTU_CHECK_BYTES = 262144
 #: What `ss` shows as advmss is the link MTU less the IP (IPv4 20, IPv6 40) and TCP (20)
-#: headers, and less the TCP timestamp option (12) when the connection uses timestamps
-#: (`ss` then shows "ts"): link 1500 shows 1448, 1400 shows 1348 (005, 2026-12-10)
+#: headers, and less the TCP timestamp option (12) when the connection uses timestamps:
+#: link 1500 shows 1448, 1400 shows 1348, 1360 shows 1308 (005, 2026-12-10). Some `ss`
+#: builds print "ts" for such a connection; 005's doesn't, so without "ts" either value
+#: counts (sizes are 10 or 20 apart, never 12, so no size can pass for another).
 SS_MSS_OVERHEAD = {4: 40, 6: 60}
 SS_TS_OPTION = 12
 #: A transfer that gets no bytes for this long has stalled
@@ -274,8 +276,15 @@ def expected_advmss(size: int, addr: str, ts: bool = True) -> int:
 
 
 def announced(conn: Optional[Dict[str, Any]], size: int) -> bool:
-    """The relay connection announced the MSS of a link MTU of size."""
-    return bool(conn) and conn.get("advmss") == expected_advmss(size, conn.get("local", ""), bool(conn.get("ts")))
+    """The relay connection announced the MSS of a link MTU of size: with timestamps
+    if `ss` showed "ts", else with or without them (see SS_TS_OPTION)."""
+    if not conn:
+        return False
+    local = conn.get("local", "")
+    want = {expected_advmss(size, local, True)}
+    if not conn.get("ts"):
+        want.add(expected_advmss(size, local, False))
+    return conn.get("advmss") in want
 
 
 # ── the bulk transfer through the API ────────────────────────────────────────
@@ -401,7 +410,8 @@ def check_size(probe: Probe, size: int) -> Dict[str, Any]:
     if not announced(conn, size):
         return {**rec, "outcome": UNTESTED, "reason": "Tailscale's relay connection didn't take this size",
                 "detail": f"advmss {(conn or {}).get('advmss', 'not found')}, expected "
-                          f"{expected_advmss(size, (conn or {}).get('local', ''), bool((conn or {}).get('ts')))}"}
+                          f"{expected_advmss(size, (conn or {}).get('local', ''))}"
+                          f"{'' if (conn or {}).get('ts') else ' or ' + str(expected_advmss(size, (conn or {}).get('local', ''), False))}"}
     t = probe.transfer()
     rec["transfer"] = {"ok": t.ok, "reason": t.reason, "up_s": t.up_s, "down_s": t.down_s}
     if t.http_error:
