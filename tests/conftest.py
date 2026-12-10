@@ -180,7 +180,8 @@ _NODE_PATHS = {
                    "ATTEMPT_FILE": "data/gps_window_attempt.json", "CLOCK_REFUSED": "data/clock_refused.json",
                    "TIME_FROM": "watercam-time-from"},
     "clock_lock": {"LOCK_FILE": "watercam-clock.lock", "CLOCK_REFUSED": "data/clock_refused.json",
-                   "GPS_AGREED": "watercam-gps-agreed", "CLOCK_VETOED": "data/clock_vetoed.json"},
+                   "GPS_AGREED": "watercam-gps-agreed", "CLOCK_VETOED": "data/clock_vetoed.json",
+                   "SERVER_STEP": "data/clock_server_step.json"},
 }
 
 

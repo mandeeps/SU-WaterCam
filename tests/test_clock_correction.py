@@ -818,3 +818,26 @@ def test_a_veto_or_lora_refusal_asks_for_a_gps_fix(monkeypatch, fresh_boot):
     assert _big(5 * 3600, monkeypatch)[0] is None and asked == [1]
     _source(fresh_boot, "lora")
     assert _big(DAY + 0.5, monkeypatch, boot="boot-2")[0] is None and asked == [1, 1]
+
+
+def test_a_server_step_is_remembered_for_gps(monkeypatch, fresh_boot):
+    from tools import clock_lock
+    assert _big(5 * 3600, monkeypatch)[0] == pytest.approx(5 * 3600)
+    monkeypatch.setattr(clock_lock.time, "time", lambda: 2_000_000_000.0)   # GPS stepped it back
+    assert clock_lock.undone_server_step(-5 * 3600) == pytest.approx(5 * 3600)
+
+
+def test_a_gps_step_between_the_source_and_mark_reads_saves_no_veto(monkeypatch, fresh_boot):
+    # Review of clock-overrule: GPS writes the source, then the mark; read in the other order,
+    # a source read just before the step and a mark just after saved the clock's own error
+    from tools import clock_lock
+    stepped = []
+
+    def agreed():
+        stepped.append(1)            # GPS steps and marks just as the mark is read
+        return True
+    monkeypatch.setattr(clock_lock, "gps_agreed_this_boot", agreed)
+    monkeypatch.setattr(transmit_ip, "_time_source", lambda: "gps" if stepped else "")
+    monkeypatch.setattr(clock_lock.time, "time", lambda: 2_000_000_000.0)
+    assert transmit_ip._server_overruled(DAY + 3600, True, check_veto=False)
+    assert not clock_lock.vetoed(DAY + 3600)

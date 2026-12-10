@@ -101,7 +101,8 @@ holding the boot id); a server time more than a minute off is then wrong whateve
 backs it, so it is neither applied nor saved for the next boot (within a minute the
 server's millisecond time is finer than a fix's whole seconds). GPS remembers an
 offset it showed wrong, by agreeing with the clock or by stepping a server-set
-clock back, or by agreeing after it was refused, for 3 days
+clock back (or a clock from the RTC that carried an earlier boot's server step,
+kept in `data/clock_server_step.json`), or by agreeing after it was refused, for 3 days
 (`data/clock_vetoed.json`), and the same offset is refused at later boots too;
 over 24 h, public time that agrees with the server wins over that memory (under
 24 h public time isn't asked); otherwise a server wrong by whole days,

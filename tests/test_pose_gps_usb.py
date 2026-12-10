@@ -631,6 +631,24 @@ def test_a_refusal_from_an_earlier_boot_is_not_turned_into_a_veto(monkeypatch, t
     assert not clock_lock.vetoed(108000.0)
 
 
+def test_a_fix_that_undoes_an_earlier_boots_server_step_vetoes_it(monkeypatch, tmp_path):
+    # Review of clock-overrule: the RTC carried a wrong server step over a reboot (source "")
+    from tools import clock_lock
+    monkeypatch.setattr(clock_lock.time, "time", lambda: 2_000_000_000.0 + 7200 - 3600)
+    clock_lock.save_server_step(7200)          # an hour ago, on the clock it set 2 h fast
+    assert _fix_against(monkeypatch, tmp_path, "", None, -7200) == (True, True)
+    monkeypatch.setattr(clock_lock.time, "time", lambda: 2_000_000_000.0)
+    assert clock_lock.vetoed(7200)
+
+
+def test_a_fix_that_does_not_undo_the_last_server_step_vetoes_nothing(monkeypatch, tmp_path):
+    from tools import clock_lock
+    monkeypatch.setattr(clock_lock.time, "time", lambda: 2_000_000_000.0)
+    clock_lock.save_server_step(7200)
+    assert _fix_against(monkeypatch, tmp_path, "", None, -3 * 3600) == (True, True)
+    assert not clock_lock.vetoed(7200) and not clock_lock.vetoed(3 * 3600)
+
+
 def test_a_fix_far_off_public_network_time_is_left(monkeypatch, tmp_path):
     assert _fix_against(monkeypatch, tmp_path, "network", "www.google.com", 25 * 3600) == (False, False)
 

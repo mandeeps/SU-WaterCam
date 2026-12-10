@@ -1709,7 +1709,8 @@ def _whole_days(offset: float) -> bool:
     return 1 <= abs(days) <= WHOLE_DAYS_MAX and abs(offset - days * 86400) <= CLOCK_AGREE_S
 
 
-def _server_overruled(offset: float, big: bool, source: str, check_veto: bool = True) -> Optional[str]:
+def _server_overruled(offset: float, big: bool, source: Optional[str] = None,
+                      check_veto: bool = True) -> Optional[str]:
     """Why an independent source shows the server's time to be wrong, or None (PR #424 review).
 
     A GPS fix that agreed with the clock this boot (or set it) overrules any server offset over
@@ -1725,11 +1726,16 @@ def _server_overruled(offset: float, big: bool, source: str, check_veto: bool = 
     from tools import clock_lock
     if abs(offset) <= CLOCK_AGREE_S:
         return None
+    # The mark before the source (outside the lock): GPS writes the source, then the mark, so a
+    # mark seen here comes with its source (PR #424 review)
+    agreed = clock_lock.gps_agreed_this_boot()
+    if source is None:
+        source = _time_source()
     if source in ("network", "gps", "server"):
         _clear_refused()
         return f"the clock was set from {source} time meanwhile"
     why = None
-    if clock_lock.gps_agreed_this_boot():
+    if agreed:
         clock_lock.save_veto(offset)
         why = "a GPS fix agreed with the clock this boot"
     elif check_veto and clock_lock.vetoed(offset):
@@ -1866,7 +1872,7 @@ def correct_clock(uplink_result: Dict[str, Any]) -> Optional[float]:
         server_now = time.time() + offset
     big = abs(offset) > MAX_CLOCK_STEP_S and not os.path.exists(RTC_UNTRUSTED) and time.time() >= CLOCK_FLOOR
     # The 3-day memory of an offset over 24 h waits for public time (_large_offset_backed)
-    why = _server_overruled(offset, big, _time_source(), check_veto=not big)
+    why = _server_overruled(offset, big, check_veto=not big)
     if why:
         logger.warning("server time is %.1f h %s the clock, but %s: the server's time is wrong; "
                        "not applied", abs(offset) / 3600, "ahead of" if offset > 0 else "behind", why)
@@ -1919,6 +1925,8 @@ def correct_clock(uplink_result: Dict[str, Any]) -> Optional[float]:
             logger.warning("clock correction failed: %s", (r.stderr or r.stdout).strip())
             return None
         _clear_refused()
+        if abs(step) > CLOCK_AGREE_S:
+            clock_lock.save_server_step(step)
         logger.warning("clock was %.2f s %s the server's when the reply came; stepped %+.2f s "
                        "(system and RTC)", abs(offset), "behind" if offset > 0 else "ahead of", step)
         if abs(step) > CLOCK_AGREE_S:
