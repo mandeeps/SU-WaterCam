@@ -65,6 +65,10 @@ def sh(stubs, line, interactive=True):
     "sudo stdbuf -o L reboot", "sudo time -f x reboot", "sudo time -o out reboot",
     "sudo chrt -T 5 -P 10 0 reboot", "sudo taskset f reboot", "sudo taskset -c 0-3 reboot",
     "sudo taskset 0x3 systemctl reboot", "sudo exec -a x reboot", "sudo command -p reboot",
+    "sudo env -S 'reboot now'", "sudo env -S reboot", "sudo env --split-string=reboot",
+    "sudo env --split-string 'systemctl reboot'", "sudo env -iS 'reboot now'", "sudo env -Sreboot",
+    "sudo env -iu VAR reboot", "sudo env -a name reboot", "sudo env --argv0 name reboot",
+    "sudo env - reboot", "sudo taskset 3 reboot",
 ])
 def test_reboots_are_refused(stubs, line):
     rc, err, ran = sh(stubs, line)
@@ -97,6 +101,10 @@ def test_reboots_are_refused(stubs, line):
     ("sudo taskset f ls", "sudo taskset f ls"),
     ("sudo taskset -c 0-3 ls", "sudo taskset -c 0-3 ls"),
     ("sudo ionice -c 3 ls", "sudo ionice -c 3 ls"),
+    ("sudo env -S 'ls -l'", "sudo env -S ls -l"),
+    ("sudo env -iu VAR ls", "sudo env -iu VAR ls"),
+    ("sudo taskset 3 dd if=reboot", "sudo taskset 3 dd if=reboot"),
+    ("sudo taskset -c 0 ed reboot", "sudo taskset -c 0 ed reboot"),
 ])
 def test_other_uses_run(stubs, line, first):
     rc, err, ran = sh(stubs, line)

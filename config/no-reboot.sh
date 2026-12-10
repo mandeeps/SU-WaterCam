@@ -108,7 +108,7 @@ _hm_is_reboot_via() {
             env|nice|nohup|ionice|timeout|stdbuf|setsid|command|exec|time|chrt|taskset)
                 # options whose value is the next word (timeout -s KILL, env -u VAR)
                 case $w in
-                    env) vals='|-u|--unset|-C|--chdir|' ;;
+                    env) vals='|-u|--unset|-C|--chdir|-a|--argv0|' ;;
                     nice) vals='|-n|--adjustment|' ;;
                     ionice) vals='|-c|--class|-n|--classdata|-p|--pid|-P|--pgid|-u|--uid|' ;;
                     timeout) vals='|-s|--signal|-k|--kill-after|' ;;
@@ -118,19 +118,50 @@ _hm_is_reboot_via() {
                     exec) vals='|-a|' ;;
                     *) vals='' ;;
                 esac
+                local pos=0 skip rest2 str
                 i=$((i + 1))
                 while [ $i -le $# ]; do
                     a=${!i}
+                    if [ "$w" = env ]; then
+                        # env -S / --split-string: the string is itself a command line
+                        str=
+                        case $a in
+                            --split-string|-S|-[!-]*S) str=${@:i+1:1}; skip=2 ;;
+                            --split-string=*) str=${a#--split-string=}; skip=1 ;;
+                            -S?*) str=${a#-S}; skip=1 ;;
+                        esac
+                        if [ -n "$str" ]; then
+                            local -a sw
+                            read -ra sw <<< "$str"
+                            _hm_is_reboot_via -- "${sw[@]}" "${@:i+skip}"
+                            return
+                        fi
+                    fi
                     if [ -n "$vals" ] && [[ $vals == *"|$a|"* ]]; then
                         i=$((i + 2)); continue
                     fi
                     case $a in
-                        -*|*=*|[0-9]*) i=$((i + 1)) ;;
+                        --*|-|*=*) i=$((i + 1)) ;;
+                        -?*)
+                            # a short cluster (-iu VAR): the first letter that takes a
+                            # value ends it; at the end of the cluster, the value is
+                            # the next word
+                            rest2=${a#-}; skip=1
+                            while [ -n "$rest2" ]; do
+                                if [[ $vals == *"|-${rest2:0:1}|"* ]]; then
+                                    [ ${#rest2} -eq 1 ] && skip=2
+                                    break
+                                fi
+                                rest2=${rest2:1}
+                            done
+                            i=$((i + skip)) ;;
+                        [0-9]*) i=$((i + 1)); pos=1 ;;
                         *) break ;;
                     esac
                 done
-                # taskset's mask (f, ff, 0x3) or CPU list comes before the command
-                if [ "$w" = taskset ] && [ $i -lt $# ] && [[ ${!i} =~ ^[0-9a-fA-FxX,-]+$ ]]; then
+                # taskset's mask (f, ff, 0x3) or CPU list comes before the command,
+                # unless a numeric one was already skipped
+                if [ "$w" = taskset ] && [ $pos = 0 ] && [ $i -lt $# ] && [[ ${!i} =~ ^[0-9a-fA-FxX,-]+$ ]]; then
                     i=$((i + 1))
                 fi
                 continue ;;
