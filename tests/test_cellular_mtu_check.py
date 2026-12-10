@@ -88,7 +88,8 @@ def test_untested_twice_stops_without_a_third_try():
 def test_tailscale_slow_to_connect_at_a_size_fails_that_size():
     """005, 2026-12-10: at 1440 Tailscale took 42 s to run again; that is the size failing."""
     s = m.sweep(FakeProbe(limit=1460, script={1440: ["slow", "slow"]}))
-    assert (s.best, s.complete) == (1430, True) and "didn't connect" in s.stop
+    assert (s.best, s.complete) == (1430, True)
+    assert s.stop == "Tailscale didn't connect within 30 s at 1440, twice"
     s = m.sweep(FakeProbe(limit=1460, script={1440: ["slow", "pass"]}))
     assert s.best == 1460
 
@@ -706,6 +707,23 @@ def test_signals_are_caught_and_then_ignored_during_the_cleanup(job, system, mon
     assert seen[0][m.signal.SIGTERM] is m.signal.SIG_IGN and seen[0][m.signal.SIGHUP] is m.signal.SIG_IGN
     # Before the cleanup, a signal raises _Stop, which `except Exception` can't catch
     assert issubclass(m._Stop, BaseException) and not issubclass(m._Stop, Exception)
+
+
+def test_a_job_stopped_mid_sweep_keeps_its_tries_and_saves_nothing(job, system, monkeypatch):
+    probe = FakeProbe(limit=1460)
+    orig = probe.transfer
+
+    def transfer():
+        if probe.size == 1400:
+            system["handlers"][m.signal.SIGTERM](m.signal.SIGTERM, None)
+        return orig()
+    probe.transfer = transfer
+    monkeypatch.setattr(system["transmit_ip"], "IPTransmitter", lambda: object())
+    assert m.run_job(str(job), UNIT, probe_factory=lambda tx: probe) == 1
+    res = _result_of()
+    assert [r["size"] for r in res["sweep"]["records"]] == [1360, 1380]
+    assert res["sweep"]["best"] == 1380 and res["sweep"]["complete"] is False
+    assert m.decide(res, "1500")[:2] == ("fail", None)
 
 
 def test_a_signal_mid_check_still_restores_and_writes_the_result(job, system, monkeypatch):

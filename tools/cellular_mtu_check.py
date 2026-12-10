@@ -400,7 +400,7 @@ def check_size(probe: Probe, size: int) -> Dict[str, Any]:
         return {**rec, "outcome": ERROR, "reason": f"could not set the link's MTU to {size}"}
     r = probe.reconnect()
     if r == NOT_RUNNING:
-        return {**rec, "outcome": FAIL, "reason": f"Tailscale didn't connect within {RECONNECT_S} s at this size"}
+        return {**rec, "outcome": FAIL, "reason": f"Tailscale didn't connect within {RECONNECT_S} s"}
     if r != RECONNECTED:
         return {**rec, "outcome": ERROR, "reason": "could not restart Tailscale"}
     if not probe.wait_server(SERVER_WAIT_S):
@@ -441,12 +441,12 @@ class Sweep:
 
 
 def sweep(probe: Probe, deadline: Optional[float] = None,
-          clock: Callable[[], float] = time.monotonic) -> Sweep:
+          clock: Callable[[], float] = time.monotonic, into: Optional[Sweep] = None) -> Sweep:
     """Try each size, smallest first, until one fails twice (see the module doc). A
     size gets up to three tries: it stops at a pass, an error, a direct path, a
     second failure, or two tries with neither a failure nor a pass. No try starts
-    after deadline."""
-    s = Sweep()
+    after deadline. Fills `into` as it goes, so a stopped job still has its tries."""
+    s = into if into is not None else Sweep()
     for size in MTU_CHECK_SIZES:
         fails = 0
         for attempt in (1, 2, 3):
@@ -829,6 +829,7 @@ def run_job(job: str, unit: str, probe_factory: Callable[[Any], Probe] = SystemP
     users = None
     claim: Optional[int] = None
     changed = False                         # Wi-Fi or cellular touched: the cleanup undoes it
+    partial = Sweep()                       # the sweep's tries so far, kept if the job is stopped
     pointed = False                         # this job wrote the pointer (a refused job mustn't remove another's)
     try:
         phase("starting")
@@ -880,7 +881,7 @@ def run_job(job: str, unit: str, probe_factory: Callable[[Any], Probe] = SystemP
         probe.reconnect()
         res["server_ok"] = probe.wait_server(SERVER_WAIT_S)
         phase("sweep")
-        sw = sweep(probe, deadline=timer_end - SWEEP_RESERVE_S, clock=clock)
+        sw = sweep(probe, deadline=timer_end - SWEEP_RESERVE_S, clock=clock, into=partial)
         res["sweep"] = {"best": sw.best, "complete": sw.complete, "stop": sw.stop, "direct": sw.direct,
                         "records": sw.records}
         if sw.best and sw.complete:
@@ -928,6 +929,10 @@ def run_job(job: str, unit: str, probe_factory: Callable[[Any], Probe] = SystemP
                     res["cellular_down"] = f"failed: {e}"
             res["restore"] = restore(conn, setup, take_down=not left)
         _run(["systemctl", "stop", f"{timer}.timer"], timeout=15)
+        if "sweep" not in res and partial.records:
+            # Stopped mid-sweep: keep the tries; never complete, so nothing is saved from them
+            res["sweep"] = {"best": partial.best, "complete": False, "stop": "the check was stopped mid-sweep",
+                            "direct": partial.direct, "records": partial.records}
         res["finished"] = _now()
         _write_json(os.path.join(out, "result.json"), res)
 
