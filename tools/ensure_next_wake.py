@@ -168,12 +168,13 @@ def _arm_and_check(wake: float, margin_s: float = MARGIN_S, keep_shutdown: bool 
 
 
 def _is_slot(t: float, schedule_text: Optional[str]) -> bool:
-    """`t` is one of schedule.wpi's slot starts (within a minute)."""
+    """`t` is one of schedule.wpi's slot starts. Slots and alarms are whole seconds, so 2 s is
+    enough; a wider match would take an emergency wake armed near a slot for the slot."""
     schedule = rb.parse_schedule(schedule_text) if schedule_text else None
     if schedule is None:
         return False
-    slot = rb.next_on_start(schedule, t - 60)
-    return slot is not None and abs(slot - t) <= 60
+    slot = rb.next_on_start(schedule, t - 2)
+    return slot is not None and abs(slot - t) <= 2
 
 
 def rearm_after_step(offset: float) -> None:

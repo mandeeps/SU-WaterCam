@@ -308,9 +308,11 @@ def _alarm_regs(rb, regs, t):
     return {r: rb._bcd(v) for r, v in zip(regs, (t.second, t.minute, t.hour, t.day))}
 
 
-def _run_rearm(monkeypatch, regs, now, offset):
+def _run_rearm(monkeypatch, regs, now, offset, wittypi_dir=None):
     from tools import ensure_next_wake as enw
     rb = enw.rb                                                   # imported as top-level recovery_boot
+    if wittypi_dir is not None:
+        monkeypatch.setattr(rb, "WITTYPI_DIR", str(wittypi_dir))
     written, calls = {}, []
     monkeypatch.setattr(rb, "i2c_get", lambda r: regs.get(r, 0))
     monkeypatch.setattr(rb, "i2c_set", lambda r, v: written.__setitem__(r, v))
@@ -320,31 +322,32 @@ def _run_rearm(monkeypatch, regs, now, offset):
     return written, calls
 
 
-def test_re_arm_moves_both_alarms_by_the_step_and_keeps_the_shutdown(monkeypatch):
+def test_re_arm_moves_both_alarms_by_the_step_and_keeps_the_shutdown(monkeypatch, tmp_path):
     from datetime import datetime
     from tools import ensure_next_wake as enw
     rb = enw.rb
     now = datetime(2026, 12, 9, 6, 5, 0).timestamp()              # after a +1 day step
+    # No schedule.wpi (tmp_path is empty): ALARM1 counts as a non-slot wake and moves too
     regs = {**_alarm_regs(rb, rb.ALARM1_REGS, datetime(2026, 12, 8, 8, 0, 0)),     # armed on the
             **_alarm_regs(rb, rb.ALARM2_REGS, datetime(2026, 12, 8, 6, 12, 0))}    # day-slow clock
-    written, calls = _run_rearm(monkeypatch, regs, now, DAY)
+    written, calls = _run_rearm(monkeypatch, regs, now, DAY, wittypi_dir=tmp_path)
     assert [written[r] for r in rb.ALARM1_REGS] == [rb._bcd(v) for v in (0, 0, 8, 9)]    # 12-09 08:00
     assert [written[r] for r in rb.ALARM2_REGS] == [rb._bcd(v) for v in (0, 12, 6, 9)]   # 12-09 06:12
     assert calls == [["--keep-shutdown-alarm"]]
 
 
-def test_re_arm_across_a_month_end_and_with_nothing_armed(monkeypatch):
+def test_re_arm_across_a_month_end_and_with_nothing_armed(monkeypatch, tmp_path):
     from datetime import datetime
     from tools import ensure_next_wake as enw
     rb = enw.rb
     now = datetime(2026, 12, 1, 6, 5, 0).timestamp()              # gained-day clock read Dec 2: -1 day
     regs = _alarm_regs(rb, rb.ALARM2_REGS, datetime(2026, 12, 2, 6, 12, 0))
-    written, calls = _run_rearm(monkeypatch, regs, now, -DAY)
+    written, calls = _run_rearm(monkeypatch, regs, now, -DAY, wittypi_dir=tmp_path)
     assert [written[r] for r in rb.ALARM2_REGS] == [rb._bcd(v) for v in (0, 12, 6, 1)]   # Dec 1 06:12
     assert not any(r in written for r in rb.ALARM1_REGS)                                 # unarmed: left
     now = datetime(2026, 12, 1, 6, 5, 0).timestamp()              # lost a day across Nov 30
     regs = _alarm_regs(rb, rb.ALARM1_REGS, datetime(2026, 11, 30, 7, 0, 0))
-    written, _ = _run_rearm(monkeypatch, regs, now, DAY)
+    written, _ = _run_rearm(monkeypatch, regs, now, DAY, wittypi_dir=tmp_path)
     assert [written[r] for r in rb.ALARM1_REGS] == [rb._bcd(v) for v in (0, 0, 7, 1)]    # Dec 1 07:00
 
 
@@ -389,6 +392,17 @@ def test_a_slot_startup_a_day_off_is_left_for_decide_to_replace(monkeypatch, tmp
     assert wake == datetime(2026, 12, 9, 8, 0, 0).timestamp()     # the real next slot
 
 
+def test_an_emergency_wake_near_a_slot_still_moves(monkeypatch, tmp_path):
+    from datetime import datetime
+    from tools import ensure_next_wake as enw
+    rb = enw.rb
+    (tmp_path / "schedule.wpi").write_text(BENCH_WPI)
+    now = datetime(2026, 12, 9, 13, 50, 0).timestamp()
+    regs = _alarm_regs(rb, rb.ALARM1_REGS, datetime(2026, 12, 9, 14, 0, 20))  # 20 s off the 14:00 slot
+    written, _ = _run_rearm(monkeypatch, regs, now, 1200, wittypi_dir=tmp_path)
+    assert [written[r] for r in rb.ALARM1_REGS] == [rb._bcd(v) for v in (20, 20, 14, 9)]
+
+
 def test_a_non_slot_startup_moves_with_the_step(monkeypatch, tmp_path):
     # An emergency or fallback wake counted from "now" keeps its distance
     from datetime import datetime
@@ -402,10 +416,11 @@ def test_a_non_slot_startup_moves_with_the_step(monkeypatch, tmp_path):
     assert [written[r] for r in rb.ALARM1_REGS] == [rb._bcd(v) for v in (0, 20, 9, 9)]
 
 
-def test_re_arm_writes_the_shutdown_alarm_first(monkeypatch):
+def test_re_arm_writes_the_shutdown_alarm_first(monkeypatch, tmp_path):
     from datetime import datetime
     from tools import ensure_next_wake as enw
     rb = enw.rb
+    monkeypatch.setattr(rb, "WITTYPI_DIR", str(tmp_path))
     order = []
     regs = {**_alarm_regs(rb, rb.ALARM1_REGS, datetime(2026, 12, 9, 9, 25, 0)),
             **_alarm_regs(rb, rb.ALARM2_REGS, datetime(2026, 12, 9, 9, 15, 0))}
