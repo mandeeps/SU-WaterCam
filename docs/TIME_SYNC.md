@@ -79,8 +79,9 @@ startup is checked against the schedule as at shutdown, keeping the shutdown ala
 The server's time is carried forward by the monotonic clock from the reply, and it
 is not applied if GPS or network time set the clock meanwhile, so a step is never
 applied twice. The server's step and GPS's each read the time source, set the clock
-and re-arm the alarms under one lock (`tools/clock_lock.py`); a GPS fix also clears
-a saved refusal of the server's time. syncTime.sh (at boot, as root) doesn't take the
+and re-arm the alarms under one lock (`tools/clock_lock.py`); any GPS fix, one that
+agrees with the clock too, clears a saved refusal of the server's time. syncTime.sh
+(at boot, as root) doesn't take the
 lock, so a step it makes in the moment between the server step's source check and
 its set could still add up with it (not seen; the window is milliseconds).
 

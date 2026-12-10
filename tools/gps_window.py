@@ -290,6 +290,10 @@ def _set_clock_from(packet) -> None:
             except OSError:
                 source = ""
             event.update(offset_s=round(offset, 3), clock_from=source or "rtc")
+            # A fix answers a refused server time either way: it steps the clock, or it agrees
+            # with it and the refused offset was wrong. Kept, a wrong server's same offset at
+            # the next boot would be "confirmed" (PR #424 review)
+            clock_lock.clear_refused(CLOCK_REFUSED)
             # The server's time is set to the millisecond and wins over a fix's whole seconds;
             # a fix more than a minute off it means the server's time was wrong (#419)
             if source in ("network", "gps") or (source == "server" and abs(offset) <= 60) or abs(offset) < 2:
@@ -297,7 +301,6 @@ def _set_clock_from(packet) -> None:
             r = subprocess.run(as_root(SET_CLOCK, str(int(ts)), "gps"), capture_output=True, text=True, timeout=15)
             if r.returncode == 0:
                 event["applied"] = True
-                clock_lock.clear_refused(CLOCK_REFUSED)    # a refused server time is moot now
                 print(f"🕒 Clock set from GPS ({int(offset):+d} s)")
                 if abs(offset) > 60:
                     try:
