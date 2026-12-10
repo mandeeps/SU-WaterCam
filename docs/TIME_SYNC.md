@@ -56,21 +56,22 @@ the others run). GPS time from the daily window has no such limit.
 The server's time over a day off a valid RTC (#419: 010's RTC lost exactly a
 day while off on 2026-12-08, and five wakes were stamped a day early) is applied
 when something backs it, in this order (`correct_clock` in `tools/transmit_ip.py`):
-1. it asks for a GPS window, this wake if there is time, else the next;
-2. it asks the public https servers network time uses (certificates checked,
+1. it asks the public https servers network time uses (certificates checked,
    20 s at most). If they agree with the server within 60 s, the server's time
    is applied; if they disagree, it is refused (the server's clock is wrong);
-3. if they don't answer: an offset within 60 s of a whole number of days (1 to
+2. if they don't answer: an offset within 60 s of a whole number of days (1 to
    31; an RTC's date register going wrong) is applied at once;
-4. otherwise the offset is kept in `data/clock_refused.json` and applied at a
-   later boot that sees the same offset within 60 s.
+3. otherwise the offset is kept in `data/clock_refused.json` and applied at a
+   later boot that sees the same offset within 60 s, and it asks for a GPS
+   window (this wake if there is time, else the next), as it also does when the
+   public servers disagree with both the server and the clock.
 
-Only a refused offset asks for the GPS window. Public time is read with the
-certificate chain and name checked but not the certificates' dates, which a clock
-days off would misjudge. After any correction over a minute the Witty Pi alarms
-are fixed at once, not only at shutdown: the shutdown alarm the daemon armed at
-boot moves by the same step, and the next startup is chosen as at shutdown
-(`ensure_next_wake.py --keep-shutdown-alarm`).
+Public time is read with the certificate chain and name checked but not the
+certificates' dates, which a clock days off would misjudge. After any correction
+over a minute, by the server's time or by GPS, the Witty Pi alarms are fixed at
+once, not only at shutdown (`ensure_next_wake.rearm_after_step`): both alarms,
+armed on the old clock, move by the same step, then the startup is checked
+against the schedule as at shutdown, keeping the shutdown alarm.
 
 The GPS window also comes due when the last fix lies more than 5 minutes in the
 future, since the clock must then be wrong (`tools/gps_window.py`). A fix more

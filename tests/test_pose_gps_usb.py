@@ -256,6 +256,23 @@ def test_gps_overrides_the_server_only_when_far_off(monkeypatch, tmp_path, sourc
     assert run.called == applied
 
 
+def test_a_large_gps_step_re_arms_the_witty_pi(monkeypatch, tmp_path):
+    from datetime import datetime, timezone
+    from tools import ensure_next_wake
+    (tmp_path / "src").write_text("")
+    monkeypatch.setattr(gps_window, "TIME_SOURCE", str(tmp_path / "src"))
+    steps = []
+    monkeypatch.setattr(ensure_next_wake, "rearm_after_step", lambda off: steps.append(off))
+    now = 2_000_000_000.0
+    for off in (30, 86400):
+        packet = MagicMock(time=datetime.fromtimestamp(now + off, timezone.utc).isoformat())
+        with patch("tools.gps_window.time.time", return_value=now), \
+             patch("tools.gps_window.subprocess.run", return_value=MagicMock(returncode=0)), \
+             patch("tools.lora_time.log_event"):
+            gps_window._set_clock_from(packet)
+    assert steps == [pytest.approx(86400)]                        # 30 s: alarms fine
+
+
 def test_window_holds_usb_only_while_it_runs(monkeypatch):
     monkeypatch.setattr(gps_window, "run_window", REAL_RUN_WINDOW)
     calls = []

@@ -167,6 +167,24 @@ def _arm_and_check(wake: float, margin_s: float = MARGIN_S, keep_shutdown: bool 
     return None
 
 
+def rearm_after_step(offset: float) -> None:
+    """After the clock stepped by `offset` s mid-wake, fix the Witty Pi alarms at once rather
+    than only at shutdown. They were armed on the old clock (by the daemon at boot, or earlier
+    this wake): a day late after an RTC that lost a day, in the past (so dead) after one that
+    gained. Both move by the step, keeping the moment they were meant for; then the startup is
+    checked against the schedule as at shutdown, keeping the shutdown alarm (this slot's end and
+    the backstop for a frozen Pi). Raises on an I2C error."""
+    old_now = time.time() - offset
+    for regs in (rb.ALARM1_REGS, rb.ALARM2_REGS):
+        old = armed_startup([rb.i2c_get(r) for r in regs], old_now)   # decoded on the old clock
+        if old is None:
+            continue
+        t = datetime.fromtimestamp(old + offset)
+        for reg, value in zip(regs, (t.second, t.minute, t.hour, t.day)):
+            rb.i2c_set(reg, rb._bcd(value))
+    main(["--keep-shutdown-alarm"])
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0])
     p.add_argument("--dry-run", action="store_true", help="report the decision, change nothing")

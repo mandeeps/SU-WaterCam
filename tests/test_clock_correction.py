@@ -304,22 +304,63 @@ def test_a_large_step_re_arms_the_witty_pi_at_once(monkeypatch):
     assert REARMED == []
 
 
-def test_re_arm_moves_the_shutdown_alarm_and_keeps_it(monkeypatch):
-    from datetime import datetime
+def _alarm_regs(rb, regs, t):
+    return {r: rb._bcd(v) for r, v in zip(regs, (t.second, t.minute, t.hour, t.day))}
+
+
+def _run_rearm(monkeypatch, regs, now, offset):
     from tools import ensure_next_wake as enw
     rb = enw.rb                                                   # imported as top-level recovery_boot
-    now = datetime(2026, 12, 9, 6, 5, 0).timestamp()              # after the step
-    old_end = datetime(2026, 12, 8, 6, 12, 0)                     # armed at boot on a clock a day slow
-    regs = {r: rb._bcd(v) for r, v in zip(rb.ALARM2_REGS, (old_end.second, old_end.minute,
-                                                              old_end.hour, old_end.day))}
     written, calls = {}, []
     monkeypatch.setattr(rb, "i2c_get", lambda r: regs.get(r, 0))
     monkeypatch.setattr(rb, "i2c_set", lambda r, v: written.__setitem__(r, v))
     monkeypatch.setattr(enw, "main", lambda argv: calls.append(argv) or 0)
-    with patch("tools.transmit_ip.time.time", return_value=now):
-        REAL_REARM(DAY)
+    with patch("tools.ensure_next_wake.time.time", return_value=now):
+        enw.rearm_after_step(offset)
+    return written, calls
+
+
+def test_re_arm_moves_both_alarms_by_the_step_and_keeps_the_shutdown(monkeypatch):
+    from datetime import datetime
+    from tools import ensure_next_wake as enw
+    rb = enw.rb
+    now = datetime(2026, 12, 9, 6, 5, 0).timestamp()              # after a +1 day step
+    regs = {**_alarm_regs(rb, rb.ALARM1_REGS, datetime(2026, 12, 8, 8, 0, 0)),     # armed on the
+            **_alarm_regs(rb, rb.ALARM2_REGS, datetime(2026, 12, 8, 6, 12, 0))}    # day-slow clock
+    written, calls = _run_rearm(monkeypatch, regs, now, DAY)
+    assert [written[r] for r in rb.ALARM1_REGS] == [rb._bcd(v) for v in (0, 0, 8, 9)]    # 12-09 08:00
     assert [written[r] for r in rb.ALARM2_REGS] == [rb._bcd(v) for v in (0, 12, 6, 9)]   # 12-09 06:12
     assert calls == [["--keep-shutdown-alarm"]]
+
+
+def test_re_arm_across_a_month_end_and_with_nothing_armed(monkeypatch):
+    from datetime import datetime
+    from tools import ensure_next_wake as enw
+    rb = enw.rb
+    now = datetime(2026, 12, 1, 6, 5, 0).timestamp()              # gained-day clock read Dec 2: -1 day
+    regs = _alarm_regs(rb, rb.ALARM2_REGS, datetime(2026, 12, 2, 6, 12, 0))
+    written, calls = _run_rearm(monkeypatch, regs, now, -DAY)
+    assert [written[r] for r in rb.ALARM2_REGS] == [rb._bcd(v) for v in (0, 12, 6, 1)]   # Dec 1 06:12
+    assert not any(r in written for r in rb.ALARM1_REGS)                                 # unarmed: left
+    now = datetime(2026, 12, 1, 6, 5, 0).timestamp()              # lost a day across Nov 30
+    regs = _alarm_regs(rb, rb.ALARM1_REGS, datetime(2026, 11, 30, 7, 0, 0))
+    written, _ = _run_rearm(monkeypatch, regs, now, DAY)
+    assert [written[r] for r in rb.ALARM1_REGS] == [rb._bcd(v) for v in (0, 0, 7, 1)]    # Dec 1 07:00
+
+
+def test_re_arm_only_over_a_minute(monkeypatch):
+    _correct({"server_time": "2000000060.000", "rtt_s": 0})
+    assert REARMED == []
+    transmit_ip_reset()
+    _correct({"server_time": "2000000061.000", "rtt_s": 0})
+    assert REARMED == [pytest.approx(61.0)]
+
+
+def test_all_three_disagreeing_asks_for_gps(monkeypatch):
+    asked = []
+    monkeypatch.setattr(transmit_ip, "_request_gps_fix", lambda: asked.append(1))
+    assert _big(DAY + 0.4, monkeypatch, public=3 * DAY)[0] is None
+    assert asked == [1]
 
 
 def test_ensure_next_wake_can_keep_the_shutdown_alarm(monkeypatch):

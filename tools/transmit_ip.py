@@ -1708,6 +1708,8 @@ def _large_offset_backed(offset: float, boot: str) -> Optional[str]:
                        "the server's time is wrong; not applied", abs(offset) / 3600,
                        "ahead of" if offset > 0 else "behind", public)
         _clear_refused()
+        if abs(public) > CLOCK_AGREE_S:
+            _request_gps_fix()    # all three disagree: let GPS settle it
         return None
     if _whole_days(offset):
         return f"a whole number of days ({round(offset / 86400):+d})"
@@ -1715,7 +1717,7 @@ def _large_offset_backed(offset: float, boot: str) -> Optional[str]:
     if saved and boot and saved["boot"] != boot and abs(saved["offset"] - offset) <= CLOCK_AGREE_S:
         return "the same offset at an earlier boot"
     _save_refused(offset, boot)
-    _request_gps_fix()            # only when refused: a fix can't change a clock the server just set
+    _request_gps_fix()            # only when refused: an applied offset needs no second fix
     logger.warning("server time is %.1f h %s the clock: more than %d h and nothing backs it yet, "
                    "not applied (the RTC looks valid; #203); checked again at the next boot and by GPS",
                    abs(offset) / 3600, "ahead of" if offset > 0 else "behind", MAX_CLOCK_STEP_S // 3600)
@@ -1822,22 +1824,10 @@ def correct_clock(uplink_result: Dict[str, Any]) -> Optional[float]:
 
 
 def _rearm_next_wake(offset: float) -> None:
-    """After a large step, fix the Witty Pi alarms at once rather than only at shutdown. The
-    Witty Pi daemon armed them at boot in the old clock's terms (a day late after an RTC that
-    lost a day; in the past after one that gained), and a wake that dies before a clean
-    shutdown would leave them so. The shutdown alarm (this slot's end, and the backstop for a
-    frozen Pi) moves by the step; the startup is chosen as at shutdown (ensure_next_wake)."""
+    """Fix the Witty Pi alarms after a large step (ensure_next_wake.rearm_after_step)."""
     try:
-        from datetime import datetime
-        from tools import ensure_next_wake as enw
-        rb = enw.rb
-        regs = [rb.i2c_get(r) for r in rb.ALARM2_REGS]
-        old = enw.armed_startup(regs, time.time() - offset)     # decoded on the old clock
-        if old is not None:
-            t = datetime.fromtimestamp(old + offset)
-            for reg, value in zip(rb.ALARM2_REGS, (t.second, t.minute, t.hour, t.day)):
-                rb.i2c_set(reg, rb._bcd(value))
-        enw.main(["--keep-shutdown-alarm"])
+        from tools import ensure_next_wake
+        ensure_next_wake.rearm_after_step(offset)
     except Exception as exc:      # noqa: BLE001 - the shutdown hook tries again
         logger.warning("Witty Pi alarms not re-armed after the clock step: %s", exc)
 

@@ -292,6 +292,12 @@ def _set_clock_from(packet) -> None:
         if r.returncode == 0:
             event["applied"] = True
             print(f"🕒 Clock set from GPS ({int(offset):+d} s)")
+            if abs(offset) > 60:
+                try:
+                    from tools import ensure_next_wake
+                    ensure_next_wake.rearm_after_step(offset)     # alarms armed on the old clock
+                except Exception as e:  # noqa: BLE001 - the shutdown hook tries again
+                    print(f"⚠️ Witty Pi alarms not re-armed after the GPS step: {e}")
     except (OSError, subprocess.SubprocessError) as e:
         print(f"⚠️ clock not set from GPS: {e}")
     finally:
