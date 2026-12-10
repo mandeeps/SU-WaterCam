@@ -23,10 +23,11 @@ def test_passwordless_rules_name_their_arguments():
         assert " args " in f" {rule} " or cmd in exempt, rule
 
 
-def test_shutdown_is_only_halt_or_reboot_now():
+def test_shutdown_is_only_halt_now():
+    # No reboot rule: the Witty Pi cuts power when the Pi goes down, so a reboot
+    # leaves the unit off. A restart arms the startup alarm, then halts.
     shutdown = [r for r in _rules() if "/usr/sbin/shutdown" in r]
-    assert shutdown == ["permit nopass :pi as root cmd /usr/sbin/shutdown args -h now",
-                        "permit nopass :pi as root cmd /usr/sbin/shutdown args -r now"]
+    assert shutdown == ["permit nopass :pi as root cmd /usr/sbin/shutdown args -h now"]
 
 
 def test_every_shutdown_caller_matches_the_rule():
@@ -41,4 +42,4 @@ def test_every_shutdown_caller_matches_the_rule():
             with open(os.path.join(dirpath, name), errors="replace") as f:
                 for m in pattern.finditer(f.read()):
                     tail = m.group(1)
-                    assert any(a in tail for a in ('"-h", "now"', "-h now", '"-r", "now"', "-r now")), (name, m.group(0))
+                    assert any(a in tail for a in ('"-h", "now"', "-h now")), (name, m.group(0))

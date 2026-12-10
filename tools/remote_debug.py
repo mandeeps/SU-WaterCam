@@ -57,7 +57,10 @@ CONNECTIONS = ("cellular", "wifi", "auto")
 CODE_CONNECTION = {"18 98": "cellular", "18 99": "wifi", "18 9A": "auto"}
 WIFI_TAILSCALE_WAIT_S = 45
 RETRY_S = 300             # an unreachable session tries again this often
-REBOOT_AFTER = 3          # failed retries before one reboot
+REBOOT_AFTER = 3          # failed retries before one restart
+#: The one restart is tools/safe_restart.power_cycle (startup alarm, then halt),
+#: never a reboot: the Witty Pi cuts power when the Pi goes down, so a reboot
+#: leaves the unit off.
 SYSTEMCTL = "/usr/bin/systemctl"
 
 # --- session actions ------------------------------------------------------------------------
@@ -540,8 +543,8 @@ def ticktalk_active():
 
 def _retry():
     """Still unreachable: try again every RETRY_S; after REBOOT_AFTER failed retries,
-    reboot once (a WiFi driver can refuse to associate until the Pi restarts).
-    The session survives the reboot: tick() re-establishes it."""
+    power-cycle once (a WiFi driver can refuse to associate until the Pi restarts).
+    The session survives the restart: tick() re-establishes it."""
     with _Lock():
         state = load_state()
         if not state or not state.get("active") or state.get("tailscale"):
@@ -552,14 +555,17 @@ def _retry():
         if state["retries"] > REBOOT_AFTER and not state.get("rebooted"):
             state["rebooted"] = True
             _write_json(STATE_FILE, state)
-            log(f"still unreachable after {REBOOT_AFTER} retries: rebooting")
-            for cmd in (["doas", "/usr/sbin/shutdown", "-r", "now"], ["sudo", "-n", "/usr/sbin/shutdown", "-r", "now"]):
-                if _run(cmd)[0] == 0:
-                    break
+            log(f"still unreachable after {REBOOT_AFTER} retries: restarting")
+            power_cycle()
             return None
         log(f"still unreachable: retry {state['retries']}")
         _connect(state)
     return state
+
+
+def power_cycle():
+    from tools import safe_restart
+    return safe_restart.power_cycle(log=log, run=_run)
 
 
 def _runtime_flag(name):

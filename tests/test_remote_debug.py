@@ -343,20 +343,53 @@ def test_tick_retries_an_unreachable_session(node):
     assert node.status.call_args.args[0]["tailscale"]
 
 
-def test_tick_reboots_once_when_retries_keep_failing(node):
+@pytest.fixture
+def witty_rtc(monkeypatch):
+    """The Witty Pi RTC, 1 day behind the system clock; records armed alarms
+    in order with the commands run."""
+    from tools import recovery_boot as rb
+    events = []
+    rtc = time.time() - 86400
+    monkeypatch.setattr(rb, "rtc_now", lambda: rtc)
+    monkeypatch.setattr(rb, "arm_startup", lambda wake, clear_shutdown=True: events.append(("arm", wake)))
+    return events, rtc
+
+
+def test_tick_power_cycles_once_when_retries_keep_failing(node, witty_rtc):
+    events, rtc = witty_rtc
     rd.start(60, connection="wifi")
-    reboots = lambda: [c for c in node.run.call_args_list if "-r" in c.args[0]]
+    node.run.side_effect = lambda cmd: events.append(("run", tuple(cmd)))
+    halts = lambda: [e for e in events if e[0] == "run" and "shutdown" in " ".join(e[1])]
     for _ in range(rd.REBOOT_AFTER):
         _rewind_last_try()
         rd.tick()
-    assert not reboots()
+    assert not halts() and not [e for e in events if e[0] == "arm"]
     _rewind_last_try()
     rd.tick()
-    assert len(reboots()) == 1 and rd.load_state()["rebooted"]
-    for _ in range(3):                             # still down: retries, no second reboot
+    assert rd.load_state()["rebooted"]
+    # startup alarm first, on the RTC's clock, then a halt; never a reboot
+    i = [e[0] for e in events].index("arm")
+    assert events[i] == ("arm", rtc + 120)
+    assert events[i + 1] == ("run", ("doas", "/usr/sbin/shutdown", "-h", "now"))
+    assert not [e for e in events if e[0] == "run" and "-r" in e[1]]
+    for _ in range(3):                             # still down: retries, no second restart
         _rewind_last_try()
         rd.tick()
-    assert len(reboots()) == 1
+    assert len(halts()) == 1
+
+
+def test_restart_stays_up_when_the_alarm_cannot_be_armed(node, monkeypatch):
+    from tools import recovery_boot as rb
+    def fail(wake, clear_shutdown=True):
+        raise RuntimeError("startup alarm read back as [0, 0, 0, 0]")
+    monkeypatch.setattr(rb, "rtc_now", lambda: time.time())
+    monkeypatch.setattr(rb, "arm_startup", fail)
+    rd.start(60, connection="wifi")
+    for _ in range(rd.REBOOT_AFTER + 1):
+        _rewind_last_try()
+        rd.tick()
+    assert rd.load_state()["rebooted"]
+    assert not [c for c in node.run.call_args_list if "shutdown" in " ".join(c.args[0])]
 
 
 def test_tick_leaves_a_connected_session_alone(node):

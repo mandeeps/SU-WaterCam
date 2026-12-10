@@ -135,6 +135,9 @@ MANIFEST: List[Item] = [
     Item("config/doas.conf", "/etc/doas.conf", tags=("doas",)),
     Item("config/watercam-set-clock", "/usr/local/sbin/watercam-set-clock", mode=0o755),
     Item("config/logrotate-watercam.conf", "/etc/logrotate.d/watercam", tags=("logrotate",)),
+    # Refuse a reboot typed in an interactive shell (it leaves a Witty Pi unit off);
+    # plan_bashrc sources it in non-login shells too
+    Item("config/no-reboot.sh", "/etc/profile.d/hazmapper-no-reboot.sh"),
     Item("config/serial-getty-noise.conf",
          f"{SYSTEMD}/serial-getty@ttyAMA0.service.d/watercam-noise.conf", tags=("systemd", "next_boot")),
     # Witty Pi time scripts and the faster boot script (guide 1.4, 1.13)
@@ -177,6 +180,11 @@ RETIRED = [
 
 PACKAGES = ["i2c-tools", "gpsd", "opendoas", "nftables", "uhubctl", "tio"]
 GPSD_DEFAULTS = "/etc/default/gpsd"
+#: Non-login interactive shells (sudo -s, sudo su, sudo bash) read only this, not
+#: /etc/profile.d, so it sources the no-reboot guard too.
+BASHRC = "/etc/bash.bashrc"
+NO_REBOOT_GUARD = "/etc/profile.d/hazmapper-no-reboot.sh"
+BASHRC_LINE = f"[ -r {NO_REBOOT_GUARD} ] && . {NO_REBOOT_GUARD}  # HazMapper: no reboots (Witty Pi)"
 TAILSCALED_DEFAULTS = "/etc/default/tailscaled"
 TAILSCALED_NO_LOGS = "--no-logs-no-support"
 
@@ -307,6 +315,7 @@ class Installer:
             self.plan_item(item)
         self.plan_journald()
         self.plan_gpsd()
+        self.plan_bashrc()
         self.plan_tailscaled_flags()
         self.plan_cellular_mtu()
         self.plan_retired()
@@ -393,6 +402,24 @@ class Installer:
                 f.write(new)
         self.add("edit", GPSD_DEFAULTS, 'set DEVICES="" (quectel-gnss.service hands gpsd the port)',
                  run=fix, tags=("gpsd",))
+
+    def plan_bashrc(self) -> None:
+        path = node_path(BASHRC)
+        try:
+            text = open(path).read()
+        except OSError:
+            self.add("warn", BASHRC, "missing: the no-reboot guard covers login shells only")
+            return
+        if BASHRC_LINE in text.splitlines():
+            self.add("edit", BASHRC, "sources the no-reboot guard already")
+            return
+
+        def fix():
+            self.backup(path)
+            with open(path, "w") as f:
+                f.write(text.rstrip("\n") + "\n" + BASHRC_LINE + "\n")
+        self.add("edit", BASHRC, f"source {NO_REBOOT_GUARD} (refuse reboots in sudo -s / sudo su shells)",
+                 run=fix)
 
     def plan_tailscaled_flags(self) -> None:
         """--no-logs-no-support in tailscaled's FLAGS, other flags kept. Takes effect when
