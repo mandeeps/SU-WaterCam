@@ -79,11 +79,15 @@ def log(msg):
 # --- small helpers ------------------------------------------------------------------------
 
 def _run(cmd, timeout=30):
-    """Run cmd; return (returncode, stdout). Never raises."""
+    """Run cmd; return (returncode, stdout). Never raises. A command that can't be
+    started (not installed) gives 127, a timeout None (as safe_restart._run), so
+    safe_restart tries sudo when doas is missing but not after a timeout."""
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         return r.returncode, r.stdout.strip()
-    except (OSError, subprocess.SubprocessError) as e:
+    except OSError as e:
+        return 127, str(e)
+    except subprocess.SubprocessError as e:
         return None, str(e)
 
 

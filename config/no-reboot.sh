@@ -92,19 +92,47 @@ _hm_is_reboot_via() {
             *=*) i=$((i + 1)); continue ;;
         esac
         if [ "${a##*/}" = command ]; then
-            local next=$((i + 1))
-            case ${!next:-} in -v|-V) return 1 ;; esac     # a lookup, not a run
+            # a lookup, not a run: -v or -V among command's options (-p -v, -pv)
+            local j=$((i + 1))
+            while [ $j -le $# ]; do
+                case ${!j} in
+                    -*[vV]*) return 1 ;;
+                    -*) j=$((j + 1)) ;;
+                    *) break ;;
+                esac
+            done
         fi
-        case ${a##*/} in
+        local w=${a##*/} vals
+        case $w in
             sudo|doas) _hm_is_reboot_via "${@:i+1}"; return ;;
             env|nice|nohup|ionice|timeout|stdbuf|setsid|command|exec|time|chrt|taskset)
+                # options whose value is the next word (timeout -s KILL, env -u VAR)
+                case $w in
+                    env) vals='|-u|--unset|-C|--chdir|' ;;
+                    nice) vals='|-n|--adjustment|' ;;
+                    ionice) vals='|-c|--class|-n|--classdata|-p|--pid|-P|--pgid|-u|--uid|' ;;
+                    timeout) vals='|-s|--signal|-k|--kill-after|' ;;
+                    stdbuf) vals='|-i|-o|-e|--input|--output|--error|' ;;
+                    time) vals='|-f|--format|-o|--output|' ;;
+                    chrt) vals='|-T|--sched-runtime|-P|--sched-period|-D|--sched-deadline|' ;;
+                    exec) vals='|-a|' ;;
+                    *) vals='' ;;
+                esac
                 i=$((i + 1))
                 while [ $i -le $# ]; do
-                    case ${!i} in
+                    a=${!i}
+                    if [ -n "$vals" ] && [[ $vals == *"|$a|"* ]]; then
+                        i=$((i + 2)); continue
+                    fi
+                    case $a in
                         -*|*=*|[0-9]*) i=$((i + 1)) ;;
                         *) break ;;
                     esac
                 done
+                # taskset's mask (f, ff, 0x3) or CPU list comes before the command
+                if [ "$w" = taskset ] && [ $i -lt $# ] && [[ ${!i} =~ ^[0-9a-fA-FxX,-]+$ ]]; then
+                    i=$((i + 1))
+                fi
                 continue ;;
         esac
         break

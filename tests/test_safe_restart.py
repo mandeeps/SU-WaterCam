@@ -236,3 +236,69 @@ def test_ticktalk_is_started_again_when_the_alarm_cannot_be_armed(monkeypatch, e
 def test_a_halt_that_starts_does_not_start_ticktalk(events):
     assert sr.power_cycle(run=_running_runner(events), log=lambda m: None)
     assert _starts(events) == []
+
+
+def _fake_subprocess(monkeypatch, ev, missing=(), timeout_on=()):
+    """subprocess.run stand-in: records, never runs. Commands whose first word is in
+    missing raise FileNotFoundError (not installed); in timeout_on, TimeoutExpired."""
+    import subprocess
+
+    def fake(cmd, **kw):
+        ev.append(("run", tuple(cmd)))
+        if cmd[0] in missing:
+            raise FileNotFoundError(2, "No such file or directory", cmd[0])
+        if cmd[0] in timeout_on:
+            raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+        out = "active" if "is-active" in cmd else ""
+        return subprocess.CompletedProcess(cmd, 0, out, "")
+    monkeypatch.setattr(sr.subprocess, "run", fake)
+
+
+def test_run_tells_a_missing_command_from_a_timeout(monkeypatch):
+    ev = []
+    _fake_subprocess(monkeypatch, ev, missing=("doas",), timeout_on=("sudo",))
+    assert sr._run(["doas", "true"])[0] == sr.NOT_STARTED
+    assert sr._run(["sudo", "true"])[0] is None
+
+
+def test_remote_debug_run_tells_a_missing_command_from_a_timeout(monkeypatch):
+    from tools import remote_debug as rd
+    ev = []
+    _fake_subprocess(monkeypatch, ev, missing=("doas",), timeout_on=("sudo",))
+    assert rd._run(["doas", "true"])[0] == 127
+    assert rd._run(["sudo", "true"])[0] is None
+
+
+def test_without_doas_the_restart_uses_sudo(monkeypatch, events):
+    """No doas on the unit: the ticktalk stop and the halt go through sudo -n."""
+    _fake_subprocess(monkeypatch, events, missing=("doas",))
+    assert sr.power_cycle(log=lambda m: None)
+    assert ("run", tuple(sr.STOP_TICKTALK_CMDS[1])) in events
+    assert _halts(events)[-1] == ("run", tuple(sr.HALT_CMDS[1]))
+
+
+def _slow_halt_runner(ev, state):
+    """ticktalk running; the doas halt times out; systemd reports state."""
+    def run(cmd, timeout=30):
+        ev.append(("run", tuple(cmd)))
+        if "is-active" in cmd:
+            return 0, "active"
+        if "is-system-running" in cmd:
+            return 1, state
+        if tuple(cmd) == HALT:
+            return None, "timed out"
+        return 0, ""
+    return run
+
+
+def test_a_slow_halt_that_has_started_counts_as_started(events):
+    msgs = []
+    assert sr.power_cycle(run=_slow_halt_runner(events, "stopping"), log=msgs.append)
+    assert _halts(events) == [("run", HALT)]          # no second halt via sudo
+    assert _starts(events) == []                       # ticktalk not started again
+    assert "shutdown has started" in msgs[-1]
+
+
+def test_a_slow_halt_that_has_not_started_tries_sudo(events):
+    assert sr.power_cycle(run=_slow_halt_runner(events, "running"), log=lambda m: None)
+    assert _halts(events) == [("run", HALT), ("run", tuple(sr.HALT_CMDS[1]))]
