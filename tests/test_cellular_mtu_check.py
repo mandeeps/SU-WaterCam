@@ -67,10 +67,18 @@ def test_sweep_stops_at_the_first_size_that_fails_twice():
     assert p.reconnects == len(s.records)          # a new relay connection for every try
 
 
-def test_one_failure_after_an_untested_try_doesnt_say_twice():
-    s = m.sweep(FakeProbe(limit=1420, script={1430: ["advmss", "fail"]}))
-    assert (s.best, s.complete) == (1420, True)
-    assert "at 1430" in s.stop and "twice" not in s.stop
+def test_an_untested_try_doesnt_count_as_a_failure():
+    s = m.sweep(FakeProbe(limit=1420, script={1430: ["advmss", "fail", "pass"]}))
+    assert s.best == 1430                            # one failure only: the third try decides
+    s = m.sweep(FakeProbe(limit=1420, script={1430: ["advmss", "fail", "fail"]}))
+    assert (s.best, s.complete) == (1420, True) and s.stop.endswith("at 1430, twice")
+    assert len([r for r in s.records if r["size"] == 1430]) == 3
+
+
+def test_untested_twice_stops_without_a_third_try():
+    s = m.sweep(FakeProbe(limit=1460, script={1420: ["advmss", "advmss", "pass"]}))
+    assert (s.best, s.complete) == (1400, False)
+    assert len([r for r in s.records if r["size"] == 1420]) == 2
 
 
 def test_a_single_failure_gets_a_second_try():
@@ -687,6 +695,16 @@ def test_a_refused_job_leaves_the_running_jobs_pointer(job, system, monkeypatch)
     monkeypatch.setattr(m, "claim_cellular", lambda: None)
     assert m.run_job(str(job), UNIT) == 1
     assert open(m.POINTER).read() == "field-setup-mtu-running-1"
+
+
+def test_a_job_doesnt_remove_a_pointer_another_job_wrote_since(job, system, monkeypatch):
+    def up(conn, t):
+        with open(m.POINTER, "w") as f:            # another job took over meanwhile
+            f.write("field-setup-mtu-later-1")
+        return False
+    monkeypatch.setattr(system["transmit_ip"], "cellular_up", up)
+    m.run_job(str(job), UNIT)
+    assert open(m.POINTER).read() == "field-setup-mtu-later-1"
 
 
 def test_a_failed_state_write_doesnt_skip_the_cleanup(job, system, monkeypatch):

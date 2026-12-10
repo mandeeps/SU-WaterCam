@@ -19,8 +19,9 @@ How (decided 2026-12-09; documentation CELLULAR_MTU.md):
    keeps the old one), check with `ss` that it announced the size's MSS, check
    the path to the server is relayed, then send and fetch MTU_CHECK_BYTES through
    the API (POST/GET /ip/devices/{id}/mtu-check). A size passes only if both
-   transfers finish. A failing size gets one more try; a second failure stops the
-   sweep, so the result is the largest size of an unbroken run of passes.
+   transfers finish. A failing size gets one more try (a try that couldn't test
+   the size doesn't count as a failure); a second failure stops the sweep, so the
+   result is the largest size of an unbroken run of passes.
 3. The confirm: at the chosen size, the operator's laptop runs a printed command
    over SSH through the relay: `confirm NONCE` receives MTU_CHECK_BYTES, leaves a
    marker and sends MTU_CHECK_BYTES back; `received NONCE N` then reports how many
@@ -84,8 +85,9 @@ WINDOW_S = 18 * 60
 #: ... and systemd stops the job after this long (SIGTERM), ...
 JOB_KILL_S = 20 * 60
 #: ... giving its cleanup this long before SIGKILL (field setup sets TimeoutStopSec;
-#: the cleanup's own timeouts add up to about 440 s at worst)
-JOB_STOP_S = 480
+#: the cleanup's own timeouts add up to about 480 s at worst: cellular_down ~155 s with
+#: its locks, restore 250 s, tailscaled 60 s, the timer 15 s)
+JOB_STOP_S = 540
 #: Time kept free at the end of the window: no try starts after WINDOW_S less this
 #: (room for one try, setting up the confirm, the shortest confirm and a margin)
 SWEEP_RESERVE_S = 150 + 120 + 120 + 60
@@ -422,19 +424,24 @@ class Sweep:
 def sweep(probe: Probe, deadline: Optional[float] = None,
           clock: Callable[[], float] = time.monotonic) -> Sweep:
     """Try each size, smallest first, until one fails twice (see the module doc). A
-    size that failed or wasn't tested (other than a direct path) gets a second try;
-    no try starts after deadline."""
+    size gets up to three tries: it stops at a pass, an error, a direct path, a
+    second failure, or two tries with neither a failure nor a pass. No try starts
+    after deadline."""
     s = Sweep()
     for size in MTU_CHECK_SIZES:
-        for attempt in (1, 2):
+        fails = 0
+        for attempt in (1, 2, 3):
             if deadline is not None and clock() > deadline:
                 s.stop = f"out of time before trying {size}"
                 return s
             rec = check_size(probe, size)
             rec["attempt"] = attempt
             s.records.append(rec)
-            if rec["outcome"] in (PASS, ERROR) or rec.get("direct"):
+            fails += rec["outcome"] == FAIL
+            if rec["outcome"] in (PASS, ERROR) or rec.get("direct") or fails == 2:
                 break
+            if attempt == 2 and not fails:
+                break                   # untested twice: a third try won't change that
         if rec["outcome"] == PASS:
             s.best = size
             continue
