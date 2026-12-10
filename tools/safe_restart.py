@@ -3,7 +3,7 @@
 
 Never reboot a node, by any command: the Witty Pi cuts power when the Pi goes down, and nothing turns it back on, so the unit
 stays off until someone presses its button. Instead this arms the Witty Pi
-startup alarm DELAY_S (3 minutes) ahead and runs `shutdown -h now`; the Witty Pi powers the
+startup alarm DELAY_S (4 minutes) ahead and runs `shutdown -h now`; the Witty Pi powers the
 Pi on again when the alarm fires.
 
 The alarm is set from the Witty Pi RTC's own time, not the system clock: the
@@ -11,7 +11,7 @@ firmware fires it when the RTC reaches it, and the two clocks can differ
 (an RTC a day slow would fire a system-time alarm a day late). arm_startup
 reads the alarm back; if it can't be armed, nothing halts.
 
-    venv/bin/python tools/safe_restart.py [--delay 180]
+    venv/bin/python tools/safe_restart.py [--delay 240]
 """
 import argparse
 import os
@@ -25,9 +25,11 @@ if REPO not in sys.path:
 #: At shutdown, wittypi-next-wake.service (ensure_next_wake) replaces a startup
 #: alarm less than its MARGIN_S (120 s) ahead with the next schedule slot, which can
 #: be hours away. The shutdown reaches it a few seconds after the alarm is armed
-#: here, so the alarm must be well over 120 s ahead (as emergency_sleep.SLEEP_MIN_OFF_S).
-DELAY_S = 180
-MIN_DELAY_S = 180
+#: here, so the alarm must be well over 120 s ahead (emergency_sleep.SLEEP_MIN_OFF_S
+#: uses 180 s). 240 s leaves the halt two minutes to reach the hook, and still has
+#: the Pi off well before the alarm fires.
+DELAY_S = 240
+MIN_DELAY_S = 240
 HALT_CMDS = (["doas", "/usr/sbin/shutdown", "-h", "now"],
              ["sudo", "-n", "/usr/sbin/shutdown", "-h", "now"])
 #: ticktalk is stopped before the alarm is armed, so a slow stop can't eat into the
@@ -67,15 +69,25 @@ def _run(cmd, timeout=30):
         return None, str(e)
 
 
+RUNNING = ("active", "activating", "reloading")
+
+
 def _ticktalk_state(run):
     return (run([SYSTEMCTL, "is-active", "ticktalk.service"], timeout=15)[1] or "").strip()
+
+
+def _start_ticktalk(run, log):
+    log("starting ticktalk.service again, so the unit carries on with its normal cycle")
+    for cmd in START_TICKTALK_CMDS:
+        if run(cmd)[0] == 0:
+            return
 
 
 def stop_ticktalk(run=_run, log=print):
     """Stop ticktalk.service, once. True when it is stopped. If it can't be, and
     it was running (or starting), start it again so the unit carries on with its
     normal cycle instead of sitting idle."""
-    was_running = _ticktalk_state(run) in ("active", "activating", "reloading")
+    was_running = _ticktalk_state(run) in RUNNING
     for cmd in STOP_TICKTALK_CMDS:
         rc = run(cmd, timeout=STOP_WAIT_S)[0]
         if rc == 0:
@@ -85,10 +97,8 @@ def stop_ticktalk(run=_run, log=print):
     if _ticktalk_state(run) in ("inactive", "failed"):
         return True     # it finished stopping after all
     if was_running:
-        log("could not stop ticktalk.service: starting it again")
-        for cmd in START_TICKTALK_CMDS:
-            if run(cmd)[0] == 0:
-                break
+        log("could not stop ticktalk.service")
+        _start_ticktalk(run, log)
     return False
 
 
@@ -101,6 +111,7 @@ def power_cycle(delay_s=DELAY_S, log=print, run=_run, ready=None, ready_timeout_
         log("the Witty Pi daemon has not reported ready this boot (or the boot mark is "
             "missing): staying up instead of restarting")
         return False
+    was_running = _ticktalk_state(run) in RUNNING
     if not stop_ticktalk(run, log):
         log("could not stop ticktalk.service: staying up instead of restarting")
         return False
@@ -110,12 +121,16 @@ def power_cycle(delay_s=DELAY_S, log=print, run=_run, ready=None, ready_timeout_
         rb.arm_startup(wake)
     except Exception as e:
         log(f"could not arm the Witty Pi startup alarm ({e}): staying up instead of restarting")
+        if was_running:
+            _start_ticktalk(run, log)
         return False
     log(f"Witty Pi startup alarm armed {delay_s} s ahead (RTC): halting")
     for cmd in HALT_CMDS:
         if run(cmd)[0] == 0:
             return True
     log("could not halt: the startup alarm stays armed while the unit is up")
+    if was_running:
+        _start_ticktalk(run, log)
     return False
 
 

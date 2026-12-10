@@ -40,7 +40,7 @@ def _halts(ev):
 def test_stops_ticktalk_arms_on_the_rtc_then_halts(events):
     assert sr.power_cycle(run=_runner(events), log=lambda m: None)
     actions = [e for e in events if not (e[0] == "run" and "is-active" in e[1])]
-    assert actions == [("run", STOP), ("arm", RTC + 180), ("run", HALT)]
+    assert actions == [("run", STOP), ("arm", RTC + 240), ("run", HALT)]
 
 
 def test_delay_has_a_floor(events):
@@ -111,7 +111,7 @@ OFF   H23 M45
 
 
 @pytest.mark.parametrize("schedule", [SCHEDULE, None])
-@pytest.mark.parametrize("halt_after_s", [5, 30, 55])
+@pytest.mark.parametrize("halt_after_s", [5, 30, 55, 90, 115])
 def test_the_shutdown_hook_keeps_the_restart_alarm(events, schedule, halt_after_s):
     """wittypi-next-wake.service runs ensure_next_wake at shutdown: it must leave
     the alarm alone, not replace it with the next slot (or the fallback wake)."""
@@ -205,3 +205,34 @@ def test_start_command_matches_the_doas_rule():
         rules = f.read()
     assert ("permit nopass :pi as root cmd /usr/bin/systemctl args "
             + " ".join(sr.START_TICKTALK_CMDS[0][2:])) in rules
+
+
+
+def _running_runner(ev, halt_rc=0):
+    """ticktalk is running; the halt answers halt_rc."""
+    def run(cmd, timeout=30):
+        ev.append(("run", tuple(cmd)))
+        if "is-active" in cmd:
+            return 0, "active"
+        if "/usr/sbin/shutdown" in cmd:
+            return halt_rc, ""
+        return 0, ""
+    return run
+
+
+def test_ticktalk_is_started_again_when_the_halt_fails(events):
+    assert not sr.power_cycle(run=_running_runner(events, halt_rc=1), log=lambda m: None)
+    assert _starts(events) == [("run", tuple(sr.START_TICKTALK_CMDS[0]))]
+
+
+def test_ticktalk_is_started_again_when_the_alarm_cannot_be_armed(monkeypatch, events):
+    def boom(*a, **k):
+        raise RuntimeError("i2c")
+    monkeypatch.setattr(rb, "arm_startup", boom)
+    assert not sr.power_cycle(run=_running_runner(events), log=lambda m: None)
+    assert _halts(events) == [] and len(_starts(events)) == 1
+
+
+def test_a_halt_that_starts_does_not_start_ticktalk(events):
+    assert sr.power_cycle(run=_running_runner(events), log=lambda m: None)
+    assert _starts(events) == []

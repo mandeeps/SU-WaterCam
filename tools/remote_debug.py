@@ -547,7 +547,8 @@ def _retry():
     The session survives the restart: tick() re-establishes it. The restart runs
     after the lock is released (it can take minutes: stopping ticktalk, the halt),
     so a start or stop from LoRa or the CLI isn't held up; "rebooted" is saved
-    first, so it happens once."""
+    first, so it happens once, and cleared again if the restart didn't happen
+    (the unit is still up), so a later retry tries again."""
     with _Lock():
         state = load_state()
         if not state or not state.get("active") or state.get("tailscale"):
@@ -564,7 +565,13 @@ def _retry():
             _connect(state)
     if restart:
         log(f"still unreachable after {REBOOT_AFTER} retries: restarting")
-        power_cycle()
+        if not power_cycle():
+            # still up: let a later retry try the restart again
+            with _Lock():
+                state = load_state()
+                if state and state.get("active"):
+                    state["rebooted"] = False
+                    _write_json(STATE_FILE, state)
         return None
     return state
 

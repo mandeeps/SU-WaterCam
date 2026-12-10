@@ -5,7 +5,7 @@
 #
 # A reboot leaves a Witty Pi unit OFF: the Witty Pi cuts power when the Pi goes
 # down and nothing turns it back on. Restart with tools/safe_restart.py instead
-# (startup alarm 3 minutes ahead on the Witty Pi RTC, then a halt).
+# (startup alarm 4 minutes ahead on the Witty Pi RTC, then a halt).
 #
 # Shell functions, not aliases: an alias only matches the first word, so
 # `sudo reboot` would get past it. Only the reboot forms are refused; every other
@@ -91,6 +91,10 @@ _hm_is_reboot_via() {
         case $a in
             *=*) i=$((i + 1)); continue ;;
         esac
+        if [ "${a##*/}" = command ]; then
+            local next=$((i + 1))
+            case ${!next:-} in -v|-V) return 1 ;; esac     # a lookup, not a run
+        fi
         case ${a##*/} in
             sudo|doas) _hm_is_reboot_via "${@:i+1}"; return ;;
             env|nice|nohup|ionice|timeout|stdbuf|setsid|command|exec|time|chrt|taskset)
@@ -114,7 +118,7 @@ _hm_refuse() {
         echo "Refused: never reboot a HazMapper node. The Witty Pi cuts power when the Pi"
         echo "goes down, so a reboot leaves the unit off until someone presses its button."
         echo "To restart: /home/pi/SU-WaterCam/venv/bin/python /home/pi/SU-WaterCam/tools/safe_restart.py"
-        echo "(arms the startup alarm 3 minutes ahead, then halts)."
+        echo "(arms the startup alarm 4 minutes ahead, then halts)."
     } >&2
     return 1
 }

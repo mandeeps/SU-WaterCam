@@ -77,7 +77,7 @@ Halting is not affected. Anything that says "reboot to finish" (a kernel or
 firmware update) needs a halt and the button instead.
 To restart a unit you can't reach by hand, run
 `/home/pi/SU-WaterCam/venv/bin/python /home/pi/SU-WaterCam/tools/safe_restart.py`:
-it arms the Witty Pi startup alarm 3 minutes ahead, reads it back, then halts
+it arms the Witty Pi startup alarm 4 minutes ahead, reads it back, then halts
 (less than 2 minutes ahead, the shutdown hook `ensure_next_wake.py` would
 replace it with the next schedule slot).
 

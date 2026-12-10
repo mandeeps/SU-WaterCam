@@ -372,7 +372,7 @@ def test_tick_power_cycles_once_when_retries_keep_failing(node, witty_rtc):
     # startup alarm first, on the RTC's clock, then a halt; never a reboot
     i = [e[0] for e in events].index("arm")
     assert events[i - 1] == ("run", ("doas", "/usr/bin/systemctl", "stop", "ticktalk.service"))
-    assert events[i] == ("arm", rtc + 180)
+    assert events[i] == ("arm", rtc + 240)
     assert events[i + 1] == ("run", ("doas", "/usr/sbin/shutdown", "-h", "now"))
     assert not [e for e in events if e[0] == "run" and "-r" in e[1]]
     for _ in range(3):                             # still down: retries, no second restart
@@ -393,7 +393,7 @@ def test_restart_stays_up_when_the_alarm_cannot_be_armed(node, monkeypatch):
     for _ in range(rd.REBOOT_AFTER + 1):
         _rewind_last_try()
         rd.tick()
-    assert rd.load_state()["rebooted"]
+    assert not rd.load_state()["rebooted"]         # still up: a later retry tries again
     assert not [c for c in node.run.call_args_list if "shutdown" in " ".join(c.args[0])]
 
 
@@ -617,3 +617,21 @@ def test_the_restart_waits_only_briefly_for_the_wittypi_daemon(node, monkeypatch
     monkeypatch.setattr(sr, "_daemon_ready", lambda timeout_s=0: asked.append(timeout_s) or False)
     rd.power_cycle()
     assert asked == [rd.RESTART_READY_TIMEOUT_S]
+
+
+def test_a_failed_restart_is_tried_again_at_the_next_retry(node, monkeypatch):
+    results = [False, True]
+    calls = []
+    monkeypatch.setattr(rd, "power_cycle", lambda: calls.append(1) or results.pop(0))
+    rd.start(60, connection="wifi")
+    for _ in range(rd.REBOOT_AFTER + 1):
+        _rewind_last_try()
+        rd.tick()
+    assert len(calls) == 1 and not rd.load_state()["rebooted"]
+    _rewind_last_try()
+    rd.tick()
+    assert len(calls) == 2 and rd.load_state()["rebooted"]
+    for _ in range(2):
+        _rewind_last_try()
+        rd.tick()
+    assert len(calls) == 2                         # it worked: no third try

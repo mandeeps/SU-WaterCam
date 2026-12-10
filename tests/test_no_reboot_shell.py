@@ -92,6 +92,12 @@ def test_other_uses_run(stubs, line, first):
     assert ran and ran[0] == first
 
 
+@pytest.mark.parametrize("line", ["command -v reboot", "command -V reboot", "sudo command -v reboot"])
+def test_command_lookups_are_not_refused(stubs, line):
+    rc, err, ran = sh(stubs, line)
+    assert "Refused" not in err
+
+
 def test_non_interactive_shells_are_untouched(stubs):
     rc, err, ran = sh(stubs, "reboot", interactive=False)
     assert "Refused" not in err and ran == ["reboot "]
