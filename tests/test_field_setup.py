@@ -1012,12 +1012,35 @@ def test_first_capture_warns_about_the_old_model(env, monkeypatch):
 
 # ── cellular MTU check (tools/cellular_mtu_check.py; documentation CELLULAR_MTU.md) ──
 
-def test_the_confirm_command_checks_status_first_then_sends_with_the_code(env):
+def test_the_confirm_command_checks_status_first_then_sends_with_the_code_then_reports(env):
     cmd = fs.mtu_confirm_command("ufo-01-01-099.example.ts.net", "abc123")
-    status, _, transfer = cmd.partition(" && ")
+    status, transfer, report = cmd.split(" && ")
     assert status.startswith("ssh pi@ufo-01-01-099.example.ts.net '") and status.endswith(" status'")
-    assert "head -c 262144 /dev/urandom | ssh pi@ufo-01-01-099.example.ts.net '" in transfer
-    assert transfer.endswith(" confirm abc123' | wc -c")
+    assert transfer.startswith("n=$(head -c 262144 /dev/urandom | ssh pi@ufo-01-01-099.example.ts.net '")
+    assert transfer.endswith(" confirm abc123' | wc -c)")
+    assert report.startswith('ssh pi@ufo-01-01-099.example.ts.net "') and report.endswith(' received abc123 $n"')
+
+
+def test_the_confirm_command_runs_in_a_shell(env, tmp_path):
+    """The whole command, with ssh replaced by a script that runs the unit's side
+    locally: the laptop's count reaches the unit."""
+    import shutil
+    if not shutil.which("sh"):
+        pytest.skip("no sh")
+    log = tmp_path / "ssh.log"
+    fake = tmp_path / "bin" / "ssh"
+    fake.parent.mkdir()
+    fake.write_text('#!/bin/sh\nshift\necho "$*" >> %s\ncase "$*" in\n'
+                    '  *" status") echo ready ;;\n'
+                    '  *" confirm "*) head -c 262144 >/dev/null; head -c 262144 /dev/zero ;;\n'
+                    'esac\n' % log)
+    fake.chmod(0o755)
+    cmd = fs.mtu_confirm_command("unit.example.ts.net", "abc123")
+    r = subprocess.run(["sh", "-c", cmd], capture_output=True, text=True,
+                       env={**os.environ, "PATH": f"{fake.parent}:{os.environ['PATH']}"}, timeout=30)
+    assert r.returncode == 0, r.stderr
+    last = log.read_text().splitlines()[-1].split()
+    assert last[-3:] == ["received", "abc123", "262144"]
 
 
 def _mtu_result(best=1430, confirm_ok=True, direct=False, complete=True):
@@ -1055,9 +1078,12 @@ def test_a_direct_path_caps_the_profile_but_keeps_a_value_under_the_cap(env, cur
 def test_the_check_starts_as_root_and_stores_only_the_codes_hash(env, monkeypatch):
     from tools import cellular_mtu_check as mtu
 
+    monkeypatch.setattr(mtu, "STATE_DIR", str(env / "state"))
+
     def started(argv):
-        job = argv[-1]
-        with open(os.path.join(job, "result.json"), "w") as f:
+        unit = argv[-1]
+        os.makedirs(mtu.state_dir(unit))
+        with open(mtu.result_path(unit), "w") as f:
             json.dump(_mtu_result(), f)
         return ""
     runner = FakeRunner([("tailscale status --json", json.dumps({"Self": {"DNSName": "ufo-099.example.ts.net."}}), 0),
@@ -1068,6 +1094,9 @@ def test_the_check_starts_as_root_and_stores_only_the_codes_hash(env, monkeypatc
     assert res["sweep"]["best"] == 1430
     start = runner.ran("systemd-run")[0]
     assert "User=pi" not in start and "RuntimeMaxSec=%d" % mtu.JOB_KILL_S in start
+    assert "TimeoutStopSec=%d" % mtu.JOB_STOP_S in start
+    unit = ctx.session.values["mtu_job_unit"]
+    assert mtu.UNIT_RE.match(unit) and start.endswith(f"mtu_check {unit}") and f"--unit={unit}" in start
     spec = json.load(open(os.path.join(ctx.session.path, "mtu_check", "job.json")))
     nonce = re.search(r"confirm ([0-9a-f]+)'", ctx.session.values["mtu_confirm_command"]).group(1)
     assert spec == {"conn": "Quectel", "setup": "hotspot", "nonce_hash": mtu.nonce_hash(nonce)}
@@ -1075,15 +1104,59 @@ def test_the_check_starts_as_root_and_stores_only_the_codes_hash(env, monkeypatc
 
 
 def test_a_rerun_shows_the_running_check_instead_of_starting_another(env, monkeypatch):
-    ctx, ui = ctx_for([], FakeRunner([]))
-    job = os.path.join(ctx.session.path, "mtu_check")
-    os.makedirs(job)
-    open(os.path.join(job, "job.json"), "w").write("{}")
+    from tools import cellular_mtu_check as mtu
+    monkeypatch.setattr(mtu, "STATE_DIR", str(env / "state"))
+    ctx, ui = ctx_for(["n"], FakeRunner([("systemctl is-active field-setup-mtu-1-ab", "active\n", 0)]))
+    ctx.session.values["mtu_job_unit"] = "field-setup-mtu-1-ab"
     ctx.session.values["mtu_confirm_command"] = "ssh pi@x 'status' && ..."
-    monkeypatch.setattr(fs, "wait_mtu_result", lambda c, j: {"waited": True})
-    assert fs._cellular_mtu_test(ctx, "Quectel") == {"waited": True}
+    monkeypatch.setattr(fs, "wait_mtu_result", lambda c, unit: {"waited": unit})
+    assert fs._cellular_mtu_test(ctx, "Quectel") == {"waited": "field-setup-mtu-1-ab"}
     assert not ctx._run.ran("systemd-run")
     assert any("still running" in o for o in ui.output) and any("ssh pi@x" in o for o in ui.output)
+
+
+def test_a_check_that_ended_without_a_result_is_reported_and_can_start_again(env, monkeypatch):
+    from tools import cellular_mtu_check as mtu
+    monkeypatch.setattr(mtu, "STATE_DIR", str(env / "state"))
+    ctx, ui = ctx_for([], FakeRunner([("systemctl is-active", "inactive\n", 3)]))
+    res = fs.wait_mtu_result(ctx, "field-setup-mtu-1-ab")
+    assert res["no_result"] and "without a result" in res["error"]
+    assert mtu.decide(res, "1420")[:2] == ("fail", None)
+    # On a rerun, starting again is the default
+    asked = []
+    ctx.ui.yes_no = lambda prompt, default=None: asked.append((prompt, default)) or False
+    ctx.session.values["mtu_job_unit"] = "field-setup-mtu-1-ab"
+    assert fs._cellular_mtu_test(ctx, "Quectel")["no_result"]
+    assert asked[0][0].strip().startswith("Check cellular again") and asked[0][1] is True
+
+
+def test_a_check_that_couldnt_start_doesnt_leave_the_rerun_waiting(env, monkeypatch):
+    from tools import cellular_mtu_check as mtu
+    monkeypatch.setattr(mtu, "STATE_DIR", str(env / "state"))
+    runner = FakeRunner([("systemd-run", "", 1)])
+    ctx, ui = ctx_for(["y"], runner)
+    res = fs._cellular_mtu_test(ctx, "Quectel")
+    assert res == {"error": "the background check couldn't be started"}
+    assert "mtu_job_unit" not in ctx.session.values
+    assert not runner.ran("systemctl is-active")
+
+
+def test_a_profile_that_cant_be_changed_fails_the_step(env):
+    runner = FakeRunner([("-g gsm.mtu", "1500\n", 0), ("connection modify", "", 1)])
+    ctx, ui = ctx_for([], runner)
+    status, msg = fs._apply_mtu_result(ctx, "Quectel", _mtu_result())
+    assert status == "fail" and "couldn't be changed" in msg
+
+
+def test_a_check_that_stopped_before_cellular_says_not_tested(env, monkeypatch):
+    ctx, ui = ctx_for([], FakeRunner(NODE + [("-g gsm.mtu", "1420\n", 0)]))
+    ui.yes_no = lambda prompt, default=None: "Check cellular" in prompt
+    monkeypatch.setattr(fs, "_site_wifi_test", lambda c: {"site": "site", "ok": True})
+    monkeypatch.setattr(fs, "_cellular_mtu_test", lambda c, conn: {"error": "the app (ticktalk) is running"})
+    res = fs.step_connectivity(ctx)
+    assert any("Cellular: not tested" in o for o in ui.output)
+    assert not any("did not reach the server" in o for o in ui.output)
+    assert res.values["connectivity"]["cellular"] is None
 
 
 def test_a_failed_mtu_check_fails_the_connectivity_step(env, monkeypatch):

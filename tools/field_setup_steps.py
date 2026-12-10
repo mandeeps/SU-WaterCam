@@ -1034,24 +1034,29 @@ def unit_tailnet_name(ctx: "Context") -> str:
 
 
 def mtu_confirm_command(host: str, nonce: str) -> str:
-    """What the operator runs on the laptop: first a status check that sends nothing,
-    then, once the unit is ready, 256 KiB each way and the one-time code."""
+    """What the operator runs on the laptop: a status check that sends nothing; once
+    the unit is ready, 256 KiB each way with the one-time code; then a report of how
+    many bytes came back, which the unit needs to count the confirm."""
     from tools.cellular_mtu_check import MTU_CHECK_BYTES
     tool = f"{VENV_PY} {os.path.join(REPO, 'tools', 'cellular_mtu_check.py')}"
-    return (f"ssh pi@{host} '{tool} status' && head -c {MTU_CHECK_BYTES} /dev/urandom | "
-            f"ssh pi@{host} '{tool} confirm {nonce}' | wc -c")
+    return (f"ssh pi@{host} '{tool} status' && n=$(head -c {MTU_CHECK_BYTES} /dev/urandom | "
+            f"ssh pi@{host} '{tool} confirm {nonce}' | wc -c) && ssh pi@{host} \"{tool} received {nonce} $n\"")
 
 
 def _say_confirm_steps(ui, command: str) -> None:
-    from tools.cellular_mtu_check import MTU_CHECK_BYTES
-    ui.say("  When this session drops, wait about 8 minutes, then run this on your laptop (it must reach")
+    ui.say("  When this session drops, wait about 5 minutes, then run this on your laptop (it must reach")
     ui.say("  the unit over the internet, not over the unit's own Wi-Fi; a phone hotspot is fine):")
     ui.say("")
     ui.say("    " + command)
     ui.say("")
-    ui.say(f"  It prints 'ready' and then {MTU_CHECK_BYTES}. If it prints 'not ready yet', run it again a")
-    ui.say("  minute later. You have 5 minutes once it is ready. The unit's Wi-Fi comes back by itself")
-    ui.say("  within 20 minutes; then run field_setup.py again to see the result.")
+    ui.say("  While the unit is still checking it prints 'not ready yet': run it again every minute until it")
+    ui.say("  prints 'ready' and then 'Done'. The unit waits up to 5 minutes once it is ready. Its Wi-Fi")
+    ui.say("  comes back by itself within 20 minutes; then run field_setup.py again to see the result.")
+
+
+def _mtu_job_running(ctx: "Context", unit: str) -> bool:
+    r = ctx.run(["systemctl", "is-active", unit], timeout=15)
+    return (r.stdout or "").strip() in ("active", "activating", "deactivating", "reloading")
 
 
 def _cellular_mtu_test(ctx: "Context", conn: str) -> Optional[Dict[str, Any]]:
@@ -1060,15 +1065,16 @@ def _cellular_mtu_test(ctx: "Context", conn: str) -> Optional[Dict[str, Any]]:
     from tools import cellular_mtu_check as mtu
     ui = ctx.ui
     job = os.path.join(ctx.session.path, "mtu_check")
-    if not ctx.dry_run and os.path.exists(os.path.join(job, "job.json")):
-        if not os.path.exists(os.path.join(job, "result.json")):
+    unit = ctx.session.values.get("mtu_job_unit") or ""
+    if not ctx.dry_run and unit:
+        if _mtu_job_running(ctx, unit) and not os.path.exists(mtu.result_path(unit)):
             ui.say("  Cellular check: the check started earlier is still running; waiting for it.")
             if ctx.session.values.get("mtu_confirm_command"):
                 _say_confirm_steps(ui, ctx.session.values["mtu_confirm_command"])
-            return wait_mtu_result(ctx, job)
-        res = wait_mtu_result(ctx, job)
+        res = wait_mtu_result(ctx, unit)
+        stuck = bool(res and res.get("no_result"))
         if not ui.yes_no("  Check cellular again? (this drops your connection again for up to 20 minutes)",
-                         default=False):
+                         default=stuck):
             return res
     ui.say("  The cellular check runs from a background job, because it turns the unit's Wi-Fi off: it")
     ui.say("  starts cellular as a scheduled wake does, finds the largest packet size the cellular path")
@@ -1084,38 +1090,46 @@ def _cellular_mtu_test(ctx: "Context", conn: str) -> Optional[Dict[str, Any]]:
         ui.say("  (dry run) would start the background cellular check")
         return None
     os.makedirs(job, exist_ok=True)
-    for f in ("result.json", "state.json"):
-        try:
-            os.remove(os.path.join(job, f))
-        except FileNotFoundError:
-            pass
     nonce = secrets.token_hex(8)
     with open(os.path.join(job, "job.json"), "w") as f:
         json.dump({"conn": conn, "setup": ctx.session.values.get("setup_connection") or "",
                    "nonce_hash": mtu.nonce_hash(nonce)}, f)
+    unit = f"field-setup-mtu-{time.strftime('%H%M%S')}-{secrets.token_hex(2)}"
     command = mtu_confirm_command(host, nonce)
+    ctx.session.values["mtu_job_unit"] = unit
     ctx.session.values["mtu_confirm_command"] = command
     ctx.session.save()
     _say_confirm_steps(ui, command)
-    unit = f"field-setup-mtu-{time.strftime('%H%M%S')}"
-    ctx.change(f"start the background cellular check ({unit})",
-               ["sudo", "systemd-run", f"--unit={unit}", "-p", f"RuntimeMaxSec={mtu.JOB_KILL_S}",
-                "-p", f"Environment=WATERCAM_REPO={REPO}", "--collect", VENV_PY,
-                os.path.join(TOOLS_DIR, "cellular_mtu_check.py"), "job", job])
-    return wait_mtu_result(ctx, job)
+    if not ctx.change(f"start the background cellular check ({unit})",
+                      ["sudo", "systemd-run", f"--unit={unit}", "-p", f"RuntimeMaxSec={mtu.JOB_KILL_S}",
+                       "-p", f"TimeoutStopSec={mtu.JOB_STOP_S}", "-p", f"Environment=WATERCAM_REPO={REPO}",
+                       "--collect", VENV_PY, os.path.join(TOOLS_DIR, "cellular_mtu_check.py"), "job", job, unit]):
+        ctx.session.values.pop("mtu_job_unit", None)
+        ctx.session.save()
+        return {"error": "the background check couldn't be started"}
+    return wait_mtu_result(ctx, unit)
 
 
-def wait_mtu_result(ctx: "Context", job: str) -> Optional[Dict[str, Any]]:
-    from tools.cellular_mtu_check import JOB_KILL_S
-    path = os.path.join(job, "result.json")
-    end = time.monotonic() + JOB_KILL_S + 60
-    while time.monotonic() < end:
+def wait_mtu_result(ctx: "Context", unit: str) -> Optional[Dict[str, Any]]:
+    """The job's result once it is written; a result with no_result if the job ended
+    without one (killed, or the unit lost power); None if it is still running."""
+    from tools.cellular_mtu_check import JOB_KILL_S, JOB_STOP_S, result_path
+    path = result_path(unit)
+    end = time.monotonic() + JOB_KILL_S + JOB_STOP_S + 60
+    while True:
         if os.path.exists(path):
             try:
                 with open(path) as f:
                     return json.load(f)
             except ValueError:
                 return {"error": "the check's result couldn't be read"}
+        if not _mtu_job_running(ctx, unit):
+            if os.path.exists(path):
+                continue
+            return {"error": "the check ended without a result (it was killed, or the unit lost power)",
+                    "no_result": True}
+        if time.monotonic() >= end:
+            break
         time.sleep(5)
     ctx.ui.say("  Cellular check: no result yet. Run field_setup.py again later to see it.")
     return None
@@ -1201,8 +1215,12 @@ def step_connectivity(ctx: Context) -> StepResult:
             results["cellular"] = None
             mtu_check = ("warn", "not checked: cellular and remote access over it are untested")
         else:
-            results["cellular"] = bool(res.get("server_ok"))
-            ui.say(f"  Cellular: {'reaches the server' if results['cellular'] else 'did not reach the server'}.")
+            if "server_ok" in res:
+                results["cellular"] = bool(res["server_ok"])
+                ui.say(f"  Cellular: {'reaches the server' if results['cellular'] else 'did not reach the server'}.")
+            else:
+                results["cellular"] = None
+                ui.say("  Cellular: not tested (the check stopped before it).")
             mtu_check = _apply_mtu_result(ctx, conn, res)
         results["cellular_mtu"] = {"status": mtu_check[0], "message": mtu_check[1]}
     else:

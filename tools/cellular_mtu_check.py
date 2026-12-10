@@ -22,15 +22,22 @@ How (decided 2026-12-09; documentation CELLULAR_MTU.md):
    transfers finish. A failing size gets one more try; a second failure stops the
    sweep, so the result is the largest size of an unbroken run of passes.
 3. The confirm: at the chosen size, the operator's laptop runs a printed command
-   (`... cellular_mtu_check.py confirm NONCE`) over SSH through the relay; it sends
-   and receives MTU_CHECK_BYTES and leaves a marker the job checks.
+   over SSH through the relay: `confirm NONCE` receives MTU_CHECK_BYTES, leaves a
+   marker and sends MTU_CHECK_BYTES back; `received NONCE N` then reports how many
+   bytes the laptop got. The job needs both, so each direction is checked.
 Field setup (tools/field_setup_steps.py) starts the job, prints the command and
 applies the result to the cellular profile: the largest size that passed and was
 confirmed, never above MTU_CAP.
 
-Run as: `cellular_mtu_check.py job DIR` (root, from field setup), `status` and
-`confirm NONCE` (pi, from the operator's laptop over SSH), `restore CONN SETUP`
-(root, the safety timer).
+Run as: `cellular_mtu_check.py job DIR UNIT` (root, from field setup: DIR holds
+field setup's job.json, UNIT is the systemd unit's name), `status`, `confirm NONCE`
+and `received NONCE N` (pi, from the operator's laptop over SSH), `restore CONN
+SETUP` (root, the safety timer).
+
+Files: the job, as root, writes only under STATE_DIR/UNIT (root's, readable by pi:
+state.json, result.json) and RUN_DIR (the pointer to the running job); the confirm,
+as pi, writes only in RUN_DIR/UNIT-confirm, which root creates for pi. Root never
+writes into a folder pi owns, and opens pi's files without following symlinks.
 """
 from __future__ import annotations
 
@@ -57,26 +64,39 @@ MTU_CHECK_SIZES = (1360, 1380, 1400, 1420, 1430, 1440, 1460)
 MTU_FLOOR, MTU_CAP = MTU_CHECK_SIZES[0], MTU_CHECK_SIZES[-1]
 #: Sent and fetched at each size, and by the confirm (256 KiB: many full-size segments)
 MTU_CHECK_BYTES = 262144
-#: What `ss` shows as advmss is the link MTU less the IPv4 (20) and TCP (20) headers and
-#: the TCP timestamp option (12): link 1500 shows 1448, 1400 shows 1348 (005, 2026-12-10)
-SS_MSS_OVERHEAD = {4: 52, 6: 72}
+#: What `ss` shows as advmss is the link MTU less the IP (IPv4 20, IPv6 40) and TCP (20)
+#: headers, and less the TCP timestamp option (12) when the connection uses timestamps
+#: (`ss` then shows "ts"): link 1500 shows 1448, 1400 shows 1348 (005, 2026-12-10)
+SS_MSS_OVERHEAD = {4: 40, 6: 60}
+SS_TS_OPTION = 12
 #: A transfer that gets no bytes for this long has stalled
 TRANSFER_STALL_S = 20
-#: A transfer that takes longer than this in all has stalled too
-TRANSFER_MAX_S = 120
+#: Each direction of a transfer that takes longer than this in all has stalled too
+TRANSFER_MAX_S = 60
+#: The upload is sent in pieces this size (each must leave within the connect timeout)
+UPLOAD_PIECE = 8192
 #: How long the job waits for the server after Tailscale (re)starts
 SERVER_WAIT_S = 60
 #: How long the job waits for the operator's confirm at the chosen size
 CONFIRM_WINDOW_S = 300
 #: Wi-Fi comes back by itself this long after the job starts (the safety timer) ...
 WINDOW_S = 18 * 60
-#: ... and systemd stops the job after this long
+#: ... and systemd stops the job after this long (SIGTERM), ...
 JOB_KILL_S = 20 * 60
-#: The sweep stops starting new sizes this long before the window ends (room for the confirm)
-SWEEP_DEADLINE_S = WINDOW_S - CONFIRM_WINDOW_S - 120
-#: Where the confirm finds the running job (root writes it; /run is cleared at boot)
-POINTER_DIR = "/run/field-setup-mtu"
-POINTER = os.path.join(POINTER_DIR, "current")
+#: ... giving its cleanup this long before SIGKILL (field setup sets TimeoutStopSec)
+JOB_STOP_S = 330
+#: Time kept free at the end of the window: no try starts after WINDOW_S less this
+#: (room for one try, setting up the confirm, the shortest confirm and a margin)
+SWEEP_RESERVE_S = 150 + 120 + 120 + 60
+#: The shortest confirm window worth opening, and the margin left before the timer
+CONFIRM_MIN_S, CONFIRM_MARGIN_S = 120, 60
+#: Root's folder for each job's state and result (pi reads them)
+STATE_DIR = "/var/lib/field-setup-mtu"
+#: The running job's name, and the confirm's folders (/run is cleared at boot)
+RUN_DIR = "/run/field-setup-mtu"
+POINTER = os.path.join(RUN_DIR, "current")
+#: Names field setup gives the job's systemd unit
+UNIT_RE = re.compile(r"^field-setup-mtu-[0-9a-z-]{1,40}$")
 CELLULAR_IFACE = "wwan0"
 WIFI_IFACE = "wlan0"
 
@@ -89,20 +109,48 @@ def _now() -> str:
 
 
 def _write_json(path: str, data: Dict[str, Any]) -> None:
-    """Written whole or not at all (a reader never sees half a file)."""
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
+    """Written whole or not at all (a reader never sees half a file), readable by
+    all, into a new file that is never a symlink."""
+    tmp = f"{path}.{os.getpid()}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(fd, "w") as f:
         json.dump(data, f, indent=2)
     os.replace(tmp, path)
 
 
 def _read_json(path: str) -> Optional[Dict[str, Any]]:
+    """A JSON object from path, or None; a symlink is not followed (root reads pi's files)."""
     try:
-        with open(path) as f:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd) as f:
             data = json.load(f)
         return data if isinstance(data, dict) else None
     except (OSError, ValueError):
         return None
+
+
+def state_dir(unit: str) -> str:
+    return os.path.join(STATE_DIR, unit)
+
+
+def result_path(unit: str) -> str:
+    return os.path.join(state_dir(unit), "result.json")
+
+
+def confirm_dir(unit: str) -> str:
+    return os.path.join(RUN_DIR, f"{unit}-confirm")
+
+
+def _root_dir(path: str, mode: int = 0o755) -> None:
+    """Make path (if missing) and check it is root's own folder, not a symlink."""
+    import stat
+    try:
+        os.mkdir(path, mode)
+    except FileExistsError:
+        pass
+    st = os.lstat(path)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
+        raise RuntimeError(f"{path} isn't a folder only root can write")
 
 
 def nonce_hash(nonce: str) -> str:
@@ -168,7 +216,7 @@ def parse_ss(text: str) -> List[Dict[str, Any]]:
     """Established TCP connections from `ss -tin state established ...`: local and
     remote address, and the segment sizes the kernel reports (advmss: what this end
     announced, without the timestamp option; rcvmss: the largest segment received;
-    mss: what this end sends; pmtu: the path MTU it uses)."""
+    mss: what this end sends; pmtu: the path MTU it uses; ts: timestamps in use)."""
     conns: List[Dict[str, Any]] = []
     for line in text.splitlines():
         if not line.strip():
@@ -183,6 +231,8 @@ def parse_ss(text: str) -> List[Dict[str, Any]]:
                 m = re.search(rf"(?<![a-z_]){key}:(\d+)", line)
                 if m:
                     conns[-1][key] = int(m.group(1))
+            if re.search(r"(?<![a-z_:])ts(?![a-z_:])", line):
+                conns[-1]["ts"] = True
     return [c for c in conns if c]
 
 
@@ -197,12 +247,17 @@ def relay_connection(conns: List[Dict[str, Any]], local_addrs: List[str], relay_
     return None
 
 
-def expected_advmss(size: int, addr: str) -> int:
+def expected_advmss(size: int, addr: str, ts: bool = True) -> int:
     try:
         version = ipaddress.ip_address(addr).version
     except ValueError:
         version = 4
-    return size - SS_MSS_OVERHEAD[version]
+    return size - SS_MSS_OVERHEAD[version] - (SS_TS_OPTION if ts else 0)
+
+
+def announced(conn: Optional[Dict[str, Any]], size: int) -> bool:
+    """The relay connection announced the MSS of a link MTU of size."""
+    return bool(conn) and conn.get("advmss") == expected_advmss(size, conn.get("local", ""), bool(conn.get("ts")))
 
 
 # ── the bulk transfer through the API ────────────────────────────────────────
@@ -214,6 +269,31 @@ class Transfer:
     http_error: bool = False        # the server refused (429, 401, 5xx): not a stall
     up_s: Optional[float] = None
     down_s: Optional[float] = None
+
+
+class _TooSlow(Exception):
+    pass
+
+
+class _Upload:
+    """The upload body, read in UPLOAD_PIECE pieces (each piece gets the socket's
+    own timeout) and stopped once max_s has passed. Has a length, so it is sent with
+    a Content-Length."""
+
+    def __init__(self, body: bytes, max_s: float, clock: Callable[[], float]):
+        self.body, self.pos, self.clock = body, 0, clock
+        self.end = clock() + max_s
+
+    def __len__(self) -> int:
+        return len(self.body) - self.pos
+
+    def read(self, n: int = -1) -> bytes:
+        if self.pos and self.clock() > self.end:
+            raise _TooSlow()
+        n = UPLOAD_PIECE if n is None or n < 0 else min(n, UPLOAD_PIECE)
+        piece = self.body[self.pos:self.pos + n]
+        self.pos += len(piece)
+        return piece
 
 
 def bulk_transfer(session, base_url: str, device_id: str, headers: Dict[str, str],
@@ -228,9 +308,13 @@ def bulk_transfer(session, base_url: str, device_id: str, headers: Dict[str, str
     body = os.urandom(nbytes)
     start = clock()
     try:
-        r = session.post(url, data=body, timeout=(15, stall_s),
+        r = session.post(url, data=_Upload(body, max_s, clock), timeout=(15, stall_s),
                          headers={**headers, "Content-Type": "application/octet-stream"})
+    except _TooSlow:
+        return Transfer(False, f"upload too slow (more than {max_s} s)")
     except requests.RequestException as e:
+        if isinstance(e.__context__, _TooSlow) or isinstance(getattr(e, "__cause__", None), _TooSlow):
+            return Transfer(False, f"upload too slow (more than {max_s} s)")
         return Transfer(False, f"upload stalled ({type(e).__name__})")
     if r.status_code != 200:
         return Transfer(False, f"upload refused: HTTP {r.status_code}", http_error=True)
@@ -296,11 +380,10 @@ def check_size(probe: Probe, size: int) -> Dict[str, Any]:
                 if path else "the server isn't in Tailscale's peer list", "direct": bool(path)}
     conn = probe.relay_conn(path["relay"])
     rec["conn"] = conn
-    want = expected_advmss(size, (conn or {}).get("local", ""))
-    if not conn or conn.get("advmss") != want:
-        return {**rec, "outcome": UNTESTED,
-                "reason": f"the relay connection didn't announce this size (advmss "
-                          f"{(conn or {}).get('advmss', 'not found')}, expected {want})"}
+    if not announced(conn, size):
+        return {**rec, "outcome": UNTESTED, "reason": "Tailscale's relay connection didn't take this size",
+                "detail": f"advmss {(conn or {}).get('advmss', 'not found')}, expected "
+                          f"{expected_advmss(size, (conn or {}).get('local', ''), bool((conn or {}).get('ts')))}"}
     t = probe.transfer()
     rec["transfer"] = {"ok": t.ok, "reason": t.reason, "up_s": t.up_s, "down_s": t.down_s}
     if t.http_error:
@@ -322,17 +405,19 @@ class Sweep:
 
 def sweep(probe: Probe, deadline: Optional[float] = None,
           clock: Callable[[], float] = time.monotonic) -> Sweep:
-    """Try each size, smallest first, until one fails twice (see the module doc)."""
+    """Try each size, smallest first, until one fails twice (see the module doc). A
+    size that failed or wasn't tested (other than a direct path) gets a second try;
+    no try starts after deadline."""
     s = Sweep()
     for size in MTU_CHECK_SIZES:
-        if deadline is not None and clock() > deadline:
-            s.stop = f"out of time before trying {size}"
-            return s
         for attempt in (1, 2):
+            if deadline is not None and clock() > deadline:
+                s.stop = f"out of time before trying {size}"
+                return s
             rec = check_size(probe, size)
             rec["attempt"] = attempt
             s.records.append(rec)
-            if rec["outcome"] != FAIL:
+            if rec["outcome"] in (PASS, ERROR) or rec.get("direct"):
                 break
         if rec["outcome"] == PASS:
             s.best = size
@@ -395,45 +480,62 @@ def decide(result: Optional[Dict[str, Any]], current: str) -> Tuple[str, Optiona
 
 # ── the confirm (runs as pi, over SSH from the operator's laptop) ────────────
 
-def _job_dir() -> Optional[str]:
+def running_unit() -> Optional[str]:
+    """The running job's unit name, from the pointer root wrote, or None."""
     try:
         with open(POINTER) as f:
-            d = f.read().strip()
+            unit = f.read().strip()
     except OSError:
         return None
-    return d if d and os.path.isdir(d) else None
+    return unit if UNIT_RE.match(unit) else None
 
 
-def job_phase(job: Optional[str]) -> str:
-    st = _read_json(os.path.join(job, "state.json")) if job else None
-    return (st or {}).get("phase", "")
+def job_state(unit: Optional[str]) -> Dict[str, Any]:
+    return (_read_json(os.path.join(state_dir(unit), "state.json")) if unit else None) or {}
 
 
-def cmd_status(out=None) -> int:
+def cmd_status(out=None, clock: Callable[[], float] = time.time) -> int:
     """'ready' (0), 'not ready yet' (2) or 'no check running' (3); reads no input."""
     out = out or sys.stdout
-    job = _job_dir()
-    phase = job_phase(job)
+    unit = running_unit()
+    st = job_state(unit)
+    phase = st.get("phase", "")
     if phase == "confirm":
-        print("ready", file=out)
+        left = int(max(0, (st.get("confirm_until") or 0) - clock()) // 60)
+        print(f"ready ({left} min left)" if st.get("confirm_until") else "ready", file=out)
         return 0
-    if job and phase in ("starting", "sweep"):
-        print("not ready yet: the unit is still checking sizes; run it again in a minute", file=out)
+    if unit and phase in ("starting", "sweep"):
+        print("not ready yet: the unit is still checking sizes; run the command again in a minute", file=out)
         return 2
-    print("no check running", file=out)
+    print("no check running" + (" (it has finished; the unit's Wi-Fi is coming back)" if phase == "done" else ""),
+          file=out)
     return 3
+
+
+def _confirm_gate(nonce: str, stderr) -> Optional[str]:
+    """The running job's unit if it is waiting for this code's confirm; else None,
+    with the reason on stderr."""
+    unit = running_unit()
+    if job_state(unit).get("phase") != "confirm":
+        print("not ready: run the status command first", file=stderr)
+        return None
+    spec = _read_json(os.path.join(state_dir(unit), "spec.json")) or {}
+    if nonce_hash(nonce) != spec.get("nonce_hash"):
+        print("wrong code: this isn't the command field setup printed for the running check", file=stderr)
+        return None
+    return unit
 
 
 def cmd_confirm(nonce: str, stdin=None, stdout=None, stderr=None,
                 status_json: Optional[Callable[[], Dict[str, Any]]] = None) -> int:
     """Read MTU_CHECK_BYTES, write the marker, send MTU_CHECK_BYTES back. stdout
-    carries only the data (the laptop counts it)."""
+    carries only the data (the laptop counts it). A wrong code or a short upload
+    leaves nothing, so the operator can run the command again."""
     stdin = stdin or sys.stdin.buffer
     stdout = stdout or sys.stdout.buffer
     stderr = stderr or sys.stderr
-    job = _job_dir()
-    if job_phase(job) != "confirm":
-        print("not ready: run the status command first", file=stderr)
+    unit = _confirm_gate(nonce, stderr)
+    if not unit:
         return 2
     n = 0
     while n < MTU_CHECK_BYTES:
@@ -450,17 +552,49 @@ def cmd_confirm(nonce: str, stdin=None, stdout=None, stderr=None,
         status = status_json() if status_json else _tailscale_status()
     except Exception:   # noqa: BLE001 - recorded as unknown
         status = {}
+    folder = confirm_dir(unit)
+    try:
+        os.remove(os.path.join(folder, "received.json"))     # from an earlier try
+    except FileNotFoundError:
+        pass
     marker = {"nonce": nonce, "at": _now(), "bytes": n, "ssh_connection": ssh, "client": client,
               "path": peer_path(status, ip_matcher(client)) if client else None}
-    _write_json(os.path.join(job, "confirm", "marker.json"), marker)
+    _write_json(os.path.join(folder, "marker.json"), marker)
     stdout.write(os.urandom(MTU_CHECK_BYTES))
     stdout.flush()
     return 0
 
 
-def check_marker(marker: Optional[Dict[str, Any]], want_hash: str) -> Dict[str, Any]:
-    """The confirm's verdict from its marker: ok only with the right nonce, every
-    byte, and a session through a relay."""
+def cmd_received(nonce: str, count: str, out=None, stderr=None) -> int:
+    """The laptop's report of how many bytes the confirm sent back: the job finishes
+    the confirm when this arrives."""
+    out = out or sys.stdout
+    stderr = stderr or sys.stderr
+    unit = _confirm_gate(nonce, stderr)
+    if not unit:
+        return 2
+    folder = confirm_dir(unit)
+    if not _read_json(os.path.join(folder, "marker.json")):
+        print("the confirm didn't run: run the whole command again", file=stderr)
+        return 4
+    try:
+        n = int(str(count).strip())
+    except ValueError:
+        n = -1
+    _write_json(os.path.join(folder, "received.json"), {"bytes": n, "at": _now()})
+    if n == MTU_CHECK_BYTES:
+        print(f"Done: {n} bytes each way. The unit's Wi-Fi comes back within a few minutes; then run "
+              "field_setup.py again to see the result.", file=out)
+    else:
+        print(f"Only {n} of {MTU_CHECK_BYTES} bytes reached your laptop: this size fails. The unit's Wi-Fi "
+              "comes back within a few minutes; then run field_setup.py again.", file=out)
+    return 0
+
+
+def check_marker(marker: Optional[Dict[str, Any]], want_hash: str,
+                 received: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """The confirm's verdict from its marker and the laptop's report: ok only with
+    the right code, every byte both ways, and a session through a relay."""
     if not marker:
         return {"ok": False, "reason": "the confirm from your laptop wasn't done in time"}
     if nonce_hash(str(marker.get("nonce", ""))) != want_hash:
@@ -472,6 +606,11 @@ def check_marker(marker: Optional[Dict[str, Any]], want_hash: str) -> Dict[str, 
         return {"ok": False, "reason": "couldn't tell how your laptop reached the unit"}
     if not path.get("relayed"):
         return {"ok": False, "direct": True, "reason": "your SSH session went direct, not through a relay"}
+    if not received:
+        return {"ok": False, "reason": "your laptop didn't report what it received (the command's last part)"}
+    if received.get("bytes") != MTU_CHECK_BYTES:
+        return {"ok": False, "reason": f"only {received.get('bytes')} of {MTU_CHECK_BYTES} bytes from the "
+                                       "unit reached your laptop"}
     return {"ok": True, "client": marker.get("client"), "path": path}
 
 
@@ -506,6 +645,7 @@ class SystemProbe(Probe):
         return set_link_mtu(self.iface, size) and link_mtu(self.iface) == size
 
     def reconnect(self) -> bool:
+        _run(["ip", "route", "flush", "cache"], timeout=15)     # no path MTU learned at another size
         if _run(["sudo", "-n", "systemctl", "restart", "tailscaled"], timeout=60).returncode != 0:
             return False
         end = time.monotonic() + 30
@@ -547,22 +687,30 @@ def _systemctl_active(unit: str) -> bool:
     return _run(["systemctl", "is-active", "--quiet", unit], timeout=15).returncode == 0
 
 
-def cellular_busy() -> bool:
-    """Another upload is using cellular now (it holds tools/lock_utils.py's users lock)."""
+def claim_cellular() -> Optional[int]:
+    """tools/lock_utils.py's cellular users lock, held exclusively (an fd), or None if
+    an upload is using cellular now. Held while the job restarts cellular, so no
+    upload starts on it meanwhile (one that tries waits, in CellularUsers.join)."""
     import fcntl
     from tools.lock_utils import CELLULAR_USERS_LOCK
     try:
-        fd = os.open(CELLULAR_USERS_LOCK, os.O_RDONLY)
+        fd = os.open(CELLULAR_USERS_LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o666)
     except OSError:
-        return False
+        try:
+            fd = os.open(CELLULAR_USERS_LOCK, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError:
+            return -1               # no coordination possible: as CellularUsers does, go ahead
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        fcntl.flock(fd, fcntl.LOCK_UN)
-        return False
+        return fd
     except OSError:
-        return True
-    finally:
         os.close(fd)
+        return None
+
+
+def release_claim(fd: Optional[int]) -> None:
+    if fd is not None and fd >= 0:
+        os.close(fd)                # closing the only fd releases the lock
 
 
 def safety_timer_argv(unit: str, conn: str, setup: str, python: str, script: str) -> List[str]:
@@ -594,54 +742,70 @@ def restore(conn: str, setup: str, nm: Callable[..., subprocess.CompletedProcess
             break
         time.sleep(5)
     out["setup_restored"] = restored
+    _run(["systemctl", "start", "tailscaled"], timeout=60)     # running, whatever the sweep left
     return out
 
 
-class _Stop(Exception):
-    """SIGTERM or SIGHUP: run the cleanup and stop."""
+class _Stop(BaseException):
+    """SIGTERM or SIGHUP: run the cleanup and stop. A BaseException, so code that
+    catches Exception (power_on_modem, for one) can't swallow it."""
 
 
 def _raise_stop(signum, _frame):
     raise _Stop(signal.Signals(signum).name)
 
 
-def run_job(job: str, probe_factory: Callable[[Any], Probe] = SystemProbe) -> int:
-    """The detached job (see the module doc). Writes state.json as it goes and
-    result.json at the end, always restoring Wi-Fi and taking cellular down."""
+def run_job(job: str, unit: str, probe_factory: Callable[[Any], Probe] = SystemProbe,
+            clock: Callable[[], float] = time.monotonic) -> int:
+    """The detached job (see the module doc). Reads field setup's job.json from job;
+    writes state.json as it goes and result.json at the end under STATE_DIR/unit.
+    Undoes what it changed (Wi-Fi off, cellular up), and nothing if it refused to start."""
+    t0 = clock()
+    timer_end = t0 + WINDOW_S
+    if not UNIT_RE.match(unit or ""):
+        print(f"bad unit name {unit!r}", file=sys.stderr)
+        return 64
+    _root_dir(STATE_DIR)
+    _root_dir(RUN_DIR)
+    out = state_dir(unit)
+    os.mkdir(out, 0o755)                    # a new folder for each run: never an old one
     spec = _read_json(os.path.join(job, "job.json")) or {}
-    conn, setup = spec.get("conn") or "Quectel", spec.get("setup") or ""
+    conn = spec.get("conn") if isinstance(spec.get("conn"), str) and spec.get("conn") else "Quectel"
+    setup = spec.get("setup") if isinstance(spec.get("setup"), str) else ""
+    want_hash = str(spec.get("nonce_hash") or "")
+    _write_json(os.path.join(out, "spec.json"), {"conn": conn, "setup": setup, "nonce_hash": want_hash})
     res: Dict[str, Any] = {"started": _now(), "conn": conn, "setup": setup}
-    state = os.path.join(job, "state.json")
+    state = os.path.join(out, "state.json")
 
-    def phase(p: str) -> None:
-        _write_json(state, {"phase": p, "at": _now()})
+    def phase(p: str, **extra: Any) -> None:
+        _write_json(state, {"phase": p, "at": _now(), **extra})
 
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, _raise_stop)
-    timer = f"field-setup-mtu-restore-{os.path.basename(job.rstrip('/'))}"
+    timer = f"{unit}-restore"
     users = None
+    claim: Optional[int] = None
+    changed = False                         # Wi-Fi or cellular touched: the cleanup undoes it
     try:
         phase("starting")
         time.sleep(3)                       # let the interactive session print its notice
         if _systemctl_active("ticktalk"):
             res["error"] = "the app (ticktalk) is running: put the unit on hold first"
             return 1
-        if cellular_busy():
+        claim = claim_cellular()
+        if claim is None:
             res["error"] = "an upload is using cellular right now: try again in a few minutes"
             return 1
-        os.makedirs(POINTER_DIR, exist_ok=True)
-        os.makedirs(os.path.join(job, "confirm"), exist_ok=True)
-        try:
-            os.remove(os.path.join(job, "confirm", "marker.json"))     # a rerun's old confirm doesn't count
-        except FileNotFoundError:
-            pass
-        _give_to_pi(os.path.join(job, "confirm"))
-        with open(POINTER, "w") as f:
-            f.write(job)
+        folder = confirm_dir(unit)
+        os.mkdir(folder, 0o700)             # new, in root's folder: pi writes the confirm here
+        _chown_pi(folder)
         t = _run(safety_timer_argv(timer, conn, setup, sys.executable, os.path.abspath(__file__)))
         if t.returncode != 0:
             res["error"] = f"couldn't start the safety timer: {(t.stderr or t.stdout).strip()[-200:]}"
             return 1
+        with open(POINTER, "w") as f:
+            f.write(unit)
+        changed = True
         _run(["nmcli", "device", "disconnect", WIFI_IFACE], timeout=30)
         from tools import usb_power
         from tools.lock_utils import CellularUsers
@@ -656,9 +820,13 @@ def run_job(job: str, probe_factory: Callable[[Any], Probe] = SystemProbe) -> in
             res["usb_holders"] = others
         time.sleep(10)
         power_on_modem()
+        up = cellular_up(conn, 90)
+        # From here on an upload may share cellular, as with any other upload
+        release_claim(claim)
+        claim = None
         users = CellularUsers()
         users.join()
-        if not cellular_up(conn, 90):
+        if not up:
             res["error"] = "cellular didn't come up"
             return 1
         tx = IPTransmitter()
@@ -668,45 +836,52 @@ def run_job(job: str, probe_factory: Callable[[Any], Probe] = SystemProbe) -> in
         probe.reconnect()
         res["server_ok"] = probe.wait_server(SERVER_WAIT_S)
         phase("sweep")
-        sw = sweep(probe, deadline=time.monotonic() + SWEEP_DEADLINE_S)
+        sw = sweep(probe, deadline=timer_end - SWEEP_RESERVE_S, clock=clock)
         res["sweep"] = {"best": sw.best, "complete": sw.complete, "stop": sw.stop, "direct": sw.direct,
                         "records": sw.records}
         if sw.best and sw.complete:
             rec = check_size_setup_only(probe, sw.best)
             res["confirm_setup"] = rec
+            window = min(CONFIRM_WINDOW_S, timer_end - CONFIRM_MARGIN_S - clock())
             if rec.get("outcome") != PASS:
                 res["confirm"] = {"ok": False, "reason": f"couldn't set up the confirm at {sw.best}: "
                                                          f"{rec.get('reason')}"}
+            elif window < CONFIRM_MIN_S:
+                res["confirm"] = {"ok": False, "reason": "out of time for the confirm from your laptop"}
             else:
-                phase("confirm")
-                res["confirm"] = wait_confirm(job, spec.get("nonce_hash", ""))
+                phase("confirm", confirm_until=time.time() + window)
+                res["confirm"] = wait_confirm(folder, want_hash, window_s=window, clock=clock)
         return 0
     except _Stop as e:
-        res["error"] = f"stopped ({e})"
+        res["error"] = f"the check was stopped before it finished ({e})"
         return 1
     except Exception as e:  # noqa: BLE001 - recorded; the cleanup still runs
         res["error"] = f"the check failed: {e}"
         return 1
     finally:
+        # A second signal mustn't cut the cleanup short (systemd allows JOB_STOP_S for it)
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, signal.SIG_IGN)
         phase("done")
         try:
             os.remove(POINTER)
         except OSError:
             pass
-        left = False
-        if users is not None:
-            # As an upload does: cellular goes down now unless another upload joined meanwhile
-            from tools.transmit_ip import cellular_down
-            try:
-                res["cellular_down"] = users.leave(True, teardown=lambda: cellular_down(conn))
-                left = True
-            except Exception as e:  # noqa: BLE001 - restore() takes it down instead
-                res["cellular_down"] = f"failed: {e}"
-        res["restore"] = restore(conn, setup, take_down=not left)
+        release_claim(claim)
+        if changed:
+            left = False
+            if users is not None:
+                # As an upload does: cellular goes down now unless another upload joined meanwhile
+                from tools.transmit_ip import cellular_down
+                try:
+                    res["cellular_down"] = users.leave(True, teardown=lambda: cellular_down(conn))
+                    left = True
+                except Exception as e:  # noqa: BLE001 - restore() takes it down instead
+                    res["cellular_down"] = f"failed: {e}"
+            res["restore"] = restore(conn, setup, take_down=not left)
         _run(["systemctl", "stop", f"{timer}.timer"], timeout=15)
         res["finished"] = _now()
-        _write_json(os.path.join(job, "result.json"), res)
-        _give_to_pi(job)
+        _write_json(os.path.join(out, "result.json"), res)
 
 
 def check_size_setup_only(probe: Probe, size: int) -> Dict[str, Any]:
@@ -716,48 +891,37 @@ def check_size_setup_only(probe: Probe, size: int) -> Dict[str, Any]:
         return {"outcome": ERROR, "reason": f"couldn't set {size}"}
     if not probe.wait_server(SERVER_WAIT_S):
         return {"outcome": FAIL, "reason": "the server didn't answer"}
+    if probe.default_iface() != CELLULAR_IFACE:
+        return {"outcome": UNTESTED, "reason": "the default route isn't cellular"}
     path = probe.server_path()
     conn = probe.relay_conn(path["relay"]) if path and path.get("relay") else None
-    want = expected_advmss(size, (conn or {}).get("local", ""))
-    if not conn or conn.get("advmss") != want:
-        return {"outcome": UNTESTED, "reason": "the relay connection didn't announce the size"}
+    if not announced(conn, size):
+        return {"outcome": UNTESTED, "reason": "Tailscale's relay connection didn't take the size"}
     return {"outcome": PASS, "conn": conn}
 
 
-def wait_confirm(job: str, want_hash: str, window_s: float = CONFIRM_WINDOW_S,
+def wait_confirm(folder: str, want_hash: str, window_s: float = CONFIRM_WINDOW_S,
                  clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep
                  ) -> Dict[str, Any]:
-    marker_path = os.path.join(job, "confirm", "marker.json")
+    """Wait for the laptop's report (received.json, after the marker); the verdict."""
     end = clock() + window_s
+    marker = None
     while clock() < end:
-        marker = _read_json(marker_path)
-        if marker:
-            return check_marker(marker, want_hash)
+        marker = _read_json(os.path.join(folder, "marker.json"))
+        received = _read_json(os.path.join(folder, "received.json"))
+        if marker and received:
+            return check_marker(marker, want_hash, received)
         sleep(3)
-    return check_marker(None, want_hash)
+    return check_marker(marker, want_hash, None)
 
 
-def _give_to_pi(path: str) -> None:
-    """Under root, pi owns the job's files: field setup reads them as pi, and the
-    confirm, as pi, writes its marker into confirm/ (mode 0700, so no one else can)."""
+def _chown_pi(path: str) -> None:
+    """Give pi a folder root just made (not a symlink: lchown)."""
     if os.geteuid() != 0:
         return
-    try:
-        import pwd
-        pi = pwd.getpwnam("pi")
-    except (ImportError, KeyError):
-        return
-    for root, dirs, files in os.walk(path):
-        for name in [root] + [os.path.join(root, n) for n in dirs + files]:
-            try:
-                os.chown(name, pi.pw_uid, pi.pw_gid)
-            except OSError:
-                pass
-            if os.path.basename(name) == "confirm" and os.path.isdir(name):
-                try:
-                    os.chmod(name, 0o700)
-                except OSError:
-                    pass
+    import pwd
+    pi = pwd.getpwnam("pi")
+    os.chown(path, pi.pw_uid, pi.pw_gid, follow_symlinks=False)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -767,12 +931,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         return cmd_status()
     if cmd == "confirm" and len(args) == 1:
         return cmd_confirm(args[0])
-    if cmd == "job" and len(args) == 1:
-        return run_job(args[0])
+    if cmd == "received" and len(args) == 2:
+        return cmd_received(args[0], args[1])
+    if cmd == "job" and len(args) == 2:
+        return run_job(args[0], args[1])
     if cmd == "restore" and len(args) == 2:
         print(json.dumps(restore(args[0], args[1])))
         return 0
-    print("usage: cellular_mtu_check.py status | confirm NONCE | job DIR | restore CONN SETUP", file=sys.stderr)
+    print("usage: cellular_mtu_check.py status | confirm NONCE | received NONCE N | job DIR UNIT "
+          "| restore CONN SETUP", file=sys.stderr)
     return 64
 
 

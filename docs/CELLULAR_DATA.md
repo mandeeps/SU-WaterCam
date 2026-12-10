@@ -150,7 +150,9 @@ breaks connections. So:
   1420 while it is still automatic (0), and lowers a value above 1460 to 1460
   unless it is run with `--keep-cellular-mtu`. A value from 1 to 1460 is left as
   it is. It changes only the stored profile; a link that is up keeps its MTU until
-  the next bring-up.
+  the next bring-up. `--keep-cellular-mtu` is new in the release that brings the
+  cap: an update to that release runs the installed (older) installer first, which
+  doesn't know the option, so that update always applies the cap.
 - **Field setup's cellular check** (`tools/cellular_mtu_check.py`, replacing the
   earlier TLS-handshake probe, which could pass a size the relay path couldn't
   carry: #421) measures what Tailscale's relay connection carries, the way a
@@ -159,12 +161,14 @@ breaks connections. So:
   1380, 1400, 1420, 1430, 1440 and 1460 in turn it sets the link's MTU, restarts
   `tailscaled` so the relay connection opens again at that size (a TCP connection
   keeps the segment size it announced when it opened), checks with `ss` that it
-  did (advmss is the MTU less 52 on IPv4: headers plus the timestamp option) and
+  did (advmss is the MTU less 40 on IPv4, and less 12 more when the connection uses
+  TCP timestamps) and
   that the path to the server is relayed, then sends and fetches 256 KiB through
   the API (`/ip/devices/{id}/mtu-check`). A size that fails gets one more try; a
   second failure ends the sweep. Then the operator's laptop confirms the largest
-  size that passed with one SSH session through a relay (a printed command, with a
-  one-time code). Only then is it saved to `gsm.mtu`. A direct path (no relay)
+  size that passed through a relay with a printed command (with a one-time code):
+  it sends 256 KiB to the unit over SSH, gets 256 KiB back, and reports the count
+  to the unit in a last short SSH call. Only then is it saved to `gsm.mtu`. A direct path (no relay)
   doesn't test the size: the profile keeps its value if it is at most 1460, and is
   set to 1460 otherwise. Anything else (no size passed, no confirm, the check cut
   short) leaves the profile as it is and fails the step. A separate system timer
