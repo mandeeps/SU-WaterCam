@@ -69,6 +69,10 @@ def sh(stubs, line, interactive=True):
     "sudo env --split-string 'systemctl reboot'", "sudo env -iS 'reboot now'", "sudo env -Sreboot",
     "sudo env -iu VAR reboot", "sudo env -a name reboot", "sudo env --argv0 name reboot",
     "sudo env - reboot", "sudo taskset 3 reboot",
+    "sudo env -S '' reboot", "sudo env -iS '' reboot", "sudo env --split-string '' reboot",
+    "sudo env -S '-i reboot'", "sudo env -S '-u FOO reboot'", "sudo env -S $'FOO=1\\nreboot'",
+    "sudo env -iSreboot", "sudo env -iS'sudo reboot'", "sudo env -S '\"reboot\"'",
+    "sudo env -S 'sudo\\_reboot'", "sudo env -S 'env -S \"env -S reboot\"'", "sudo env -uS reboot",
 ])
 def test_reboots_are_refused(stubs, line):
     rc, err, ran = sh(stubs, line)
@@ -103,6 +107,9 @@ def test_reboots_are_refused(stubs, line):
     ("sudo ionice -c 3 ls", "sudo ionice -c 3 ls"),
     ("sudo env -S 'ls -l'", "sudo env -S ls -l"),
     ("sudo env -iu VAR ls", "sudo env -iu VAR ls"),
+    ("sudo env -S '-i ls'", "sudo env -S -i ls"),
+    ("sudo env -C -S ls", "sudo env -C -S ls"),
+    ("sudo env -S", "sudo env -S"),
     ("sudo taskset 3 dd if=reboot", "sudo taskset 3 dd if=reboot"),
     ("sudo taskset -c 0 ed reboot", "sudo taskset -c 0 ed reboot"),
 ])

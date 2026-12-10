@@ -124,16 +124,37 @@ _hm_is_reboot_via() {
                     a=${!i}
                     if [ "$w" = env ]; then
                         # env -S / --split-string: the string is itself a command line
+                        # (env's own quoting, \_ and ${VAR} in it are only roughly
+                        # handled, and abbreviated long options not at all: this
+                        # catches habit, the masked systemd targets do the rest)
+                        local has=0
                         str=
                         case $a in
-                            --split-string|-S|-[!-]*S) str=${@:i+1:1}; skip=2 ;;
-                            --split-string=*) str=${a#--split-string=}; skip=1 ;;
-                            -S?*) str=${a#-S}; skip=1 ;;
+                            --split-string|-S) has=1; str=${@:i+1:1}; skip=2 ;;
+                            --split-string=*) has=1; str=${a#--split-string=}; skip=1 ;;
+                            -[!-]*)
+                                # S in a short cluster: the rest of the cluster is
+                                # the string, or the next word when S ends it; a
+                                # value letter before S (-uS) takes the rest instead
+                                rest2=${a#-}
+                                while [ -n "$rest2" ]; do
+                                    case ${rest2:0:1} in
+                                        S) has=1; str=${rest2:1}; skip=1
+                                           if [ -z "$str" ]; then str=${@:i+1:1}; skip=2; fi
+                                           break ;;
+                                        [uCa]) break ;;
+                                    esac
+                                    rest2=${rest2:1}
+                                done ;;
                         esac
-                        if [ -n "$str" ]; then
-                            local -a sw
-                            read -ra sw <<< "$str"
-                            _hm_is_reboot_via -- "${sw[@]}" "${@:i+skip}"
+                        if [ $has = 1 ]; then
+                            # the split words may be env's own options (-S '-i cmd'),
+                            # so they go back through env; each round drops one -S
+                            str=${str//[\"\']/}
+                            str=${str//\\_/ }
+                            local -a sw=()
+                            IFS=$' \t\n' read -r -d '' -a sw <<< "$str" || :
+                            _hm_is_reboot_via -- env "${sw[@]}" "${@:i+skip}"
                             return
                         fi
                     fi
