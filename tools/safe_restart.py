@@ -61,12 +61,26 @@ def _daemon_ready(timeout_s=READY_TIMEOUT_S):
         return False
 
 
+#: _run's return code for a command that could not be started (e.g. no doas
+#: installed), as a shell reports it; the next command (sudo) is then tried.
+#: None is kept for a timeout: the command may still be running.
+NOT_STARTED = 127
+
+
 def _run(cmd, timeout=30):
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         return r.returncode, (r.stdout + r.stderr).strip()
-    except (OSError, subprocess.SubprocessError) as e:
+    except OSError as e:
+        return NOT_STARTED, str(e)
+    except subprocess.SubprocessError as e:
         return None, str(e)
+
+
+def _shutting_down(run):
+    """systemd has started a shutdown (is-system-running says 'stopping')."""
+    out = run([SYSTEMCTL, "is-system-running"], timeout=10)[1] or ""
+    return out.strip().splitlines()[-1:] == ["stopping"]
 
 
 RUNNING = ("active", "activating", "reloading")
@@ -126,7 +140,11 @@ def power_cycle(delay_s=DELAY_S, log=print, run=_run, ready=None, ready_timeout_
         return False
     log(f"Witty Pi startup alarm armed {delay_s} s ahead (RTC): halting")
     for cmd in HALT_CMDS:
-        if run(cmd)[0] == 0:
+        rc = run(cmd)[0]
+        if rc == 0:
+            return True
+        if rc is None and _shutting_down(run):
+            log("the halt command was slow to return, but the shutdown has started")
             return True
     log("could not halt: the startup alarm stays armed while the unit is up")
     if was_running:

@@ -92,19 +92,99 @@ _hm_is_reboot_via() {
             *=*) i=$((i + 1)); continue ;;
         esac
         if [ "${a##*/}" = command ]; then
-            local next=$((i + 1))
-            case ${!next:-} in -v|-V) return 1 ;; esac     # a lookup, not a run
+            # a lookup, not a run: -v or -V among command's options (-p -v, -pv)
+            local j=$((i + 1))
+            while [ $j -le $# ]; do
+                case ${!j} in
+                    -*[vV]*) return 1 ;;
+                    -*) j=$((j + 1)) ;;
+                    *) break ;;
+                esac
+            done
         fi
-        case ${a##*/} in
+        local w=${a##*/} vals
+        case $w in
             sudo|doas) _hm_is_reboot_via "${@:i+1}"; return ;;
             env|nice|nohup|ionice|timeout|stdbuf|setsid|command|exec|time|chrt|taskset)
+                # options whose value is the next word (timeout -s KILL, env -u VAR)
+                case $w in
+                    env) vals='|-u|--unset|-C|--chdir|-a|--argv0|' ;;
+                    nice) vals='|-n|--adjustment|' ;;
+                    ionice) vals='|-c|--class|-n|--classdata|-p|--pid|-P|--pgid|-u|--uid|' ;;
+                    timeout) vals='|-s|--signal|-k|--kill-after|' ;;
+                    stdbuf) vals='|-i|-o|-e|--input|--output|--error|' ;;
+                    time) vals='|-f|--format|-o|--output|' ;;
+                    chrt) vals='|-T|--sched-runtime|-P|--sched-period|-D|--sched-deadline|' ;;
+                    exec) vals='|-a|' ;;
+                    *) vals='' ;;
+                esac
+                local pos=0 skip rest2 str
                 i=$((i + 1))
                 while [ $i -le $# ]; do
-                    case ${!i} in
-                        -*|*=*|[0-9]*) i=$((i + 1)) ;;
+                    a=${!i}
+                    if [ "$w" = env ]; then
+                        # env -S / --split-string: the string is itself a command line
+                        # (env's own quoting, \_ and ${VAR} in it are only roughly
+                        # handled, and abbreviated long options not at all: this
+                        # catches habit, the masked systemd targets do the rest)
+                        local has=0
+                        str=
+                        case $a in
+                            --split-string|-S) has=1; str=${@:i+1:1}; skip=2 ;;
+                            --split-string=*) has=1; str=${a#--split-string=}; skip=1 ;;
+                            -[!-]*)
+                                # S in a short cluster: the rest of the cluster is
+                                # the string, or the next word when S ends it; a
+                                # value letter before S (-uS) takes the rest instead
+                                rest2=${a#-}
+                                while [ -n "$rest2" ]; do
+                                    case ${rest2:0:1} in
+                                        S) has=1; str=${rest2:1}; skip=1
+                                           if [ -z "$str" ]; then str=${@:i+1:1}; skip=2; fi
+                                           break ;;
+                                        [uCa]) break ;;
+                                    esac
+                                    rest2=${rest2:1}
+                                done ;;
+                        esac
+                        if [ $has = 1 ]; then
+                            # the split words may be env's own options (-S '-i cmd'),
+                            # so they go back through env; each round drops one -S
+                            str=${str//[\"\']/}
+                            str=${str//\\_/ }
+                            local -a sw=()
+                            IFS=$' \t\n' read -r -d '' -a sw <<< "$str" || :
+                            _hm_is_reboot_via -- env "${sw[@]}" "${@:i+skip}"
+                            return
+                        fi
+                    fi
+                    if [ -n "$vals" ] && [[ $vals == *"|$a|"* ]]; then
+                        i=$((i + 2)); continue
+                    fi
+                    case $a in
+                        --*|-|*=*) i=$((i + 1)) ;;
+                        -?*)
+                            # a short cluster (-iu VAR): the first letter that takes a
+                            # value ends it; at the end of the cluster, the value is
+                            # the next word
+                            rest2=${a#-}; skip=1
+                            while [ -n "$rest2" ]; do
+                                if [[ $vals == *"|-${rest2:0:1}|"* ]]; then
+                                    [ ${#rest2} -eq 1 ] && skip=2
+                                    break
+                                fi
+                                rest2=${rest2:1}
+                            done
+                            i=$((i + skip)) ;;
+                        [0-9]*) i=$((i + 1)); pos=1 ;;
                         *) break ;;
                     esac
                 done
+                # taskset's mask (f, ff, 0x3) or CPU list comes before the command,
+                # unless a numeric one was already skipped
+                if [ "$w" = taskset ] && [ $pos = 0 ] && [ $i -lt $# ] && [[ ${!i} =~ ^[0-9a-fA-FxX,-]+$ ]]; then
+                    i=$((i + 1))
+                fi
                 continue ;;
         esac
         break

@@ -58,6 +58,21 @@ def sh(stubs, line, interactive=True):
     "sudo timeout 5 reboot", "sudo nohup reboot", "sudo doas reboot", "doas sudo -n reboot",
     "sudo -a pam reboot", "sudo --login-class x reboot", "systemctl --job-mode replace reboot",
     "systemctl start ctrl-alt-del.target",
+    # wrapper options whose value is the next word
+    "sudo timeout -s KILL 5 reboot", "sudo timeout --signal KILL 5 reboot", "sudo timeout -k 10 5 reboot",
+    "sudo env -u VAR reboot", "sudo env --unset VAR systemctl reboot", "sudo env -C /tmp reboot",
+    "sudo nice --adjustment 5 reboot", "sudo ionice -c 3 reboot", "sudo ionice -c 2 -n 7 reboot",
+    "sudo stdbuf -o L reboot", "sudo time -f x reboot", "sudo time -o out reboot",
+    "sudo chrt -T 5 -P 10 0 reboot", "sudo taskset f reboot", "sudo taskset -c 0-3 reboot",
+    "sudo taskset 0x3 systemctl reboot", "sudo exec -a x reboot", "sudo command -p reboot",
+    "sudo env -S 'reboot now'", "sudo env -S reboot", "sudo env --split-string=reboot",
+    "sudo env --split-string 'systemctl reboot'", "sudo env -iS 'reboot now'", "sudo env -Sreboot",
+    "sudo env -iu VAR reboot", "sudo env -a name reboot", "sudo env --argv0 name reboot",
+    "sudo env - reboot", "sudo taskset 3 reboot",
+    "sudo env -S '' reboot", "sudo env -iS '' reboot", "sudo env --split-string '' reboot",
+    "sudo env -S '-i reboot'", "sudo env -S '-u FOO reboot'", "sudo env -S $'FOO=1\\nreboot'",
+    "sudo env -iSreboot", "sudo env -iS'sudo reboot'", "sudo env -S '\"reboot\"'",
+    "sudo env -S 'sudo\\_reboot'", "sudo env -S 'env -S \"env -S reboot\"'", "sudo env -uS reboot",
 ])
 def test_reboots_are_refused(stubs, line):
     rc, err, ran = sh(stubs, line)
@@ -85,6 +100,18 @@ def test_reboots_are_refused(stubs, line):
     ("sudo env FOO=1 ls", "sudo env FOO=1 ls"),
     ("sudo nice -n 10 make", "sudo nice -n 10 make"),
     ("sudo doas ls", "sudo doas ls"),
+    ("sudo timeout -s KILL 5 grep reboot log", "sudo timeout -s KILL 5 grep reboot log"),
+    ("sudo env -u VAR ls", "sudo env -u VAR ls"),
+    ("sudo taskset f ls", "sudo taskset f ls"),
+    ("sudo taskset -c 0-3 ls", "sudo taskset -c 0-3 ls"),
+    ("sudo ionice -c 3 ls", "sudo ionice -c 3 ls"),
+    ("sudo env -S 'ls -l'", "sudo env -S ls -l"),
+    ("sudo env -iu VAR ls", "sudo env -iu VAR ls"),
+    ("sudo env -S '-i ls'", "sudo env -S -i ls"),
+    ("sudo env -C -S ls", "sudo env -C -S ls"),
+    ("sudo env -S", "sudo env -S"),
+    ("sudo taskset 3 dd if=reboot", "sudo taskset 3 dd if=reboot"),
+    ("sudo taskset -c 0 ed reboot", "sudo taskset -c 0 ed reboot"),
 ])
 def test_other_uses_run(stubs, line, first):
     rc, err, ran = sh(stubs, line)
@@ -92,7 +119,9 @@ def test_other_uses_run(stubs, line, first):
     assert ran and ran[0] == first
 
 
-@pytest.mark.parametrize("line", ["command -v reboot", "command -V reboot", "sudo command -v reboot"])
+@pytest.mark.parametrize("line", ["command -v reboot", "command -V reboot", "sudo command -v reboot",
+                                  "sudo command -p -v reboot", "sudo command -pv reboot",
+                                  "sudo command -p -V reboot"])
 def test_command_lookups_are_not_refused(stubs, line):
     rc, err, ran = sh(stubs, line)
     assert "Refused" not in err
