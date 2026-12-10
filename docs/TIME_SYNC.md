@@ -16,7 +16,7 @@ to IP time; no setting is needed for that.
 |---|---|---|---|
 | Every boot, first | The Witty Pi RTC, copied into the system clock by the Witty Pi daemon (or the other way round if the RTC's time is bad) | 1 s, drifts (005: 2 s in 4 days) | `~/wittypi/daemon.sh` (stock), `tools/rtc_early_clock.py` |
 | As soon as it answers, once a day | **LoRa network time** (DeviceTimeReq), asked by `lora_daemon` once the mDot has joined and applied by `syncTime.sh` | about 10 ms after its bias (0.21 s) | `tools/lora_time.py`, `config/wittypi/lora_answer.py`, `syncTime.sh` |
-| Every boot, +30 s | **Network time**: the API server's time (tailnet or https; its `X-Server-Time` header, in ms), or public https servers' `Date` header when it is down. Replaces LoRa time only when they disagree by more than 2 s | about 0.1 s (API), 0.5 s (`Date`) | `config/wittypi/syncTime.sh`, `network_time.py` |
+| Every boot, +30 s | **Network time**: the API server's time (tailnet or https; its `X-Server-Time` header, seconds to the millisecond), or public https servers' `Date` header when it is down. Replaces LoRa time only when they disagree by more than 2 s | about 0.1 s (API), 0.5 s (`Date`) | `config/wittypi/syncTime.sh`, `network_time.py` |
 | Then, with neither | **GPS time**, if the modem already has power; otherwise a late LoRa answer, waited for up to 60 s | better than 0.1 s | `syncTime.sh`, `gps_time.py` |
 | After an IP upload, once per boot | The **server's** time in the reply (`X-Server-Time`, else `Date`), unless network or GPS time set the clock this boot; it replaces LoRa time or the RTC when more than 2 s off, set to the millisecond | 0.1-0.3 s over cellular (1 s with `Date` only) | `tools/transmit_ip.py` `correct_clock` |
 | The daily GPS window | **GPS time** from the fix, unless network, GPS or server time set the clock this boot; it replaces LoRa time or the RTC when 2 s or more off | better than 0.1 s | `tools/gps_window.py` |
@@ -61,8 +61,10 @@ when something backs it, in this order (`correct_clock` in `tools/transmit_ip.py
    is applied; if they disagree, it is refused (the server's clock is wrong);
 2. if they don't answer: an offset within 60 s of a whole number of days (1 to
    31; an RTC's date register going wrong) is applied at once;
-3. otherwise the offset is kept in `data/clock_refused.json` and applied at a
-   later boot that sees the same offset within 60 s, and it asks for a GPS
+3. otherwise, if the offset is at most 31 days, it is kept in
+   `data/clock_refused.json` and applied at a later boot within 3 days that sees
+   the same offset within 60 s (a larger offset is left to public time and GPS,
+   so a server whose own clock is wrong can't move the clock further), and it asks for a GPS
    window (this wake if there is time, else the next), as it also does when the
    public servers disagree with both the server and the clock.
 

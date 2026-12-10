@@ -572,3 +572,30 @@ def test_a_refusal_also_survives_a_failed_small_correction(monkeypatch, fresh_bo
     offset, _ = _correct({"server_time": f"{2_000_000_000 + 7200:.3f}", "rtt_s": 0}, returncodes=(1,))
     assert offset is None
     assert (fresh_boot / "clock_refused.json").exists()        # kept until a clock is actually set
+
+
+def test_the_second_boot_rule_stops_at_31_days(monkeypatch, fresh_boot):
+    # User 12-10: a server whose own clock is wrong the same way twice moves the clock at most 31 days
+    off = 40 * DAY + 3600
+    assert _big(off, monkeypatch, boot="boot-1")[0] is None
+    assert not (fresh_boot / "clock_refused.json").exists()          # nothing saved to confirm
+    assert _big(off, monkeypatch, boot="boot-2")[0] is None
+    ok = 30 * DAY + 3600
+    assert _big(ok, monkeypatch, boot="boot-3")[0] is None
+    assert _big(ok, monkeypatch, boot="boot-4")[0] == pytest.approx(ok)
+
+
+def test_a_refusal_older_than_3_days_confirms_nothing(monkeypatch, fresh_boot):
+    import json
+    now = 2_000_000_000.0
+    for age, applied in ((3 * DAY - 60, True), (3 * DAY + 60, False), (-120, False)):
+        (fresh_boot / "clock_refused.json").write_text(
+            json.dumps({"boot": "old", "offset": DAY + 3600, "t": now - age}))
+        transmit_ip_reset()
+        offset, _ = _big(DAY + 3600, monkeypatch, boot=f"new{age}", now=now)
+        assert (offset is not None) == applied, age
+
+
+def test_public_time_still_backs_any_size(monkeypatch):
+    offset, _ = _big(40 * DAY + 3600, monkeypatch, public=40 * DAY + 3600 + 2)
+    assert offset == pytest.approx(40 * DAY + 3600)

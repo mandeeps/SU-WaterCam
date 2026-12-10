@@ -174,7 +174,7 @@ _NODE_PATHS = {
     "recovery_boot": {"WITTYPI_DIR": "wittypi"},
     "remote_debug": {"WITTYPI_DIR": "wittypi"},
     "wait_for_wittypi_schedule": {"WITTYPI_LOG": "wittypi/wittyPi.log"},
-    "transmit_ip": {"_DEFAULT_CONFIG_PATH": "runtime_config.json"},
+    "transmit_ip": {"_DEFAULT_CONFIG_PATH": "runtime_config.json", "CLOCK_REFUSED": "data/clock_refused.json"},
     "node_version": {"CACHE_PATH": "watercam-version.json", "MODEL_INFO_PATH": "segformer/model.json"},
     "gps_window": {"BOOT_MARK": "watercam-gps-window", "REQUEST_FILE": "data/gps_request.json",
                    "ATTEMPT_FILE": "data/gps_window_attempt.json", "CLOCK_REFUSED": "data/clock_refused.json"},

@@ -1584,10 +1584,14 @@ CLOCK_FLOOR = 1767225600              # 2026-01-01, as watercam-set-clock
 # (#419: 010's RTC lost exactly a day on 2026-12-08, and five wakes were stamped a day early):
 # public https time that agrees within CLOCK_AGREE_S (if it disagrees, the API's time is refused);
 # else a whole number of days (1-WHOLE_DAYS_MAX) within CLOCK_AGREE_S, which is how an RTC's date
-# goes wrong; else the same offset, within CLOCK_AGREE_S, at a later boot (CLOCK_REFUSED keeps it).
+# goes wrong; else the same offset, within CLOCK_AGREE_S, at a later boot (CLOCK_REFUSED keeps it)
+# if it is at most SECOND_BOOT_MAX_S and was saved at most REFUSED_MAX_AGE_S ago: a server whose own
+# clock is wrong the same way at two boots can't move the clock further than that (user, 12-10).
 # A refused offset also asks for a GPS fix (tools/gps_window.py), whose time has no such limit.
 CLOCK_AGREE_S = 60
 WHOLE_DAYS_MAX = 31
+SECOND_BOOT_MAX_S = WHOLE_DAYS_MAX * 86400 + CLOCK_AGREE_S
+REFUSED_MAX_AGE_S = 3 * 86400
 PUBLIC_TIME_TIMEOUT_S = 20
 # OpenSSL's X509_V_FLAG_NO_CHECK_TIME: certificates are checked (chain, name) but not their
 # dates, which are judged by the very clock in doubt (a clock days off fails a fresh certificate)
@@ -1673,6 +1677,11 @@ def _read_refused() -> Optional[Dict[str, Any]]:
         offset = float(state["offset"])
         if not math.isfinite(offset):
             return None
+        saved_at = float(state["t"])
+        # Saved by the same (doubted) clock it is judged by, so both are off alike; a refusal
+        # older than REFUSED_MAX_AGE_S, or "saved" in the future, no longer confirms anything
+        if not 0 <= time.time() - saved_at <= REFUSED_MAX_AGE_S:
+            return None
         return {"boot": str(state.get("boot", "")), "offset": offset}
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return None
@@ -1715,6 +1724,13 @@ def _large_offset_backed(offset: float, boot: str) -> Optional[str]:
         return None
     if _whole_days(offset):
         return f"a whole number of days ({round(offset / 86400):+d})"
+    if abs(offset) > SECOND_BOOT_MAX_S:
+        _clear_refused()
+        _request_gps_fix()
+        logger.warning("server time is %.1f days %s the clock: more than %d days, so only public "
+                       "time or GPS can back it; not applied (#203)", abs(offset) / 86400,
+                       "ahead of" if offset > 0 else "behind", WHOLE_DAYS_MAX)
+        return None
     saved = _read_refused()
     if saved and boot and saved["boot"] != boot and abs(saved["offset"] - offset) <= CLOCK_AGREE_S:
         return "the same offset at an earlier boot"
