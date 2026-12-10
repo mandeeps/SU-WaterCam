@@ -31,7 +31,7 @@ _hm_is_reboot() {
                 if [ -n "$skip" ]; then skip=""; continue; fi
                 case $a in
                     # options whose value is the next word
-                    --message|-H|--host|-M|--machine|--root|--when|-p|--property|-t|--type|-s|--signal|-n|--lines|-o|--output)
+                    --message|-H|--host|-M|--machine|--root|--when|-p|--property|-t|--type|-s|--signal|-n|--lines|-o|--output|--job-mode|--reboot-argument|--boot-loader-entry|--boot-loader-menu|--kill-whom|--kill-value|--what|--timestamp|--check-inhibitors|--preset-mode|--image|-P)
                         skip=1; continue ;;
                     -*) continue ;;
                 esac
@@ -40,7 +40,7 @@ _hm_is_reboot() {
                     case $verb in reboot|kexec|soft-reboot) return 0 ;; esac
                     case $verb in start|isolate|restart|reload-or-restart|try-restart) ;; *) return 1 ;; esac
                 else
-                    case $a in reboot.target|kexec.target|soft-reboot.target) return 0 ;; esac
+                    case $a in reboot.target|kexec.target|soft-reboot.target|ctrl-alt-del.target) return 0 ;; esac
                 fi
             done ;;
         shutdown|halt|poweroff)
@@ -64,7 +64,7 @@ _hm_is_reboot_via() {
         a=${!i}
         case $a in
             --) i=$((i + 1)); break ;;
-            --user|--group|--host|--prompt|--close-from|--chdir|--role|--type|--other-user|--command-timeout|--chroot)
+            --user|--group|--host|--prompt|--close-from|--chdir|--role|--type|--other-user|--command-timeout|--chroot|--auth-type|--login-class)
                 i=$((i + 2)); continue ;;      # value in the next word
             --*) i=$((i + 1)); continue ;;     # a flag, or --opt=value
             -?*)
@@ -73,13 +73,35 @@ _hm_is_reboot_via() {
                 rest=${a#-}
                 while [ -n "$rest" ]; do
                     case ${rest:0:1} in
-                        [ugpCDrtUTRh])
+                        [ugpCDrtUTRhac])
                             [ ${#rest} -eq 1 ] && i=$((i + 1))
                             break ;;
                     esac
                     rest=${rest:1}
                 done
                 i=$((i + 1)); continue ;;
+        esac
+        break
+    done
+    [ $i -le $# ] || return 1
+    # wrappers before the command: VAR=value words, env/nice/nohup/timeout/... and
+    # their options (timeout's duration too); a nested sudo/doas starts over
+    while [ $i -le $# ]; do
+        a=${!i}
+        case $a in
+            *=*) i=$((i + 1)); continue ;;
+        esac
+        case ${a##*/} in
+            sudo|doas) _hm_is_reboot_via "${@:i+1}"; return ;;
+            env|nice|nohup|ionice|timeout|stdbuf|setsid|command|exec|time|chrt|taskset)
+                i=$((i + 1))
+                while [ $i -le $# ]; do
+                    case ${!i} in
+                        -*|*=*|[0-9]*) i=$((i + 1)) ;;
+                        *) break ;;
+                    esac
+                done
+                continue ;;
         esac
         break
     done

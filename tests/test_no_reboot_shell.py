@@ -54,6 +54,10 @@ def sh(stubs, line, interactive=True):
     "sudo -nu root reboot", "sudo --user root systemctl reboot", "sudo --user=root reboot", "sudo -- reboot",
     "doas -u root /usr/sbin/shutdown -r now", "systemctl start reboot.target",
     "sudo systemctl isolate reboot.target", "systemctl --message bye reboot", "sudo systemctl -q start kexec.target",
+    "sudo VAR=1 reboot", "sudo env reboot", "sudo env FOO=1 systemctl reboot", "sudo nice -n 10 reboot",
+    "sudo timeout 5 reboot", "sudo nohup reboot", "sudo doas reboot", "doas sudo -n reboot",
+    "sudo -a pam reboot", "sudo --login-class x reboot", "systemctl --job-mode replace reboot",
+    "systemctl start ctrl-alt-del.target",
 ])
 def test_reboots_are_refused(stubs, line):
     rc, err, ran = sh(stubs, line)
@@ -78,6 +82,9 @@ def test_reboots_are_refused(stubs, line):
     ("systemctl start lora_daemon", "systemctl start lora_daemon"),
     ("systemctl --message bye restart lora_daemon", "systemctl --message bye restart lora_daemon"),
     ("sudo -i", "sudo -i"),
+    ("sudo env FOO=1 ls", "sudo env FOO=1 ls"),
+    ("sudo nice -n 10 make", "sudo nice -n 10 make"),
+    ("sudo doas ls", "sudo doas ls"),
 ])
 def test_other_uses_run(stubs, line, first):
     rc, err, ran = sh(stubs, line)

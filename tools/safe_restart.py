@@ -30,6 +30,28 @@ DELAY_S = 180
 MIN_DELAY_S = 180
 HALT_CMDS = (["doas", "/usr/sbin/shutdown", "-h", "now"],
              ["sudo", "-n", "/usr/sbin/shutdown", "-h", "now"])
+#: ticktalk is stopped before the alarm is armed: its stop has no TimeoutStopSec,
+#: and a slow stop during the halt would eat into the alarm's margin. Exactly the
+#: command config/doas.conf permits.
+STOP_TICKTALK_CMDS = (["doas", "/usr/bin/systemctl", "stop", "ticktalk.service"],
+                      ["sudo", "-n", "/usr/bin/systemctl", "stop", "ticktalk.service"])
+#: How long to wait for the Witty Pi daemon's SYS_UP right after a boot
+READY_TIMEOUT_S = 120
+
+
+def _daemon_ready(timeout_s=READY_TIMEOUT_S):
+    """The Witty Pi daemon has sent SYS_UP and armed its alarms this boot. Halting
+    before that leaves the Pi off with the power on and no wake (as runrtm's
+    _wittypi_daemon_ready). Needs the boot mark (wittypi-boot-mark.service);
+    False when it can't be told."""
+    try:
+        from tools import recovery_boot as rb
+        offset = rb.ws.boot_offset()
+        if offset is None:
+            return False
+        return rb.wait_until_daemon_ready(os.path.join(rb.WITTYPI_DIR, "wittyPi.log"), offset, timeout_s)
+    except Exception:
+        return False
 
 
 def _run(cmd, timeout=30):
@@ -40,10 +62,18 @@ def _run(cmd, timeout=30):
         return None, str(e)
 
 
-def power_cycle(delay_s=DELAY_S, log=print, run=_run):
-    """Arm the startup alarm delay_s ahead on the RTC, read it back, halt.
-    True if the halt was started; False (and the unit stays up) otherwise."""
+def power_cycle(delay_s=DELAY_S, log=print, run=_run, ready=None):
+    """Check the Witty Pi daemon is up, stop ticktalk, arm the startup alarm
+    delay_s ahead on the RTC (read back), halt. True if the halt was started;
+    False (and the unit stays up) otherwise."""
     delay_s = max(MIN_DELAY_S, int(delay_s))
+    if not (ready or _daemon_ready)():
+        log("the Witty Pi daemon has not reported ready this boot (or the boot mark is "
+            "missing): staying up instead of restarting")
+        return False
+    if not any(run(cmd, timeout=120)[0] == 0 for cmd in STOP_TICKTALK_CMDS):
+        log("could not stop ticktalk.service: staying up instead of restarting")
+        return False
     try:
         from tools import recovery_boot as rb
         wake = rb.rtc_now() + delay_s

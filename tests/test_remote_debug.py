@@ -352,6 +352,8 @@ def witty_rtc(monkeypatch):
     rtc = time.time() - 86400
     monkeypatch.setattr(rb, "rtc_now", lambda: rtc)
     monkeypatch.setattr(rb, "arm_startup", lambda wake, clear_shutdown=True: events.append(("arm", wake)))
+    from tools import safe_restart as sr
+    monkeypatch.setattr(sr, "_daemon_ready", lambda timeout_s=0: True)
     return events, rtc
 
 
@@ -369,6 +371,7 @@ def test_tick_power_cycles_once_when_retries_keep_failing(node, witty_rtc):
     assert rd.load_state()["rebooted"]
     # startup alarm first, on the RTC's clock, then a halt; never a reboot
     i = [e[0] for e in events].index("arm")
+    assert events[i - 1] == ("run", ("doas", "/usr/bin/systemctl", "stop", "ticktalk.service"))
     assert events[i] == ("arm", rtc + 180)
     assert events[i + 1] == ("run", ("doas", "/usr/sbin/shutdown", "-h", "now"))
     assert not [e for e in events if e[0] == "run" and "-r" in e[1]]
@@ -384,6 +387,8 @@ def test_restart_stays_up_when_the_alarm_cannot_be_armed(node, monkeypatch):
         raise RuntimeError("startup alarm read back as [0, 0, 0, 0]")
     monkeypatch.setattr(rb, "rtc_now", lambda: time.time())
     monkeypatch.setattr(rb, "arm_startup", fail)
+    from tools import safe_restart as sr
+    monkeypatch.setattr(sr, "_daemon_ready", lambda timeout_s=0: True)
     rd.start(60, connection="wifi")
     for _ in range(rd.REBOOT_AFTER + 1):
         _rewind_last_try()
