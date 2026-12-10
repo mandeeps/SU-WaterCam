@@ -599,3 +599,41 @@ def test_a_refusal_older_than_3_days_confirms_nothing(monkeypatch, fresh_boot):
 def test_public_time_still_backs_any_size(monkeypatch):
     offset, _ = _big(40 * DAY + 3600, monkeypatch, public=40 * DAY + 3600 + 2)
     assert offset == pytest.approx(40 * DAY + 3600)
+
+
+def test_a_gps_fix_that_agreed_this_boot_refuses_a_large_server_time(monkeypatch, fresh_boot):
+    # PR #424 review: GPS agreed with the clock this boot, so a server time over 24 h off is wrong:
+    # not applied (even a whole number of days, even with public time agreeing) and not saved
+    from tools import clock_lock
+    monkeypatch.setattr(clock_lock, "boot_id", lambda: "boot-1")
+    clock_lock.mark_gps_agreed()
+    assert _big(DAY + 0.5, monkeypatch)[0] is None
+    assert _big(DAY + 3600, monkeypatch, public=DAY + 3600)[0] is None
+    assert _big(DAY + 3600, monkeypatch)[0] is None
+    assert not (fresh_boot / "clock_refused.json").exists()
+    # The next boot has no GPS agreement and nothing saved to confirm
+    monkeypatch.setattr(clock_lock, "boot_id", lambda: "boot-2")
+    assert _big(DAY + 3600, monkeypatch, boot="boot-2")[0] is None
+    assert (fresh_boot / "clock_refused.json").exists()
+
+
+def test_a_gps_agreement_from_an_earlier_boot_counts_for_nothing(monkeypatch, fresh_boot):
+    from tools import clock_lock
+    monkeypatch.setattr(clock_lock, "boot_id", lambda: "boot-0")
+    clock_lock.mark_gps_agreed()
+    monkeypatch.setattr(clock_lock, "boot_id", lambda: "boot-1")
+    assert _big(DAY + 0.5, monkeypatch)[0] == pytest.approx(DAY + 0.5)
+
+
+def test_a_gps_agreement_during_the_public_time_check_stops_the_save(monkeypatch, fresh_boot):
+    # The fix agrees while public time is asked (outside the lock): the refusal is not saved
+    from tools import clock_lock
+    monkeypatch.setattr(clock_lock, "boot_id", lambda: "boot-1")
+
+    def public_while_gps_agrees():
+        clock_lock.mark_gps_agreed()
+        return None
+    monkeypatch.setattr(transmit_ip, "_boot_id", lambda: "boot-1")
+    monkeypatch.setattr(transmit_ip, "_public_offset", public_while_gps_agrees)
+    assert _correct({"server_time": f"{2_000_000_000.0 + DAY + 3600:.3f}", "rtt_s": 0})[0] is None
+    assert not (fresh_boot / "clock_refused.json").exists()

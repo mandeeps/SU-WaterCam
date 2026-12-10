@@ -226,7 +226,8 @@ def sync(tmp_path):
             answer_path.write_text(json.dumps(data))
         env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "SYNC_WAIT_S": "0",
                "LORA_LATE_WAIT_S": str(late_wait),
-               "WATERCAM_TIME_SOURCE": str(src), "WATERCAM_RTC_UNTRUSTED": str(tmp_path / "rtc-untrusted"),
+               "WATERCAM_TIME_SOURCE": str(src), "WATERCAM_TIME_FROM": str(tmp_path / "time-from"),
+               "WATERCAM_RTC_UNTRUSTED": str(tmp_path / "rtc-untrusted"),
                "WATERCAM_NET_ERR": str(tmp_path / "net.err"), "WATERCAM_LORA_ERR": str(tmp_path / "lora.err"),
                "WATERCAM_LORA_ANSWER": str(answer_path),
                "WATERCAM_TIME_SYNC_DONE": str(tmp_path / "time-sync-done")}
@@ -244,6 +245,14 @@ def sync(tmp_path):
 def test_sync_applies_network_time(sync):
     out, source = sync(net_out="1794287896.700 api\n")
     assert "SUDO date -u -s @1794287896.700" in out and "RTC-WRITTEN" in out and source == "network"
+
+
+def test_sync_records_where_network_time_came_from(sync):
+    # PR #424 review: GPS overrides network time only when it came from our own server
+    out, source = sync(net_out="1794287896.700 api\n")
+    assert source == "network" and (sync.tmp / "time-from").read_text().strip() == "api"
+    out, source = sync(net_out="1794287896.700 www.google.com\n")
+    assert (sync.tmp / "time-from").read_text().strip() == "www.google.com"
 
 
 def now_net(offset=0.0, name="api"):

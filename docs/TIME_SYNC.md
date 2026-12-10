@@ -89,6 +89,16 @@ the window is milliseconds).
 The GPS window also comes due when the last fix lies more than 5 minutes in the
 future, since the clock must then be wrong (`tools/gps_window.py`). A fix more
 than a minute off a clock the server set this boot replaces the server's time.
+So does a fix more than a minute off network time that came from our own API
+server (syncTime.sh records where network time came from in
+`/run/watercam-time-from`): after a wrong server step the next boot's network
+time asks the same server and agrees with the wrong clock, so without this the
+clock could not recover. Network time from the public servers (certificates
+checked) is kept. A fix that agrees with the clock, or sets it, is marked for this
+boot (`/tmp/watercam-gps-agreed`, holding the boot id); a server time over 24 h
+off is then wrong whatever backs it, so it is neither applied nor saved for the
+next boot. The mark is re-checked under the clock lock just before a refusal is
+saved, since the public time check runs outside the lock.
 
 Not covered: a server whose own clock is wrong passes the whole-day and two-boot
 rules whenever the public servers can't be reached (the API serves its clock

@@ -177,8 +177,10 @@ _NODE_PATHS = {
     "transmit_ip": {"_DEFAULT_CONFIG_PATH": "runtime_config.json", "CLOCK_REFUSED": "data/clock_refused.json"},
     "node_version": {"CACHE_PATH": "watercam-version.json", "MODEL_INFO_PATH": "segformer/model.json"},
     "gps_window": {"BOOT_MARK": "watercam-gps-window", "REQUEST_FILE": "data/gps_request.json",
-                   "ATTEMPT_FILE": "data/gps_window_attempt.json", "CLOCK_REFUSED": "data/clock_refused.json"},
-    "clock_lock": {"LOCK_FILE": "watercam-clock.lock", "CLOCK_REFUSED": "data/clock_refused.json"},
+                   "ATTEMPT_FILE": "data/gps_window_attempt.json", "CLOCK_REFUSED": "data/clock_refused.json",
+                   "TIME_FROM": "watercam-time-from"},
+    "clock_lock": {"LOCK_FILE": "watercam-clock.lock", "CLOCK_REFUSED": "data/clock_refused.json",
+                   "GPS_AGREED": "watercam-gps-agreed"},
 }
 
 

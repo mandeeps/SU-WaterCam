@@ -30,6 +30,8 @@ fi
 
 # (overridable only for tests/test_network_time.py)
 TIME_SOURCE=${WATERCAM_TIME_SOURCE:-/run/watercam-time-source}
+# Where network time came from ("api" = our server): GPS overrides only that (tools/gps_window.py)
+TIME_FROM=${WATERCAM_TIME_FROM:-/run/watercam-time-from}
 RTC_UNTRUSTED=${WATERCAM_RTC_UNTRUSTED:-/run/watercam-rtc-untrusted}
 NET_ERR=${WATERCAM_NET_ERR:-/tmp/watercam-network-time.err}
 LORA_ERR=${WATERCAM_LORA_ERR:-/run/watercam-lora-time.err}
@@ -98,6 +100,7 @@ if [[ -n "$net" ]]; then
   sudo date -u -s @$net_ts >/dev/null
   system_to_rtc
   echo network > $TIME_SOURCE   # tools/transmit_ip.py correct_clock and the GPS window skip then
+  echo "$net_from" > $TIME_FROM  # ...unless it came from our server ("api") and a fix is far off it
   exit 0
 fi
 log "  No network time: $(head -c 200 $NET_ERR 2>/dev/null)"

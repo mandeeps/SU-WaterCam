@@ -70,6 +70,9 @@ REQUEST_FILE = os.path.join(_REPO, "data", "gps_request.json")
 #: When the last window started (the once-a-day rule)
 ATTEMPT_FILE = os.path.join(_REPO, "data", "gps_window_attempt.json")
 TIME_SOURCE = "/run/watercam-time-source"
+#: Where network time came from (syncTime.sh): "api" is our own server, so it can be as wrong
+#: as the upload's server time and a fix far off it wins (PR #424 review)
+TIME_FROM = "/run/watercam-time-from"
 SET_CLOCK = "/usr/local/sbin/watercam-set-clock"
 # A server time refused as over 24 h off (tools/transmit_ip.py); cleared once a fix agrees with
 # the clock, GPS sets it, or the clock was already set from network or GPS time
@@ -290,17 +293,29 @@ def _set_clock_from(packet) -> None:
                     source = f.read().strip()
             except OSError:
                 source = ""
+            from_server = source == "server"
+            if source == "network":
+                try:
+                    with open(TIME_FROM) as f:
+                        from_server = f.read().strip() == "api"
+                except OSError:
+                    pass
             event.update(offset_s=round(offset, 3), clock_from=source or "rtc")
             # The server's time is set to the millisecond and wins over a fix's whole seconds;
-            # a fix more than a minute off it means the server's time was wrong (#419)
-            if source in ("network", "gps") or (source == "server" and abs(offset) <= 60) or abs(offset) < 2:
+            # a fix more than a minute off it means the server's time was wrong (#419). Public
+            # network time (certificate checked) and an earlier GPS step are kept
+            agrees = abs(offset) < 2 or (from_server and abs(offset) <= 60)
+            if agrees or source == "gps" or (source == "network" and not from_server):
                 # The clock is right, so a refused server offset was wrong: kept, a wrong
                 # server's same offset at the next boot would be "confirmed" (PR #424 review)
                 clock_lock.clear_refused(CLOCK_REFUSED)
+                if agrees:
+                    clock_lock.mark_gps_agreed()
                 return
             r = subprocess.run(as_root(SET_CLOCK, str(int(ts)), "gps"), capture_output=True, text=True, timeout=15)
             if r.returncode == 0:
                 event["applied"] = True
+                clock_lock.mark_gps_agreed()
                 clock_lock.clear_refused(CLOCK_REFUSED)    # a refused server time is moot now;
                 # a failed step keeps it, so the next boot can still confirm it
                 print(f"🕒 Clock set from GPS ({int(offset):+d} s)")

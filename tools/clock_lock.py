@@ -16,6 +16,10 @@ _REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 #: Both writers run as the service user; /tmp, as for /tmp/watercam-clock-checked
 LOCK_FILE = "/tmp/watercam-clock.lock"
 CLOCK_REFUSED = os.path.join(_REPO, "data", "clock_refused.json")
+#: This boot's GPS fix agreed with the clock (or set it): holds the boot id, as
+#: /tmp/watercam-clock-checked does, so a /tmp that survives reboots is fine. A server time
+#: over 24 h off is then wrong: not applied, not saved for the next boot (PR #424 review)
+GPS_AGREED = "/tmp/watercam-gps-agreed"
 WAIT_S = 30
 
 
@@ -56,3 +60,29 @@ def clear_refused(path: str = CLOCK_REFUSED) -> None:
         os.unlink(path)
     except OSError:
         pass
+
+
+def boot_id() -> str:
+    try:
+        with open("/proc/sys/kernel/random/boot_id") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def mark_gps_agreed() -> None:
+    """A GPS fix agreed with the clock this boot, or set it."""
+    try:
+        with open(GPS_AGREED, "w") as f:
+            f.write(boot_id())
+    except OSError as exc:
+        logger.warning("GPS agreement not marked: %s", exc)
+
+
+def gps_agreed_this_boot() -> bool:
+    boot = boot_id()
+    try:
+        with open(GPS_AGREED) as f:
+            return bool(boot) and f.read().strip() == boot
+    except OSError:
+        return False

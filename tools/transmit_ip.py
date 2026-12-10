@@ -1711,6 +1711,13 @@ def _whole_days(offset: float) -> bool:
 
 def _large_offset_backed(offset: float, boot: str) -> Optional[str]:
     """For an offset over MAX_CLOCK_STEP_S with a valid RTC: what backs it, or None (refused)."""
+    from tools import clock_lock
+    if clock_lock.gps_agreed_this_boot():
+        _clear_refused()
+        logger.warning("server time is %.1f h %s the clock, but a GPS fix agreed with the clock "
+                       "this boot: the server's time is wrong; not applied", abs(offset) / 3600,
+                       "ahead of" if offset > 0 else "behind")
+        return None
     public = _public_offset()
     if public is not None:
         if abs(public - offset) <= CLOCK_AGREE_S:
@@ -1734,7 +1741,14 @@ def _large_offset_backed(offset: float, boot: str) -> Optional[str]:
     saved = _read_refused()
     if saved and boot and saved["boot"] != boot and abs(saved["offset"] - offset) <= CLOCK_AGREE_S:
         return "the same offset at an earlier boot"
-    _save_refused(offset, boot)
+    with clock_lock.held("server time refusal"):
+        # Under GPS's lock: a fix that agreed meanwhile marked it (not saved then); one after
+        # this clears the saved refusal
+        if clock_lock.gps_agreed_this_boot():
+            logger.warning("server time is %.1f h off the clock, but a GPS fix agreed with the "
+                           "clock this boot: not applied", abs(offset) / 3600)
+            return None
+        _save_refused(offset, boot)
     _request_gps_fix()            # only when refused: an applied offset needs no second fix
     logger.warning("server time is %.1f h %s the clock: more than %d h and nothing backs it yet, "
                    "not applied (the RTC looks valid; #203); checked again at the next boot and by GPS",
