@@ -726,6 +726,16 @@ def test_a_far_off_clock_after_a_restart_does_not_cut_the_session_once_it_is_set
     assert _state() and _state()["active"]        # 29 min were left
 
 
+def test_the_caps_start_after_a_restart_is_saved_by_the_tick(node, wall, monkeypatch):
+    rd.start(30)
+    node.boot, node.uptime = "boot-B", 40.0
+    st = _state()
+    st["boot_id"] = "boot-B"                      # re-established already: no _establish to save it
+    rd._write_json(rd.STATE_FILE, st)
+    rd.tick()
+    assert _state()["cap_boot"] == "boot-B" and _state()["start_uptime"] == 40.0
+
+
 def test_after_a_restart_the_session_is_capped_from_its_start_in_this_boot(node, wall):
     rd.start(30)
     node.boot, node.uptime = "boot-B", 40.0

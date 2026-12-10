@@ -807,9 +807,10 @@ def tick():
         state = load_state()
         left = None
         if not req and state and state.get("active"):
+            before = dict(state)
             old_until = state.get("until")
             left = _sync_end(state)
-            if state.get("until") != old_until:
+            if state != before:                   # the end moved, or the cap's start was set
                 _write_json(STATE_FILE, state)
                 if left and left > 0 and abs(state["until"] - (old_until or 0)) > ALARM_TOLERANCE_S:
                     _usb_extend(state["until"])     # the clock stepped: the USB holder follows
