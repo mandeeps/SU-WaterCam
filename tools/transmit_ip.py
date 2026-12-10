@@ -1749,7 +1749,7 @@ def _large_offset_backed(offset: float, boot: str) -> Optional[str]:
     public = _public_offset()
     if public is not None:
         if abs(public - offset) <= CLOCK_AGREE_S:
-            clock_lock.clear_veto()      # a remembered GPS veto of this offset was wrong
+            clock_lock.clear_veto()      # the server is right now: any remembered veto is moot
             return "public time agrees"
         logger.warning("server time is %.1f h %s the clock, but public time is %.0f s off it: "
                        "the server's time is wrong; not applied", abs(offset) / 3600,
@@ -1758,11 +1758,8 @@ def _large_offset_backed(offset: float, boot: str) -> Optional[str]:
         if abs(public) > CLOCK_AGREE_S:
             _request_gps_fix()    # all three disagree: let GPS settle it
         return None
-    why = _server_overruled(offset, True, _time_source())     # now with the 3-day memory
-    if why:
-        logger.warning("server time is %.1f h off the clock, but %s: not applied",
-                       abs(offset) / 3600, why)
-        return None
+    # The 3-day memory, now that public time hasn't spoken for the server, is checked under the
+    # lock: before a refusal is saved below, and in correct_clock before a backed step
     if _whole_days(offset):
         return f"a whole number of days ({round(offset / 86400):+d})"
     if abs(offset) > SECOND_BOOT_MAX_S:

@@ -313,10 +313,14 @@ def _set_clock_from(packet) -> None:
                     clock_lock.mark_gps_agreed()
                     # A refused server offset is now known wrong: remembered, so the next boots'
                     # second-boot rule can't apply it if their fix comes late (PR #424 review)
+                    # Only this boot's: the clock is the one it was measured on (an earlier boot's
+                    # may be the clock's own error, since corrected by LoRa time)
                     try:
                         with open(CLOCK_REFUSED) as f:
-                            clock_lock.save_veto(float(json.load(f)["offset"]))
-                    except (OSError, ValueError, TypeError, KeyError):
+                            saved = json.load(f)
+                        if saved.get("boot") and saved["boot"] == clock_lock.boot_id():
+                            clock_lock.save_veto(float(saved["offset"]))
+                    except (OSError, ValueError, TypeError, KeyError, AttributeError):
                         pass
                 clock_lock.clear_refused(CLOCK_REFUSED)
                 return

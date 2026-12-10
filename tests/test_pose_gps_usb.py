@@ -613,11 +613,22 @@ def test_a_fix_that_agrees_turns_a_refused_server_offset_into_a_veto(monkeypatch
     # Review of df7f5a9: else the next boots' second-boot rule could apply it if their fix is late
     from tools import clock_lock
     refused = tmp_path / "clock_refused.json"
-    refused.write_text('{"boot": "b1", "offset": 90000.0, "t": 2000000000}')
+    refused.write_text('{"boot": "boot-1", "offset": 90000.0, "t": 2000000000}')
     monkeypatch.setattr(gps_window, "CLOCK_REFUSED", str(refused))
     assert _fix_against(monkeypatch, tmp_path, "", None, 0.5) == (False, True)
     monkeypatch.setattr(clock_lock.time, "time", lambda: 2_000_000_000.0)
     assert clock_lock.vetoed(90000.0) and not refused.exists()
+
+
+def test_a_refusal_from_an_earlier_boot_is_not_turned_into_a_veto(monkeypatch, tmp_path):
+    # Review of c42d767: it may have been the clock's own error, corrected since (LoRa time)
+    from tools import clock_lock
+    refused = tmp_path / "clock_refused.json"
+    refused.write_text('{"boot": "boot-0", "offset": 108000.0, "t": 2000000000}')
+    monkeypatch.setattr(gps_window, "CLOCK_REFUSED", str(refused))
+    assert _fix_against(monkeypatch, tmp_path, "", None, 0.5) == (False, True)
+    monkeypatch.setattr(clock_lock.time, "time", lambda: 2_000_000_000.0)
+    assert not clock_lock.vetoed(108000.0)
 
 
 def test_a_fix_far_off_public_network_time_is_left(monkeypatch, tmp_path):

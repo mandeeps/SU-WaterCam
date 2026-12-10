@@ -102,12 +102,19 @@ backs it, so it is neither applied nor saved for the next boot (within a minute 
 server's millisecond time is finer than a fix's whole seconds). GPS remembers an
 offset it showed wrong, by agreeing with the clock or by stepping a server-set
 clock back, or by agreeing after it was refused, for 3 days
-(`data/clock_vetoed.json`), and the same offset is refused at later boots too
-unless public time agrees with the server; otherwise a server wrong by whole days,
+(`data/clock_vetoed.json`), and the same offset is refused at later boots too;
+over 24 h, public time that agrees with the server wins over that memory (under
+24 h public time isn't asked); otherwise a server wrong by whole days,
 with public time unreachable, would step the clock at every boot and GPS would step
 it back. A clock set from LoRa time this boot (the LoRa network server's time,
 independent of ours) likewise refuses a server time over 24 h off, while the RTC
-is trusted (the guard above). These refusals ask for a GPS fix. The public time check runs
+is trusted (the guard above). These refusals ask for a GPS fix. A clock that GPS
+or network time set while the server's time was checked refuses it too, with
+nothing remembered (the offset was measured on the clock before that step).
+Known limits: a veto is not renewed by the refusals it causes, so a server that
+stays wrong can win again after 3 days until GPS steps the clock back; public
+time that disagrees with the server refuses it without remembering; network time
+from our own server at boot is not checked against the veto. The public time check runs
 outside the clock lock, so these are checked again under it, both before a
 refusal is saved and before a backed step is applied.
 
