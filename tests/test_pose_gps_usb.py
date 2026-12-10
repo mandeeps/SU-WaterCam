@@ -218,6 +218,62 @@ def test_due_reasons(cache):
     assert gps_window.reasons()[0].startswith("last fix 25 h ago")
 
 
+def test_a_fix_in_the_future_means_the_clock_is_wrong(cache, monkeypatch):
+    # 010, 2026-12-09: the RTC lost a day, so the last fix (and the last try)
+    # looked hours old or in the future, and no window ran until the server's
+    # correction got through. A fix more than the slack ahead of the clock is due
+    monkeypatch.setattr(gps_window, "last_attempt", lambda path=None: time.time() + 22 * 3600)
+    cache.update(gps_lat=1.0, gps_lon=2.0, fix_time=time.time() + 22 * 3600)
+    assert gps_window.reasons() == ["last fix is in the future (clock wrong?)"]
+    # A small backward step after a fix (a clock correction) isn't a wrong clock
+    monkeypatch.setattr(gps_window, "last_attempt", lambda path=None: time.time() + 60)
+    cache["fix_time"] = time.time() + 60
+    assert gps_window.reasons() == []
+
+
+def test_future_fix_slack_boundary(cache, monkeypatch):
+    now = 2_000_000_000.0
+    monkeypatch.setattr(gps_window, "last_attempt", lambda path=None: now + 400)
+    cache.update(gps_lat=1.0, gps_lon=2.0, fix_time=now + 299)
+    assert gps_window.reasons(now=now) == []
+    cache["fix_time"] = now + 301
+    assert gps_window.reasons(now=now) == ["last fix is in the future (clock wrong?)"]
+
+
+@pytest.mark.parametrize("source,offset,applied", [
+    ("server", 0.6, False), ("server", 60, False), ("server", 3600, True), ("server", -86400, True),
+    ("lora", 5, True), ("", 5, True), ("network", 3600, False), ("gps", 3600, False)])
+def test_gps_overrides_the_server_only_when_far_off(monkeypatch, tmp_path, source, offset, applied):
+    (tmp_path / "src").write_text(source)
+    monkeypatch.setattr(gps_window, "TIME_SOURCE", str(tmp_path / "src"))
+    now = 2_000_000_000.0
+    from datetime import datetime, timezone
+    packet = MagicMock(time=datetime.fromtimestamp(now + offset, timezone.utc).isoformat())
+    with patch("tools.gps_window.time.time", return_value=now), \
+         patch("tools.gps_window.time.monotonic", return_value=100.0), \
+         patch("tools.gps_window.subprocess.run", return_value=MagicMock(returncode=0)) as run, \
+         patch("tools.lora_time.log_event"):
+        gps_window._set_clock_from(packet)       # (monotonic fixed: the 60 s boundary is exact)
+    assert run.called == applied
+
+
+def test_a_large_gps_step_re_arms_the_witty_pi(monkeypatch, tmp_path):
+    from datetime import datetime, timezone
+    from tools import ensure_next_wake
+    (tmp_path / "src").write_text("")
+    monkeypatch.setattr(gps_window, "TIME_SOURCE", str(tmp_path / "src"))
+    steps = []
+    monkeypatch.setattr(ensure_next_wake, "rearm_after_step", lambda off: steps.append(off))
+    now = 2_000_000_000.0
+    for off in (30, 86400):
+        packet = MagicMock(time=datetime.fromtimestamp(now + off, timezone.utc).isoformat())
+        with patch("tools.gps_window.time.time", return_value=now), \
+             patch("tools.gps_window.subprocess.run", return_value=MagicMock(returncode=0)), \
+             patch("tools.lora_time.log_event"):
+            gps_window._set_clock_from(packet)
+    assert steps == [pytest.approx(86400)]                        # 30 s: alarms fine
+
+
 def test_window_holds_usb_only_while_it_runs(monkeypatch):
     monkeypatch.setattr(gps_window, "run_window", REAL_RUN_WINDOW)
     calls = []
@@ -442,3 +498,125 @@ def test_a_knock_on_an_emergency_sleep_wake_still_gets_a_fix(monkeypatch, tmp_pa
 def test_a_server_request_on_an_emergency_sleep_wake_still_gets_a_fix(monkeypatch, tmp_path, cache):
     why, ran = _start(monkeypatch, tmp_path, sleeping=True, requested=True)
     assert why == ["requested by the server"] and len(ran) == 1
+
+
+def test_a_gps_step_clears_a_refused_server_time(monkeypatch, tmp_path):
+    # Review of 1d379aa: a refusal GPS had answered could still be "confirmed" at the next boot
+    from datetime import datetime, timezone
+    from tools import ensure_next_wake
+    (tmp_path / "src").write_text("")
+    monkeypatch.setattr(gps_window, "TIME_SOURCE", str(tmp_path / "src"))
+    refused = tmp_path / "clock_refused.json"
+    refused.write_text('{"boot": "b1", "offset": 90000.0}')
+    monkeypatch.setattr(gps_window, "CLOCK_REFUSED", str(refused))
+    monkeypatch.setattr(ensure_next_wake, "rearm_after_step", lambda off: None)
+    now = 2_000_000_000.0
+    packet = MagicMock(time=datetime.fromtimestamp(now + 3600, timezone.utc).isoformat())
+    with patch("tools.gps_window.time.time", return_value=now), \
+         patch("tools.gps_window.subprocess.run", return_value=MagicMock(returncode=0)), \
+         patch("tools.lora_time.log_event"):
+        gps_window._set_clock_from(packet)
+    assert not refused.exists()
+
+
+def test_a_fix_that_agrees_with_the_clock_clears_a_refused_server_time(monkeypatch, tmp_path):
+    # PR #424 review: the refusal outlived a fix that agreed with the clock, so a wrong server's
+    # same offset was applied at the next boot by the second-boot rule
+    from datetime import datetime, timezone
+    (tmp_path / "src").write_text("")
+    monkeypatch.setattr(gps_window, "TIME_SOURCE", str(tmp_path / "src"))
+    refused = tmp_path / "clock_refused.json"
+    refused.write_text('{"boot": "b1", "offset": 90000.0, "t": 2000000000}')
+    monkeypatch.setattr(gps_window, "CLOCK_REFUSED", str(refused))
+    now = 2_000_000_000.0
+    packet = MagicMock(time=datetime.fromtimestamp(now + 0.5, timezone.utc).isoformat())
+    with patch("tools.gps_window.time.time", return_value=now), \
+         patch("tools.gps_window.subprocess.run", return_value=MagicMock(returncode=0)) as run, \
+         patch("tools.lora_time.log_event"):
+        gps_window._set_clock_from(packet)
+    assert not run.called          # the clock was right: nothing set
+    assert not refused.exists()
+
+
+def test_a_failed_gps_step_keeps_a_refused_server_time(monkeypatch, tmp_path):
+    # Review of f29db70: the refusal was cleared before the step, so a failed step lost it and
+    # a right server time 36 h off could no longer be confirmed at the next boot
+    from datetime import datetime, timezone
+    (tmp_path / "src").write_text("")
+    monkeypatch.setattr(gps_window, "TIME_SOURCE", str(tmp_path / "src"))
+    refused = tmp_path / "clock_refused.json"
+    refused.write_text('{"boot": "b1", "offset": 129600.0, "t": 2000000000}')
+    monkeypatch.setattr(gps_window, "CLOCK_REFUSED", str(refused))
+    now = 2_000_000_000.0
+    packet = MagicMock(time=datetime.fromtimestamp(now + 129600, timezone.utc).isoformat())
+    with patch("tools.gps_window.time.time", return_value=now), \
+         patch("tools.gps_window.subprocess.run", return_value=MagicMock(returncode=1, stderr="no")) as run, \
+         patch("tools.lora_time.log_event"):
+        gps_window._set_clock_from(packet)
+    assert run.called and refused.exists()
+
+
+def test_a_gps_step_that_times_out_keeps_a_refused_server_time(monkeypatch, tmp_path):
+    # Review of 83dea2e: the raising path (helper timeout) was not pinned by a test
+    import subprocess
+    from datetime import datetime, timezone
+    (tmp_path / "src").write_text("")
+    monkeypatch.setattr(gps_window, "TIME_SOURCE", str(tmp_path / "src"))
+    refused = tmp_path / "clock_refused.json"
+    refused.write_text('{"boot": "b1", "offset": 129600.0, "t": 2000000000}')
+    monkeypatch.setattr(gps_window, "CLOCK_REFUSED", str(refused))
+    now = 2_000_000_000.0
+    packet = MagicMock(time=datetime.fromtimestamp(now + 129600, timezone.utc).isoformat())
+    with patch("tools.gps_window.time.time", return_value=now), \
+         patch("tools.gps_window.subprocess.run", side_effect=subprocess.TimeoutExpired("doas", 15)) as run, \
+         patch("tools.lora_time.log_event"):
+        gps_window._set_clock_from(packet)
+    assert run.called and refused.exists()
+
+
+def test_a_gps_step_waits_for_a_clock_step_in_progress(monkeypatch, tmp_path):
+    # The server's step holds the lock; GPS reads the source only after it, and leaves a
+    # server time that its fix agrees with
+    import threading
+    from datetime import datetime, timezone
+    from tools import clock_lock
+    src = tmp_path / "src"
+    src.write_text("")
+    monkeypatch.setattr(gps_window, "TIME_SOURCE", str(src))
+    now = 2_000_000_000.0
+    packet = MagicMock(time=datetime.fromtimestamp(now + 30, timezone.utc).isoformat())
+    calls = []
+    with patch("tools.gps_window.time.time", return_value=now), \
+         patch("tools.gps_window.subprocess.run", side_effect=lambda *a, **k: calls.append(a) or MagicMock(returncode=0)), \
+         patch("tools.lora_time.log_event"):
+        with clock_lock.held():
+            worker = threading.Thread(target=gps_window._set_clock_from, args=(packet,))
+            worker.start()
+            worker.join(0.5)
+            assert worker.is_alive()
+            src.write_text("server")               # the server's step finished meanwhile
+        worker.join(5)
+    assert calls == []
+
+
+def test_a_fix_that_waited_for_the_lock_is_carried_forward(monkeypatch, tmp_path):
+    # Review of 97996e7: the fix's time was applied as it was before the wait (up to 30 s old)
+    import threading
+    import time as real_time
+    from datetime import datetime, timezone
+    from tools import clock_lock, ensure_next_wake
+    (tmp_path / "src").write_text("")
+    monkeypatch.setattr(gps_window, "TIME_SOURCE", str(tmp_path / "src"))
+    monkeypatch.setattr(ensure_next_wake, "rearm_after_step", lambda off: None)
+    now = 2_000_000_000.0
+    packet = MagicMock(time=datetime.fromtimestamp(now + 3600, timezone.utc).isoformat())
+    calls = []
+    with patch("tools.gps_window.time.time", return_value=now), \
+         patch("tools.gps_window.subprocess.run", side_effect=lambda cmd, **k: calls.append(cmd) or MagicMock(returncode=0)), \
+         patch("tools.lora_time.log_event"):
+        with clock_lock.held():
+            worker = threading.Thread(target=gps_window._set_clock_from, args=(packet,))
+            worker.start()
+            real_time.sleep(1.3)                   # the server's step holds the lock this long
+        worker.join(5)
+    assert calls and calls[0][-2] == str(int(now + 3601))      # the fix, 1.3 s later

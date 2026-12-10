@@ -2,6 +2,7 @@
 each run starts from iteration_count 0, and --ip takes LoRa away for the wake."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -33,7 +34,14 @@ case "$1" in
       echo "BEGIN 2026-11-13 08:00:00 (written by the wake)" > "$HELD_CAPTURE_WITTYPI_DIR/schedule.wpi"
       echo "14 08:00:00" > "$HELD_CAPTURE_WITTYPI_DIR/.startup"
       PATH="$HELD_CAPTURE_RUN_DIR/bin:$PATH" doas /usr/sbin/uhubctl -l 2 -a on
-      PATH="$HELD_CAPTURE_RUN_DIR/bin:$PATH" doas /usr/sbin/shutdown -h now
+      if [ -n "$WAKE_STEPS_CLOCK" ]; then
+        # A wake that runs a few seconds and steps the clock a day forward early on (#419)
+        echo active > "$STATE/ticktalk"
+        ( sleep 1; touch "$STATE/clock_stepped"; sleep 2; PATH="$HELD_CAPTURE_RUN_DIR/bin:$PATH" doas /usr/sbin/shutdown -h now
+          echo inactive > "$STATE/ticktalk" ) &
+      else
+        PATH="$HELD_CAPTURE_RUN_DIR/bin:$PATH" doas /usr/sbin/shutdown -h now
+      fi
     else
       echo active > "$STATE/$svc"
     fi ;;
@@ -67,8 +75,17 @@ echo "$*" >> "$STATE/real_doas.log"
 exit 0
 """
 JOURNALCTL = r"""#!/bin/bash
-case "$*" in *"-u ticktalk"*) cat "$STATE/journal" 2>/dev/null ;; esac
+echo "journalctl $*" >> "$STATE/journalctl.log"
+case "$*" in
+  *--show-cursor*) [ -n "$NO_CURSOR" ] || echo "-- cursor: s=abc;i=7" ;;
+  *"-u ticktalk"*) cat "$STATE/journal" 2>/dev/null ;;
+esac
 exit 0
+"""
+# date, a day ahead once the wake has stepped the clock
+DATE = r"""#!/bin/bash
+[ -f "$STATE/clock_stepped" ] && exec "$REAL_DATE" -d "@$(( $("$REAL_DATE" +%s) + 86400 ))" "$@"
+exec "$REAL_DATE" "$@"
 """
 
 
@@ -86,13 +103,13 @@ def held(tmp_path):
     (wittypi / "utilities.sh").write_text(UTILITIES)
     bin_ = tmp_path / "bin"
     bin_.mkdir()
-    for name, text in (("systemctl", SYSTEMCTL), ("systemd-run", SYSTEMD_RUN), ("journalctl", JOURNALCTL), ("real-doas", REAL_DOAS)):
+    for name, text in (("systemctl", SYSTEMCTL), ("systemd-run", SYSTEMD_RUN), ("journalctl", JOURNALCTL), ("real-doas", REAL_DOAS), ("date", DATE)):
         (bin_ / name).write_text(text)
         (bin_ / name).chmod(0o755)
     config = {"iteration_count": 3, "shutdown_iteration_limit": 2,
               "ip_upload": {"enabled": False, "server_url": "https://x"}}
 
-    def run(*args, lora="active", journal="", config=config, wake_edit=""):
+    def run(*args, lora="active", journal="", config=config, wake_edit="", steps_clock=False, no_cursor=False):
         cfg = repo / "runtime_config.json"
         cfg.write_text(json.dumps(config))
         cfg.chmod(0o600)
@@ -101,6 +118,8 @@ def held(tmp_path):
         out = tmp_path / "out"
         env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "STATE": str(state),
                "WATERCAM_REPO": str(repo), "WAKE_JOURNAL": journal, "WAKE_EDIT": wake_edit,
+               "WAKE_STEPS_CLOCK": "1" if steps_clock else "", "NO_CURSOR": "1" if no_cursor else "",
+               "REAL_DATE": shutil.which("date"),
                "HELD_CAPTURE_RUN_DIR": str(tmp_path / "run"),
                "HELD_CAPTURE_DROPIN": str(tmp_path / "dropin" / "zz-test.conf"),
                "HELD_CAPTURE_LORA_HEALTH": str(tmp_path / "lora-health.json"),
@@ -372,3 +391,23 @@ def test_a_reused_out_dir_never_restores_an_older_run(tmp_path, monkeypatch):
     with config_io.locked(str(cfg)):
         assert hc.main(["apply", str(cfg), "lora", str(tmp_path)]) == 1
     assert not (tmp_path / "runtime_config.json.orig").exists()
+
+
+def test_a_wake_that_steps_the_clock_a_day_is_not_cut_short(held):
+    # The cap counts seconds since boot: by the wall clock the wake ran a day (005, 12-10)
+    r = held("--ip", journal="IP uplink OK: 25 channels sent", steps_clock=True)
+    assert r["result"]["status"] == "done", r["log"]
+    assert "still running" not in r["log"]
+
+
+def test_the_wake_journal_is_read_by_cursor_not_by_wall_clock(held):
+    r = held("--ip", journal="IP uplink OK: 25 channels sent")
+    calls = (held.state / "journalctl.log").read_text()
+    assert "journalctl -u ticktalk --after-cursor s=abc;i=7" in calls
+    assert "--since" not in calls
+
+
+def test_without_a_cursor_the_journal_falls_back_to_since(held):
+    r = held("--ip", journal="IP uplink OK: 25 channels sent", no_cursor=True)
+    assert "journalctl -u ticktalk --since" in (held.state / "journalctl.log").read_text()
+    assert r["result"]["status"] == "done"

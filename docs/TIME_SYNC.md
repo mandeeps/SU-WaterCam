@@ -16,7 +16,7 @@ to IP time; no setting is needed for that.
 |---|---|---|---|
 | Every boot, first | The Witty Pi RTC, copied into the system clock by the Witty Pi daemon (or the other way round if the RTC's time is bad) | 1 s, drifts (005: 2 s in 4 days) | `~/wittypi/daemon.sh` (stock), `tools/rtc_early_clock.py` |
 | As soon as it answers, once a day | **LoRa network time** (DeviceTimeReq), asked by `lora_daemon` once the mDot has joined and applied by `syncTime.sh` | about 10 ms after its bias (0.21 s) | `tools/lora_time.py`, `config/wittypi/lora_answer.py`, `syncTime.sh` |
-| Every boot, +30 s | **Network time**: the API server's time (tailnet or https; its `X-Server-Time` header, in ms), or public https servers' `Date` header when it is down. Replaces LoRa time only when they disagree by more than 2 s | about 0.1 s (API), 0.5 s (`Date`) | `config/wittypi/syncTime.sh`, `network_time.py` |
+| Every boot, +30 s | **Network time**: the API server's time (tailnet or https; its `X-Server-Time` header, seconds to the millisecond), or public https servers' `Date` header when it is down. Replaces LoRa time only when they disagree by more than 2 s | about 0.1 s (API), 0.5 s (`Date`) | `config/wittypi/syncTime.sh`, `network_time.py` |
 | Then, with neither | **GPS time**, if the modem already has power; otherwise a late LoRa answer, waited for up to 60 s | better than 0.1 s | `syncTime.sh`, `gps_time.py` |
 | After an IP upload, once per boot | The **server's** time in the reply (`X-Server-Time`, else `Date`), unless network or GPS time set the clock this boot; it replaces LoRa time or the RTC when more than 2 s off, set to the millisecond | 0.1-0.3 s over cellular (1 s with `Date` only) | `tools/transmit_ip.py` `correct_clock` |
 | The daily GPS window | **GPS time** from the fix, unless network, GPS or server time set the clock this boot; it replaces LoRa time or the RTC when 2 s or more off | better than 0.1 s | `tools/gps_window.py` |
@@ -46,11 +46,53 @@ request times out after 8 s and the whole lookup after 30 s, so WiFi without
 internet no longer holds the boot sync for minutes (it runs in the foreground
 when the RTC was bad, with the next wake unarmed until it returns).
 
-Every source refuses a time before 2026, and a step of more than a day while
-the RTC looks valid (`/run/watercam-rtc-untrusted` absent and the clock after
-2026-01-01). The RTC counts as not valid when `rtc_early_clock.py` couldn't
-read it or found it implausible, or when the Witty Pi daemon logged "RTC has
-bad time" (`syncTime.sh` marks that, at boot, before the others run).
+Every source refuses a time before 2026. Network and LoRa time also refuse a
+step of more than a day while the RTC looks valid (`/run/watercam-rtc-untrusted`
+absent and the clock after 2026-01-01). The RTC counts as not valid when
+`rtc_early_clock.py` couldn't read it or found it implausible, or when the Witty
+Pi daemon logged "RTC has bad time" (`syncTime.sh` marks that, at boot, before
+the others run). GPS time from the daily window has no such limit.
+
+The server's time over a day off a valid RTC (#419: 010's RTC lost exactly a
+day while off on 2026-12-08, and five wakes were stamped a day early) is applied
+when something backs it, in this order (`correct_clock` in `tools/transmit_ip.py`):
+1. it asks the public https servers network time uses (certificates checked,
+   20 s at most). If they agree with the server within 60 s, the server's time
+   is applied; if they disagree, it is refused (the server's clock is wrong);
+2. if they don't answer: an offset within 60 s of a whole number of days (1 to
+   31; an RTC's date register going wrong) is applied at once;
+3. otherwise, if the offset is at most 31 days, it is kept in
+   `data/clock_refused.json` and applied at a later boot within 3 days that sees
+   the same offset within 60 s (a larger offset is left to public time and GPS,
+   so a server whose own clock is wrong can't move the clock further), and it asks for a GPS
+   window (this wake if there is time, else the next), as it also does when the
+   public servers disagree with both the server and the clock.
+
+Public time is read with the certificate chain and name checked but not the
+certificates' dates, which a clock days off would misjudge. After any correction
+over a minute, by the server's time or by GPS, the Witty Pi alarms are fixed at
+once, not only at shutdown (`ensure_next_wake.rearm_after_step`). The shutdown
+alarm, armed on the old clock, moves by the same step, first. A startup alarm
+counted from "now" (an emergency, fallback or recovery wake) moves by the step
+too; one on a schedule slot stays, since a slot is a wall-clock time. Then the
+startup is checked against the schedule as at shutdown, keeping the shutdown alarm.
+The server's time is carried forward by the monotonic clock from the reply, and it
+is not applied if GPS or network time set the clock meanwhile, so a step is never
+applied twice. The server's step and GPS's each read the time source, set the clock
+and re-arm the alarms under one lock (`tools/clock_lock.py`). A GPS fix clears a
+saved refusal of the server's time when it sets the clock, agrees with it, or finds
+the clock already set from network or GPS time; a failed step keeps it. syncTime.sh
+(at boot, as root) doesn't take the lock, so a step it makes in the moment between
+the server step's source check and its set could still add up with it (not seen;
+the window is milliseconds).
+
+The GPS window also comes due when the last fix lies more than 5 minutes in the
+future, since the clock must then be wrong (`tools/gps_window.py`). A fix more
+than a minute off a clock the server set this boot replaces the server's time.
+
+Not covered: a server whose own clock is wrong passes the whole-day and two-boot
+rules whenever the public servers can't be reached (the API serves its clock
+unchecked).
 
 `syncTime.sh` runs as root and sets the system clock and the Witty Pi RTC itself;
 the server's time and the GPS window go through the root-owned
