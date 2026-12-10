@@ -5,7 +5,7 @@
 #
 # A reboot leaves a Witty Pi unit OFF: the Witty Pi cuts power when the Pi goes
 # down and nothing turns it back on. Restart with tools/safe_restart.py instead
-# (startup alarm 2 minutes ahead on the Witty Pi RTC, then a halt).
+# (startup alarm 3 minutes ahead on the Witty Pi RTC, then a halt).
 #
 # Shell functions, not aliases: an alias only matches the first word, so
 # `sudo reboot` would get past it. Only the reboot forms are refused; every other
@@ -26,12 +26,22 @@ _hm_is_reboot() {
         reboot) return 0 ;;
         init|telinit) [ "${1:-}" = 6 ] && return 0 ;;
         systemctl)
+            local verb="" skip=""
             for a in "$@"; do
+                if [ -n "$skip" ]; then skip=""; continue; fi
                 case $a in
-                    -*) ;;
-                    reboot|kexec|soft-reboot) return 0 ;;
-                    *) return 1 ;;          # the first non-option word is the verb
+                    # options whose value is the next word
+                    --message|-H|--host|-M|--machine|--root|--when|-p|--property|-t|--type|-s|--signal|-n|--lines|-o|--output)
+                        skip=1; continue ;;
+                    -*) continue ;;
                 esac
+                if [ -z "$verb" ]; then
+                    verb=$a             # the first non-option word is the verb
+                    case $verb in reboot|kexec|soft-reboot) return 0 ;; esac
+                    case $verb in start|isolate|restart|reload-or-restart|try-restart) ;; *) return 1 ;; esac
+                else
+                    case $a in reboot.target|kexec.target|soft-reboot.target) return 0 ;; esac
+                fi
             done ;;
         shutdown|halt|poweroff)
             for a in "$@"; do
@@ -45,16 +55,36 @@ _hm_is_reboot() {
     return 1
 }
 
-# sudo/doas: find the command among their arguments (after the options).
+# sudo/doas: skip their own options (and the values some take), then check the
+# command they would run. Only that command word counts, so `sudo grep reboot ...`
+# or `sudo man reboot` run as usual.
 _hm_is_reboot_via() {
-    local i
-    for ((i = 1; i <= $#; i++)); do
-        case ${!i##*/} in
-            reboot|init|telinit|systemctl|shutdown|halt|poweroff)
-                _hm_is_reboot "${@:i}" && return 0 ;;
+    local i=1 a rest
+    while [ $i -le $# ]; do
+        a=${!i}
+        case $a in
+            --) i=$((i + 1)); break ;;
+            --user|--group|--host|--prompt|--close-from|--chdir|--role|--type|--other-user|--command-timeout|--chroot)
+                i=$((i + 2)); continue ;;      # value in the next word
+            --*) i=$((i + 1)); continue ;;     # a flag, or --opt=value
+            -?*)
+                # a short cluster (-n, -nu, -uroot): the first letter that takes a
+                # value ends it; at the end of the cluster, the value is the next word
+                rest=${a#-}
+                while [ -n "$rest" ]; do
+                    case ${rest:0:1} in
+                        [ugpCDrtUTRh])
+                            [ ${#rest} -eq 1 ] && i=$((i + 1))
+                            break ;;
+                    esac
+                    rest=${rest:1}
+                done
+                i=$((i + 1)); continue ;;
         esac
+        break
     done
-    return 1
+    [ $i -le $# ] || return 1
+    _hm_is_reboot "${@:i}"
 }
 
 _hm_refuse() {
@@ -62,7 +92,7 @@ _hm_refuse() {
         echo "Refused: never reboot a HazMapper node. The Witty Pi cuts power when the Pi"
         echo "goes down, so a reboot leaves the unit off until someone presses its button."
         echo "To restart: /home/pi/SU-WaterCam/venv/bin/python /home/pi/SU-WaterCam/tools/safe_restart.py"
-        echo "(arms the startup alarm 2 minutes ahead, then halts)."
+        echo "(arms the startup alarm 3 minutes ahead, then halts)."
     } >&2
     return 1
 }

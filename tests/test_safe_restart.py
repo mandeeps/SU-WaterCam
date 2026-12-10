@@ -30,7 +30,33 @@ def _runner(ev, rc=0):
 
 def test_arms_on_the_rtc_then_halts(events):
     assert sr.power_cycle(run=_runner(events), log=lambda m: None)
-    assert events == [("arm", RTC + 120), ("run", ("doas", "/usr/sbin/shutdown", "-h", "now"))]
+    assert events == [("arm", RTC + 180), ("run", ("doas", "/usr/sbin/shutdown", "-h", "now"))]
+
+
+# A morning slot only: if ensure_next_wake replaced the restart alarm, the unit
+# would sleep until 08:00
+SCHEDULE = """BEGIN 2026-01-01 08:00:00
+END   2035-07-31 23:59:59
+ON    M15
+OFF   H23 M45
+"""
+
+
+@pytest.mark.parametrize("schedule", [SCHEDULE, None])
+@pytest.mark.parametrize("halt_after_s", [5, 30, 55])
+def test_the_shutdown_hook_keeps_the_restart_alarm(events, schedule, halt_after_s):
+    """wittypi-next-wake.service runs ensure_next_wake at shutdown: it must leave
+    the alarm alone, not replace it with the next slot (or the fallback wake)."""
+    from tools import ensure_next_wake as enw
+    sr.power_cycle(run=_runner(events), log=lambda m: None)
+    wake = events[0][1]
+    rearm, why = enw.decide(RTC + halt_after_s, wake, schedule)
+    assert rearm is None, why
+
+
+def test_delay_floor_clears_the_shutdown_hook_margin():
+    from tools import ensure_next_wake as enw
+    assert sr.MIN_DELAY_S >= enw.MARGIN_S + 60
 
 
 def test_delay_has_a_floor(events):

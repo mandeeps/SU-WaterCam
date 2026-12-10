@@ -73,7 +73,9 @@ has run (1.3.1), interactive shells for pi and root refuse those commands
 (`/etc/profile.d/hazmapper-no-reboot.sh`, sourced from `/etc/bash.bashrc`).
 To restart a unit you can't reach by hand, run
 `/home/pi/SU-WaterCam/venv/bin/python /home/pi/SU-WaterCam/tools/safe_restart.py`:
-it arms the Witty Pi startup alarm 2 minutes ahead, reads it back, then halts.
+it arms the Witty Pi startup alarm 3 minutes ahead, reads it back, then halts
+(less than 2 minutes ahead, the shutdown hook `ensure_next_wake.py` would
+replace it with the next schedule slot).
 
 systemd, journald and NetworkManager all treat the machine ID as unique, and
 the NetworkManager key sets the unit's IPv6 address, so two clones on the same

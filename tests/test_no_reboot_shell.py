@@ -51,6 +51,9 @@ def sh(stubs, line, interactive=True):
     "systemctl kexec", "systemctl soft-reboot", "shutdown -r now", "sudo shutdown -r +1",
     "doas /usr/sbin/shutdown -r now", "shutdown --reboot now", "sudo shutdown -rf now",
     "sudo halt --reboot", "poweroff --reboot", "sudo init 6", "telinit 6", "sudo -u root reboot",
+    "sudo -nu root reboot", "sudo --user root systemctl reboot", "sudo --user=root reboot", "sudo -- reboot",
+    "doas -u root /usr/sbin/shutdown -r now", "systemctl start reboot.target",
+    "sudo systemctl isolate reboot.target", "systemctl --message bye reboot", "sudo systemctl -q start kexec.target",
 ])
 def test_reboots_are_refused(stubs, line):
     rc, err, ran = sh(stubs, line)
@@ -66,6 +69,15 @@ def test_reboots_are_refused(stubs, line):
     ("sudo journalctl -b -1", "sudo journalctl -b -1"),
     ("init 3", "init 3"),
     ("sudo poweroff", "sudo poweroff"),
+    # the word appears only as an argument of another command
+    ("sudo grep -i reboot /var/log/syslog", "sudo grep -i reboot /var/log/syslog"),
+    ("sudo man reboot", "sudo man reboot"),
+    ("sudo journalctl -g shutdown -r", "sudo journalctl -g shutdown -r"),
+    ("sudo systemctl status reboot", "sudo systemctl status reboot"),
+    ("sudo -u pi ls reboot", "sudo -u pi ls reboot"),
+    ("systemctl start lora_daemon", "systemctl start lora_daemon"),
+    ("systemctl --message bye restart lora_daemon", "systemctl --message bye restart lora_daemon"),
+    ("sudo -i", "sudo -i"),
 ])
 def test_other_uses_run(stubs, line, first):
     rc, err, ran = sh(stubs, line)

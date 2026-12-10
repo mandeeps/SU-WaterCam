@@ -32,7 +32,7 @@ to cellular. A Wi-Fi-only unit (`ip_upload.cellular_connection` set to `""` or
 it doesn't have. A session that is still unreachable tries again every 5 minutes;
 after three failed retries the node restarts once (a WiFi driver can refuse to
 associate until the Pi restarts) and the session carries on after the boot. The
-restart arms the Witty Pi startup alarm 2 minutes ahead on the Witty Pi RTC, reads
+restart arms the Witty Pi startup alarm 3 minutes ahead on the Witty Pi RTC, reads
 it back, then halts (`shutdown -h now`). It never reboots: the Witty Pi cuts power
 when the Pi goes down, so a reboot leaves the unit off. If the alarm can't be
 armed, the node stays up instead. Outside a

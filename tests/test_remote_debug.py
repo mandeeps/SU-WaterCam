@@ -369,7 +369,7 @@ def test_tick_power_cycles_once_when_retries_keep_failing(node, witty_rtc):
     assert rd.load_state()["rebooted"]
     # startup alarm first, on the RTC's clock, then a halt; never a reboot
     i = [e[0] for e in events].index("arm")
-    assert events[i] == ("arm", rtc + 120)
+    assert events[i] == ("arm", rtc + 180)
     assert events[i + 1] == ("run", ("doas", "/usr/sbin/shutdown", "-h", "now"))
     assert not [e for e in events if e[0] == "run" and "-r" in e[1]]
     for _ in range(3):                             # still down: retries, no second restart
