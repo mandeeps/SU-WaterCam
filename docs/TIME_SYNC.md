@@ -101,8 +101,10 @@ holding the boot id); a server time more than a minute off is then wrong whateve
 backs it, so it is neither applied nor saved for the next boot (within a minute the
 server's millisecond time is finer than a fix's whole seconds). GPS remembers an
 offset it showed wrong, by agreeing with the clock or by stepping a server-set
-clock back (or a clock from the RTC that carried an earlier boot's server step,
-kept in `data/clock_server_step.json`), or by agreeing after it was refused, for 3 days
+clock back (or any other clock, from the RTC or LoRa time, carrying the last server
+step over a minute made in the last 3 days, kept in `data/clock_server_step.json`,
+when GPS's step undoes it within a minute), or by agreeing after it was refused, for
+3 days
 (`data/clock_vetoed.json`), and the same offset is refused at later boots too;
 over 24 h, public time that agrees with the server wins over that memory (under
 24 h public time isn't asked); otherwise a server wrong by whole days,
@@ -118,7 +120,11 @@ under it, both before a refusal is saved and before a backed step is applied.
 Known limits: a veto is not renewed by the refusals it causes, so a server that
 stays wrong can win again after 3 days until GPS steps the clock back; public
 time that disagrees with the server refuses it without remembering; network time
-from our own server at boot is not checked against the veto; syncTime.sh steps the
+from our own server at boot is not checked against the veto, and neither is
+syncTime.sh's own GPS step at boot checked against the last server step (with no
+network or LoRa time and the modem on, it undoes a carried server step without a veto);
+the last server step stays saved when public time or a GPS fix later agrees with
+it; syncTime.sh steps the
 clock without the clock lock and without re-arming the alarms (#428), so a late
 LoRa answer that corrects the clock after the server's time was refused could make
 a later GPS fix turn that refusal into a veto of the server's right offset

@@ -64,3 +64,24 @@ def test_an_existing_lock_file_is_opened_without_create(tmp_path, monkeypatch):
     monkeypatch.setattr(clock_lock.os, "open", open_)
     with clock_lock.held("test") as got:
         assert got is True
+
+
+def test_undone_server_step_guards(tmp_path, monkeypatch):
+    # Review of b08036f: the guards had no tests (steps of a minute or less, older than 3 days,
+    # negative steps)
+    import json
+    from tools import clock_lock
+    monkeypatch.setattr(clock_lock, "SERVER_STEP", str(tmp_path / "step.json"))
+    monkeypatch.setattr(clock_lock.time, "time", lambda: 2_000_000_000.0)
+
+    def saved(step, true_age):
+        # "t" read on the clock the step set, `step` off the time now
+        (tmp_path / "step.json").write_text(json.dumps({"step": step, "t": 2_000_000_000 - true_age + step}))
+    saved(60, 3600)
+    assert clock_lock.undone_server_step(-60) is None
+    saved(-7200, 3600)
+    assert clock_lock.undone_server_step(7200) == -7200
+    saved(-2 * 86400, 3.1 * 86400)
+    assert clock_lock.undone_server_step(2 * 86400) is None
+    saved(-2 * 86400, 2.9 * 86400)
+    assert clock_lock.undone_server_step(2 * 86400) == -2 * 86400

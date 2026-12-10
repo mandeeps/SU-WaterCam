@@ -841,3 +841,10 @@ def test_a_gps_step_between_the_source_and_mark_reads_saves_no_veto(monkeypatch,
     monkeypatch.setattr(clock_lock.time, "time", lambda: 2_000_000_000.0)
     assert transmit_ip._server_overruled(DAY + 3600, True, check_veto=False)
     assert not clock_lock.vetoed(DAY + 3600)
+
+
+def test_a_server_step_of_a_minute_or_less_is_not_saved(monkeypatch, fresh_boot):
+    from tools import clock_lock
+    assert _big(30, monkeypatch)[0] == pytest.approx(30)
+    from pathlib import Path
+    assert not Path(clock_lock.SERVER_STEP).exists()
