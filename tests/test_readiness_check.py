@@ -192,6 +192,12 @@ def test_cellular_profile_must_be_on_demand(unit):
 def test_cellular_mtu(unit):
     assert by_name(rc.run_checks(make(unit, quectel="no\niot.1nce.net\n1460")), "cellular MTU").status == "pass"
     assert by_name(rc.run_checks(make(unit, quectel="no\niot.1nce.net\nauto")), "cellular MTU").status == "warn"
+    for outside in ("1500", "1461", "1359"):
+        c = by_name(rc.run_checks(make(unit, quectel=f"no\niot.1nce.net\n{outside}")), "cellular MTU")
+        assert c.status == "warn" and "outside 1360-1460" in c.detail, outside
+    assert by_name(rc.run_checks(make(unit, quectel="no\niot.1nce.net\n1360")), "cellular MTU").status == "pass"
+    assert by_name(rc.run_checks(make(unit, transport="lora", quectel="no\niot.1nce.net\n1500")),
+                   "cellular MTU").status == "info"
     assert by_name(rc.run_checks(make(unit, transport="lora", quectel="no\niot.1nce.net\n0")),
                    "cellular MTU").status == "info"
 

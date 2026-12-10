@@ -390,7 +390,14 @@ def check_transport(ctx: Context) -> List[Check]:
         # 1NCE paths carry less than the link's 1500 (TCP on 005: 1430), and drop
         # larger packets without an error (#377); field setup's cellular test measures it
         mtu = (cell + ["", "", ""])[2].strip()
-        if mtu.isdigit() and int(mtu) > 0:
+        if mtu.isdigit() and not 1360 <= int(mtu) <= 1460 and int(mtu) > 0:
+            # 1460 is the cap (TCP over the relay stalls above the path's size); below 1360
+            # Tailscale's own direct-path packets (up to 1360 bytes) don't fit
+            out.append(Check("cellular MTU", "warn" if t == "cellular" else "info",
+                             f"{conn}: MTU {mtu}, outside 1360-1460",
+                             "run field setup's cellular MTU check (sudo venv/bin/python tools/field_setup.py "
+                             "--step connectivity), or the installer lowers it to 1460"))
+        elif mtu.isdigit() and int(mtu) > 0:
             out.append(Check("cellular MTU", "pass", f"{conn}: MTU {mtu}"))
         else:
             out.append(Check("cellular MTU", "warn" if t == "cellular" else "info",

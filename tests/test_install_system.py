@@ -439,8 +439,8 @@ def test_cellular_mtu_automatic_gets_1420(root, auto):
     assert not by_target(plan(run), MTU_TARGET)[0].pending   # a second run finds it set
 
 
-@pytest.mark.parametrize("set_value", ["1460", "1430", "1500", "1280"])
-def test_cellular_mtu_already_set_is_never_changed(root, set_value):
+@pytest.mark.parametrize("set_value", ["1460", "1430", "1280"])
+def test_cellular_mtu_already_set_at_or_under_the_cap_is_never_changed(root, set_value):
     run = FakeRunner(gsm_mtu=set_value)
     inst = plan(run)
     act = by_target(inst, MTU_TARGET)[0]
@@ -448,6 +448,33 @@ def test_cellular_mtu_already_set_is_never_changed(root, set_value):
     assert inst.apply()
     assert not [c for c in run.calls if c[:3] == ["nmcli", "connection", "modify"]]
     assert run.gsm_mtu == set_value
+
+
+@pytest.mark.parametrize("set_value", ["1500", "1461"])
+def test_cellular_mtu_above_the_cap_is_lowered_to_it(root, set_value):
+    run = FakeRunner(gsm_mtu=set_value)
+    inst = plan(run)
+    act = by_target(inst, MTU_TARGET)[0]
+    assert act.pending and "1460" in act.detail
+    assert inst.apply()
+    assert ["nmcli", "connection", "modify", "Quectel", "gsm.mtu", "1460"] in run.calls and run.gsm_mtu == "1460"
+    assert not by_target(plan(run), MTU_TARGET)[0].pending
+
+
+def test_cellular_mtu_above_the_cap_kept_when_told(root):
+    run = FakeRunner(gsm_mtu="1500")
+    inst = ins.Installer(run=run, keep_cellular_mtu=True)
+    inst.plan_cellular_mtu()
+    act = by_target(inst, MTU_TARGET)[0]
+    assert act.kind == "warn" and not act.pending and "--keep-cellular-mtu" in act.detail
+    assert inst.apply()
+    assert not [c for c in run.calls if c[:3] == ["nmcli", "connection", "modify"]]
+
+
+def test_keep_cellular_mtu_is_handed_to_the_new_release():
+    import argparse
+    assert "--keep-cellular-mtu" in ins.rebuild_args(argparse.Namespace(keep_cellular_mtu=True))
+    assert "--keep-cellular-mtu" not in ins.rebuild_args(argparse.Namespace(keep_cellular_mtu=False))
 
 
 def test_cellular_mtu_no_profile_or_unreadable_left_alone(root):
