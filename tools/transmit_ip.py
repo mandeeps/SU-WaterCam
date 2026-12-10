@@ -1709,11 +1709,53 @@ def _whole_days(offset: float) -> bool:
     return 1 <= abs(days) <= WHOLE_DAYS_MAX and abs(offset - days * 86400) <= CLOCK_AGREE_S
 
 
+def _server_overruled(offset: float, big: bool, source: Optional[str] = None,
+                      check_veto: bool = True) -> Optional[str]:
+    """Why an independent source shows the server's time to be wrong, or None (PR #424 review).
+
+    A GPS fix that agreed with the clock this boot (or set it) overrules any server offset over
+    CLOCK_AGREE_S; within that the server's millisecond time is finer than a fix's whole
+    seconds. An offset GPS overruled in the last 3 days is overruled again, so a server wrong
+    the same way doesn't flip the clock at every boot; public time that agrees with the server
+    wins over that memory (check_veto False). A clock set from LoRa time this boot (the LoRa
+    network server's time, independent of ours) overrules an offset over 24 h. Each clears a
+    saved refusal; GPS's also remembers the offset, the other two ask for a fix.
+
+    A clock set from network, GPS or server time meanwhile (GPS can step it while public time
+    is asked) is not the clock the offset was measured on: refused, with nothing remembered."""
+    from tools import clock_lock
+    if abs(offset) <= CLOCK_AGREE_S:
+        return None
+    # The mark before the source (outside the lock): GPS writes the source, then the mark, so a
+    # mark seen here comes with its source (PR #424 review)
+    agreed = clock_lock.gps_agreed_this_boot()
+    if source is None:
+        source = _time_source()
+    if source in ("network", "gps", "server"):
+        _clear_refused()
+        return f"the clock was set from {source} time meanwhile"
+    why = None
+    if agreed:
+        clock_lock.save_veto(offset)
+        why = "a GPS fix agreed with the clock this boot"
+    elif check_veto and clock_lock.vetoed(offset):
+        why = "GPS showed the same offset wrong in the last 3 days"
+    elif big and source == "lora":
+        why = "LoRa time set the clock this boot"
+    if why:
+        _clear_refused()
+        if not why.startswith("a GPS fix"):
+            _request_gps_fix()
+    return why
+
+
 def _large_offset_backed(offset: float, boot: str) -> Optional[str]:
     """For an offset over MAX_CLOCK_STEP_S with a valid RTC: what backs it, or None (refused)."""
+    from tools import clock_lock
     public = _public_offset()
     if public is not None:
         if abs(public - offset) <= CLOCK_AGREE_S:
+            clock_lock.clear_veto()      # the server is right now: any remembered veto is moot
             return "public time agrees"
         logger.warning("server time is %.1f h %s the clock, but public time is %.0f s off it: "
                        "the server's time is wrong; not applied", abs(offset) / 3600,
@@ -1722,6 +1764,8 @@ def _large_offset_backed(offset: float, boot: str) -> Optional[str]:
         if abs(public) > CLOCK_AGREE_S:
             _request_gps_fix()    # all three disagree: let GPS settle it
         return None
+    # The 3-day memory, now that public time hasn't spoken for the server, is checked under the
+    # lock: before a refusal is saved below, and in correct_clock before a backed step
     if _whole_days(offset):
         return f"a whole number of days ({round(offset / 86400):+d})"
     if abs(offset) > SECOND_BOOT_MAX_S:
@@ -1734,7 +1778,15 @@ def _large_offset_backed(offset: float, boot: str) -> Optional[str]:
     saved = _read_refused()
     if saved and boot and saved["boot"] != boot and abs(saved["offset"] - offset) <= CLOCK_AGREE_S:
         return "the same offset at an earlier boot"
-    _save_refused(offset, boot)
+    with clock_lock.held("server time refusal"):
+        # Under GPS's lock: a fix that agreed meanwhile marked it (not saved then); one after
+        # this clears the saved refusal
+        why = _server_overruled(offset, True, _time_source())
+        if why:
+            logger.warning("server time is %.1f h off the clock, but %s: not applied",
+                           abs(offset) / 3600, why)
+            return None
+        _save_refused(offset, boot)
     _request_gps_fix()            # only when refused: an applied offset needs no second fix
     logger.warning("server time is %.1f h %s the clock: more than %d h and nothing backs it yet, "
                    "not applied (the RTC looks valid; #203); checked again at the next boot and by GPS",
@@ -1776,12 +1828,15 @@ def correct_clock(uplink_result: Dict[str, Any]) -> Optional[float]:
     daylight-saving changes. The uplink reply's time (server_time()) fixes that
     once the upload has reached the server. Only an offset over
     CLOCK_TOLERANCE_S is corrected, through the root-owned SET_CLOCK helper and
-    its doas rule (directly when already root), to the millisecond. Returns the offset applied, or None.
+    its doas rule (directly when already root), to the millisecond. Returns the offset
+    measured when the reply came (the step made can differ if the clock moved since), or None.
 
     Runs at most once per boot, and not at all when the clock was already set
     from network time or GPS this boot (TIME_SOURCE). A clock from LoRa time is
     still checked: the server's time wins when they disagree by more than
-    CLOCK_TOLERANCE_S (docs/TIME_SYNC.md). The time comes with the upload's own
+    CLOCK_TOLERANCE_S, up to 24 h (docs/TIME_SYNC.md). A GPS fix that agreed this
+    boot, or an offset GPS showed wrong in the last 3 days, overrules the server
+    (_server_overruled). The time comes with the upload's own
     reply, so the check sends nothing extra either way.
     """
     result = uplink_result or {}
@@ -1816,6 +1871,12 @@ def correct_clock(uplink_result: Dict[str, Any]) -> Optional[float]:
     else:
         server_now = time.time() + offset
     big = abs(offset) > MAX_CLOCK_STEP_S and not os.path.exists(RTC_UNTRUSTED) and time.time() >= CLOCK_FLOOR
+    # The 3-day memory of an offset over 24 h waits for public time (_large_offset_backed)
+    why = _server_overruled(offset, big, check_veto=not big)
+    if why:
+        logger.warning("server time is %.1f h %s the clock, but %s: the server's time is wrong; "
+                       "not applied", abs(offset) / 3600, "ahead of" if offset > 0 else "behind", why)
+        return None
     backed = _large_offset_backed(offset, boot) if big else None
     if big and backed is None:
         return None
@@ -1833,16 +1894,27 @@ def correct_clock(uplink_result: Dict[str, Any]) -> Optional[float]:
                            source)
             _clear_refused()
             return None
+        why = _server_overruled(offset, big, source, check_veto=backed != "public time agrees")
+        if why:
+            # GPS agreed, or LoRa time came, while the backing was checked (public time can
+            # take 20 s, outside the lock): the clock is right, whatever backed the server's
+            logger.warning("server time is %.1f h off the clock, but %s: the server's time is "
+                           "wrong; not applied", abs(offset) / 3600, why)
+            return None
         if big:
             logger.warning("server time is %.1f h %s the clock, over %d h, but %s: applying it (#419)",
                            abs(offset) / 3600, "ahead of" if offset > 0 else "behind",
                            MAX_CLOCK_STEP_S // 3600, backed)
         target = server_now + (time.monotonic() - mono0)
+        # The step actually made: the alarms move by this, not by `offset`, which was measured
+        # on the clock when the reply came (up to ~50 s earlier; PR #424 review)
+        step = target - time.time()
         try:
             r = subprocess.run(as_root(SET_CLOCK, f"{target:.3f}"), capture_output=True, text=True, timeout=30)
             if r.returncode == 2:
                 # A helper from before fractional seconds (not yet reinstalled): whole seconds
                 target = server_now + (time.monotonic() - mono0)
+                step = round(target) - time.time()
                 r = subprocess.run(as_root(SET_CLOCK, str(int(round(target)))),
                                    capture_output=True, text=True, timeout=30)
         except (OSError, subprocess.SubprocessError) as exc:
@@ -1853,10 +1925,12 @@ def correct_clock(uplink_result: Dict[str, Any]) -> Optional[float]:
             logger.warning("clock correction failed: %s", (r.stderr or r.stdout).strip())
             return None
         _clear_refused()
-        logger.warning("clock was %.2f s %s the server's; corrected (system and RTC)",
-                       abs(offset), "behind" if offset > 0 else "ahead of")
-        if abs(offset) > CLOCK_AGREE_S:
-            _rearm_next_wake(offset)
+        if abs(step) > CLOCK_AGREE_S:
+            clock_lock.save_server_step(step)
+        logger.warning("clock was %.2f s %s the server's when the reply came; stepped %+.2f s "
+                       "(system and RTC)", abs(offset), "behind" if offset > 0 else "ahead of", step)
+        if abs(step) > CLOCK_AGREE_S:
+            _rearm_next_wake(step)
     return offset
 
 

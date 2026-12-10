@@ -70,6 +70,9 @@ REQUEST_FILE = os.path.join(_REPO, "data", "gps_request.json")
 #: When the last window started (the once-a-day rule)
 ATTEMPT_FILE = os.path.join(_REPO, "data", "gps_window_attempt.json")
 TIME_SOURCE = "/run/watercam-time-source"
+#: Where network time came from (syncTime.sh): "api" is our own server, so it can be as wrong
+#: as the upload's server time and a fix far off it wins (PR #424 review)
+TIME_FROM = "/run/watercam-time-from"
 SET_CLOCK = "/usr/local/sbin/watercam-set-clock"
 # A server time refused as over 24 h off (tools/transmit_ip.py); cleared once a fix agrees with
 # the clock, GPS sets it, or the clock was already set from network or GPS time
@@ -264,9 +267,10 @@ def _wait_for_fix(timeout_s: float) -> Optional[dict]:
 
 
 def _set_clock_from(packet) -> None:
-    """Set the clock from the fix unless network time or GPS set it this boot, or the
-    server's time did and the fix agrees with it within a minute: a clock from LoRa
-    time or the RTC is corrected when it is 2 s or more off (docs/TIME_SYNC.md).
+    """Set the clock from the fix unless public network time or GPS set it this boot, or
+    the server's time (or network time from our own server) did and the fix agrees with
+    it within a minute: a clock from LoRa time or the RTC is corrected when it is 2 s or
+    more off (docs/TIME_SYNC.md).
 
     Either way the fix's offset goes into the time sync log, next to LoRa time's
     (tools/lora_time.py), to compare the two on the same unit (docs/TIME_SYNC.md)."""
@@ -290,17 +294,50 @@ def _set_clock_from(packet) -> None:
                     source = f.read().strip()
             except OSError:
                 source = ""
+            from_server = source == "server"
+            if source == "network":
+                try:
+                    with open(TIME_FROM) as f:
+                        from_server = f.read().strip() == "api"
+                except OSError:
+                    pass
             event.update(offset_s=round(offset, 3), clock_from=source or "rtc")
             # The server's time is set to the millisecond and wins over a fix's whole seconds;
-            # a fix more than a minute off it means the server's time was wrong (#419)
-            if source in ("network", "gps") or (source == "server" and abs(offset) <= 60) or abs(offset) < 2:
+            # a fix more than a minute off it means the server's time was wrong (#419). Public
+            # network time (certificate checked) and an earlier GPS step are kept
+            agrees = abs(offset) < 2 or (from_server and abs(offset) <= 60)
+            if agrees or source == "gps" or (source == "network" and not from_server):
                 # The clock is right, so a refused server offset was wrong: kept, a wrong
                 # server's same offset at the next boot would be "confirmed" (PR #424 review)
+                if agrees:
+                    clock_lock.mark_gps_agreed()
+                    # A refused server offset is now known wrong: remembered, so the next boots'
+                    # second-boot rule can't apply it if their fix comes late (PR #424 review)
+                    # Only this boot's: the clock is the one it was measured on (an earlier boot's
+                    # may be the clock's own error, since corrected by LoRa time)
+                    try:
+                        with open(CLOCK_REFUSED) as f:
+                            saved = json.load(f)
+                        if saved.get("boot") and saved["boot"] == clock_lock.boot_id():
+                            clock_lock.save_veto(float(saved["offset"]))
+                    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                        pass
                 clock_lock.clear_refused(CLOCK_REFUSED)
                 return
             r = subprocess.run(as_root(SET_CLOCK, str(int(ts)), "gps"), capture_output=True, text=True, timeout=15)
             if r.returncode == 0:
                 event["applied"] = True
+                clock_lock.mark_gps_agreed()
+                if from_server:
+                    # The server's offset (its clock minus the fix's) was wrong: overruled for
+                    # 3 days, or the next boot's server time would step it back (PR #424 review)
+                    clock_lock.save_veto(-offset)
+                else:
+                    # A clock from the RTC (or LoRa time) that carried an earlier boot's server
+                    # step: this step undoing it shows that step wrong too
+                    undone = clock_lock.undone_server_step(offset)
+                    if undone is not None:
+                        clock_lock.save_veto(undone)
                 clock_lock.clear_refused(CLOCK_REFUSED)    # a refused server time is moot now;
                 # a failed step keeps it, so the next boot can still confirm it
                 print(f"🕒 Clock set from GPS ({int(offset):+d} s)")

@@ -599,3 +599,252 @@ def test_a_refusal_older_than_3_days_confirms_nothing(monkeypatch, fresh_boot):
 def test_public_time_still_backs_any_size(monkeypatch):
     offset, _ = _big(40 * DAY + 3600, monkeypatch, public=40 * DAY + 3600 + 2)
     assert offset == pytest.approx(40 * DAY + 3600)
+
+
+def test_a_gps_fix_that_agreed_this_boot_refuses_a_large_server_time(monkeypatch, fresh_boot):
+    # PR #424 review: GPS agreed with the clock this boot, so a server time over 24 h off is wrong:
+    # not applied (even a whole number of days, even with public time agreeing) and not saved
+    from tools import clock_lock
+    monkeypatch.setattr(clock_lock, "boot_id", lambda: "boot-1")
+    clock_lock.mark_gps_agreed()
+    assert _big(DAY + 0.5, monkeypatch)[0] is None
+    assert _big(DAY + 3600, monkeypatch, public=DAY + 3600)[0] is None
+    assert _big(DAY + 3600, monkeypatch)[0] is None
+    assert not (fresh_boot / "clock_refused.json").exists()
+    # The next boot has no GPS agreement and nothing saved to confirm
+    monkeypatch.setattr(clock_lock, "boot_id", lambda: "boot-2")
+    assert _big(DAY + 3600, monkeypatch, boot="boot-2")[0] is None
+    assert (fresh_boot / "clock_refused.json").exists()
+
+
+def test_a_gps_agreement_from_an_earlier_boot_counts_for_nothing(monkeypatch, fresh_boot):
+    from tools import clock_lock
+    monkeypatch.setattr(clock_lock, "boot_id", lambda: "boot-0")
+    clock_lock.mark_gps_agreed()
+    monkeypatch.setattr(clock_lock, "boot_id", lambda: "boot-1")
+    assert _big(DAY + 0.5, monkeypatch)[0] == pytest.approx(DAY + 0.5)
+
+
+def test_a_gps_agreement_during_the_public_time_check_stops_the_save(monkeypatch, fresh_boot):
+    # The fix agrees while public time is asked (outside the lock): the refusal is not saved
+    from tools import clock_lock
+    monkeypatch.setattr(clock_lock, "boot_id", lambda: "boot-1")
+
+    def public_while_gps_agrees():
+        clock_lock.mark_gps_agreed()
+        return None
+    monkeypatch.setattr(transmit_ip, "_boot_id", lambda: "boot-1")
+    monkeypatch.setattr(transmit_ip, "_public_offset", public_while_gps_agrees)
+    assert _correct({"server_time": f"{2_000_000_000.0 + DAY + 3600:.3f}", "rtt_s": 0})[0] is None
+    assert not (fresh_boot / "clock_refused.json").exists()
+
+
+def _gps_agrees_during_public_check(monkeypatch):
+    from tools import clock_lock
+    monkeypatch.setattr(clock_lock, "boot_id", lambda: "boot-1")
+
+    def public_while_gps_agrees():
+        clock_lock.mark_gps_agreed()
+        return None
+    monkeypatch.setattr(transmit_ip, "_boot_id", lambda: "boot-1")
+    monkeypatch.setattr(transmit_ip, "_public_offset", public_while_gps_agrees)
+
+
+def test_a_gps_agreement_during_the_check_stops_a_whole_day_step(monkeypatch, fresh_boot):
+    # Review of f1a8dde: the backed paths were not checked again under the lock
+    _gps_agrees_during_public_check(monkeypatch)
+    offset, args = _correct({"server_time": f"{2_000_000_000.0 + DAY + 0.5:.3f}", "rtt_s": 0})
+    assert offset is None and args == []
+
+
+def test_a_gps_agreement_during_the_check_stops_a_confirmed_step(monkeypatch, fresh_boot):
+    import json
+    refused = fresh_boot / "clock_refused.json"
+    refused.write_text(json.dumps({"boot": "boot-0", "offset": DAY + 3600, "t": 2_000_000_000 - 3600}))
+    _gps_agrees_during_public_check(monkeypatch)
+    offset, args = _correct({"server_time": f"{2_000_000_000.0 + DAY + 3600:.3f}", "rtt_s": 0})
+    assert offset is None and args == [] and not refused.exists()
+
+
+def test_a_gps_agreement_this_boot_clears_an_earlier_refusal(monkeypatch, fresh_boot):
+    # Review of f1a8dde: the clear in the first check was untested
+    import json
+    from tools import clock_lock
+    refused = fresh_boot / "clock_refused.json"
+    refused.write_text(json.dumps({"boot": "boot-0", "offset": DAY + 3600, "t": 2_000_000_000 - 3600}))
+    monkeypatch.setattr(clock_lock, "boot_id", lambda: "boot-1")
+    clock_lock.mark_gps_agreed()
+    assert _big(DAY + 3600, monkeypatch)[0] is None
+    assert not refused.exists()
+
+
+def test_a_gps_agreement_during_the_check_stops_a_step_public_time_backs(monkeypatch, fresh_boot):
+    # Review of 8ec7569: the public-time path had no test of a mark that appears during the check
+    from tools import clock_lock
+    monkeypatch.setattr(clock_lock, "boot_id", lambda: "boot-1")
+
+    def public_agrees_while_gps_agrees():
+        clock_lock.mark_gps_agreed()
+        return DAY + 3600
+    monkeypatch.setattr(transmit_ip, "_public_offset", public_agrees_while_gps_agrees)
+    offset, args = _correct({"server_time": f"{2_000_000_000.0 + DAY + 3600:.3f}", "rtt_s": 0})
+    assert offset is None and args == []
+
+
+def test_the_alarms_move_by_the_step_made_not_the_offset_measured(monkeypatch, fresh_boot):
+    # PR #424 review: the clock moved 0.5 s past the reply's offset, the alarms by the full day
+    # The reply came at 2e9 by the clock; another step then moved the clock a day before ours
+    monkeypatch.setattr(transmit_ip, "_public_offset", lambda: None)
+    monkeypatch.setattr(transmit_ip.time, "time", lambda: 2_000_000_000.0 + DAY)
+    monkeypatch.setattr(transmit_ip.time, "monotonic", lambda: 100.0)
+    with patch("tools.transmit_ip.os.path.exists", side_effect=lambda p: p == transmit_ip.SET_CLOCK), \
+         patch("tools.transmit_ip.subprocess.run", return_value=MagicMock(returncode=0)):
+        transmit_ip.correct_clock({"server_time": f"{2_000_000_000.0 + DAY + 0.5:.3f}",
+                                   "rtt_s": 0, "received_at": 2_000_000_000.0, "received_mono": 100.0})
+    assert REARMED == []            # the clock was already within 0.5 s: no alarm moves a day
+
+
+def test_a_gps_agreement_skips_the_public_time_check(monkeypatch, fresh_boot):
+    # PR #424 review: the first check was masked by the later ones; it saves the 20 s query
+    from tools import clock_lock
+    monkeypatch.setattr(clock_lock, "boot_id", lambda: "boot-1")
+    clock_lock.mark_gps_agreed()
+    asked = []
+    monkeypatch.setattr(transmit_ip, "_public_offset", lambda: asked.append(1))
+    _correct({"server_time": f"{2_000_000_000.0 + DAY + 3600:.3f}", "rtt_s": 0})
+    assert asked == []
+
+
+def _source(fresh_boot, value):
+    (fresh_boot / "time-source").write_text(value + "\n")
+
+
+def test_a_lora_set_clock_overrules_a_server_time_over_24_h(monkeypatch, fresh_boot):
+    # User 12-10 (PR #424 review): LoRa time is independent of our server; neither whole days
+    # nor an earlier boot back the server against it, and nothing is saved
+    import json
+    _source(fresh_boot, "lora")
+    assert _big(DAY + 0.5, monkeypatch)[0] is None
+    refused = fresh_boot / "clock_refused.json"
+    refused.write_text(json.dumps({"boot": "boot-0", "offset": DAY + 3600, "t": 2_000_000_000 - 3600}))
+    assert _big(DAY + 3600, monkeypatch, boot="boot-2")[0] is None
+    assert not refused.exists()
+
+
+def test_a_lora_set_clock_still_takes_the_servers_time_under_24_h(monkeypatch, fresh_boot):
+    _source(fresh_boot, "lora")
+    assert _big(5 * 3600, monkeypatch)[0] == pytest.approx(5 * 3600)
+
+
+def test_a_gps_agreement_overrules_a_server_time_over_a_minute_off(monkeypatch, fresh_boot):
+    # User 12-10 (PR #424 review): not only over 24 h; within a minute the server's time wins
+    from tools import clock_lock
+    monkeypatch.setattr(clock_lock, "boot_id", lambda: "boot-1")
+    clock_lock.mark_gps_agreed()
+    assert _big(5 * 3600, monkeypatch)[0] is None
+    (fresh_boot / "clock-checked").unlink()               # a second check in the same boot
+    assert _big(30, monkeypatch)[0] == pytest.approx(30)
+
+
+def test_an_offset_gps_overruled_is_overruled_at_later_boots_for_3_days(monkeypatch, fresh_boot):
+    # User 12-10 (PR #424 review): else a server wrong by whole days flips the clock every boot
+    from tools import clock_lock
+    monkeypatch.setattr(clock_lock, "boot_id", lambda: "boot-1")
+    clock_lock.mark_gps_agreed()
+    assert _big(2 * DAY + 0.5, monkeypatch)[0] is None             # saved as overruled
+    monkeypatch.setattr(clock_lock, "boot_id", lambda: "boot-2")
+    assert _big(2 * DAY + 20, monkeypatch, boot="boot-2")[0] is None
+    assert _big(3 * DAY + 0.5, monkeypatch, boot="boot-3")[0] == pytest.approx(3 * DAY + 0.5)
+    later = 2_000_000_000.0 + 3 * DAY + 60
+    assert _big(2 * DAY + 0.5, monkeypatch, boot="boot-4", now=later)[0] == pytest.approx(2 * DAY + 0.5)
+
+
+def test_a_retried_whole_second_step_moves_the_alarms_by_the_step_it_made(monkeypatch, fresh_boot):
+    # Review of 6e437f9: the retry branch's step had no test
+    now = [2_000_000_000.0]
+    monkeypatch.setattr(transmit_ip.time, "time", lambda: now[0])
+    monkeypatch.setattr(transmit_ip.time, "monotonic", lambda: 100.0)
+    calls = []
+
+    def run(cmd, **k):
+        calls.append(cmd)
+        if len(calls) == 1:
+            now[0] += 3600            # something stepped the clock an hour while the first ran
+            return MagicMock(returncode=2, stderr="", stdout="")
+        return MagicMock(returncode=0, stderr="", stdout="")
+    with patch("tools.transmit_ip.os.path.exists", side_effect=lambda p: p == transmit_ip.SET_CLOCK), \
+         patch("tools.transmit_ip.subprocess.run", side_effect=run):
+        transmit_ip.correct_clock({"server_time": f"{2_000_000_000.0 + 2 * 3600 + 0.4:.3f}",
+                                   "rtt_s": 0, "received_at": 2_000_000_000.0, "received_mono": 100.0})
+    assert calls[1][-1] == str(2_000_000_000 + 2 * 3600)
+    assert REARMED == [pytest.approx(3600, abs=0.01)]
+
+
+def test_public_time_that_agrees_wins_over_a_remembered_veto(monkeypatch, fresh_boot):
+    # Review of df7f5a9: the RTC may really lose the vetoed amount later; public time settles it
+    from tools import clock_lock
+    monkeypatch.setattr(clock_lock.time, "time", lambda: 2_000_000_000.0)
+    clock_lock.save_veto(2 * DAY)
+    offset, args = _big(2 * DAY + 5, monkeypatch, public=2 * DAY + 5)
+    assert offset == pytest.approx(2 * DAY + 5) and args
+    assert not clock_lock.vetoed(2 * DAY)
+
+
+def test_a_gps_step_during_the_public_check_is_not_remembered_as_a_veto(monkeypatch, fresh_boot):
+    # Review of df7f5a9: the offset was measured on the clock before GPS's step; saving it would
+    # veto the clock's real error
+    from tools import clock_lock
+    monkeypatch.setattr(clock_lock, "boot_id", lambda: "boot-1")
+
+    def gps_steps_meanwhile():
+        (fresh_boot / "time-source").write_text("gps\n")
+        clock_lock.mark_gps_agreed()
+        return None
+    monkeypatch.setattr(transmit_ip, "_public_offset", gps_steps_meanwhile)
+    offset, args = _correct({"server_time": f"{2_000_000_000.0 + DAY + 3600:.3f}", "rtt_s": 0})
+    assert offset is None and args == []
+    monkeypatch.setattr(clock_lock.time, "time", lambda: 2_000_000_000.0)
+    assert not clock_lock.vetoed(DAY + 3600)
+    assert not (fresh_boot / "clock_refused.json").exists()
+
+
+def test_a_veto_or_lora_refusal_asks_for_a_gps_fix(monkeypatch, fresh_boot):
+    # Review of df7f5a9: these refusals asked for nothing
+    from tools import clock_lock
+    asked = []
+    monkeypatch.setattr(transmit_ip, "_request_gps_fix", lambda: asked.append(1))
+    monkeypatch.setattr(clock_lock.time, "time", lambda: 2_000_000_000.0)
+    clock_lock.save_veto(5 * 3600)
+    assert _big(5 * 3600, monkeypatch)[0] is None and asked == [1]
+    _source(fresh_boot, "lora")
+    assert _big(DAY + 0.5, monkeypatch, boot="boot-2")[0] is None and asked == [1, 1]
+
+
+def test_a_server_step_is_remembered_for_gps(monkeypatch, fresh_boot):
+    from tools import clock_lock
+    assert _big(5 * 3600, monkeypatch)[0] == pytest.approx(5 * 3600)
+    monkeypatch.setattr(clock_lock.time, "time", lambda: 2_000_000_000.0)   # GPS stepped it back
+    assert clock_lock.undone_server_step(-5 * 3600) == pytest.approx(5 * 3600)
+
+
+def test_a_gps_step_between_the_source_and_mark_reads_saves_no_veto(monkeypatch, fresh_boot):
+    # Review of clock-overrule: GPS writes the source, then the mark; read in the other order,
+    # a source read just before the step and a mark just after saved the clock's own error
+    from tools import clock_lock
+    stepped = []
+
+    def agreed():
+        stepped.append(1)            # GPS steps and marks just as the mark is read
+        return True
+    monkeypatch.setattr(clock_lock, "gps_agreed_this_boot", agreed)
+    monkeypatch.setattr(transmit_ip, "_time_source", lambda: "gps" if stepped else "")
+    monkeypatch.setattr(clock_lock.time, "time", lambda: 2_000_000_000.0)
+    assert transmit_ip._server_overruled(DAY + 3600, True, check_veto=False)
+    assert not clock_lock.vetoed(DAY + 3600)
+
+
+def test_a_server_step_of_a_minute_or_less_is_not_saved(monkeypatch, fresh_boot):
+    from tools import clock_lock
+    assert _big(30, monkeypatch)[0] == pytest.approx(30)
+    from pathlib import Path
+    assert not Path(clock_lock.SERVER_STEP).exists()

@@ -18,8 +18,8 @@ to IP time; no setting is needed for that.
 | As soon as it answers, once a day | **LoRa network time** (DeviceTimeReq), asked by `lora_daemon` once the mDot has joined and applied by `syncTime.sh` | about 10 ms after its bias (0.21 s) | `tools/lora_time.py`, `config/wittypi/lora_answer.py`, `syncTime.sh` |
 | Every boot, +30 s | **Network time**: the API server's time (tailnet or https; its `X-Server-Time` header, seconds to the millisecond), or public https servers' `Date` header when it is down. Replaces LoRa time only when they disagree by more than 2 s | about 0.1 s (API), 0.5 s (`Date`) | `config/wittypi/syncTime.sh`, `network_time.py` |
 | Then, with neither | **GPS time**, if the modem already has power; otherwise a late LoRa answer, waited for up to 60 s | better than 0.1 s | `syncTime.sh`, `gps_time.py` |
-| After an IP upload, once per boot | The **server's** time in the reply (`X-Server-Time`, else `Date`), unless network or GPS time set the clock this boot; it replaces LoRa time or the RTC when more than 2 s off, set to the millisecond | 0.1-0.3 s over cellular (1 s with `Date` only) | `tools/transmit_ip.py` `correct_clock` |
-| The daily GPS window | **GPS time** from the fix, unless network, GPS or server time set the clock this boot; it replaces LoRa time or the RTC when 2 s or more off | better than 0.1 s | `tools/gps_window.py` |
+| After an IP upload, once per boot | The **server's** time in the reply (`X-Server-Time`, else `Date`), unless network or GPS time set the clock this boot, or GPS or LoRa time shows it wrong (below); it replaces LoRa time or the RTC when more than 2 s off, set to the millisecond | 0.1-0.3 s over cellular (1 s with `Date` only) | `tools/transmit_ip.py` `correct_clock` |
+| The daily GPS window | **GPS time** from the fix, unless public network time or GPS set the clock this boot, or server time (or network time from our own server) did and the fix is within a minute of it; it replaces LoRa time or the RTC when 2 s or more off | better than 0.1 s | `tools/gps_window.py` |
 
 LoRa time usually answers within `syncTime.sh`'s 30 s wait (the mDot stays
 joined between wakes), so on most boots the clock is right before the first
@@ -30,7 +30,7 @@ capture, on units with or without IP.
 | Unit | Clock comes from |
 |---|---|
 | Strong LoRa and WiFi | LoRa time; network time checks it |
-| Unreliable LoRa and IP (006) | LoRa time when an answer gets through, else network time (WiFi) or the server's time after the first upload (cellular); IP wins any disagreement |
+| Unreliable LoRa and IP (006) | LoRa time when an answer gets through, else network time (WiFi) or the server's time after the first upload (cellular); IP wins a disagreement up to 24 h, unless GPS shows it wrong |
 | LoRa only | LoRa time; a late answer (slow join) is waited for, and an answer that came too late is asked for again after 6 h |
 | Cellular only, no LoRa | the RTC until the first upload, then the server's time; the daily GPS fix. The modem is off at boot, so there is no network or GPS time then, and captures before the upload are flagged `clock_unverified` (off only by the RTC's drift since the last wake) |
 | WiFi only | network time at boot |
@@ -89,6 +89,51 @@ the window is milliseconds).
 The GPS window also comes due when the last fix lies more than 5 minutes in the
 future, since the clock must then be wrong (`tools/gps_window.py`). A fix more
 than a minute off a clock the server set this boot replaces the server's time.
+So does a fix more than a minute off network time that came from our own API
+server (syncTime.sh records where network time came from in
+`/run/watercam-time-from`): after a wrong server step the next boot's network
+time asks the same server and agrees with the wrong clock, so without this the
+clock could not recover. Network time from the public servers (certificates
+checked) is kept, and so is network time when the file is missing (a syncTime.sh
+older than this rule, until `install_system.py --apply` runs). A fix that agrees
+with the clock, or sets it, is marked for this boot (`/tmp/watercam-gps-agreed`,
+holding the boot id); a server time more than a minute off is then wrong whatever
+backs it, so it is neither applied nor saved for the next boot (within a minute the
+server's millisecond time is finer than a fix's whole seconds). GPS remembers an
+offset it showed wrong, by agreeing with the clock or by stepping a server-set
+clock back (or any other clock, from the RTC or LoRa time, carrying the last server
+step over a minute made in the last 3 days, kept in `data/clock_server_step.json`,
+when GPS's step undoes it within a minute), or by agreeing after it was refused, for
+3 days
+(`data/clock_vetoed.json`), and the same offset is refused at later boots too;
+over 24 h, public time that agrees with the server wins over that memory (under
+24 h public time isn't asked); otherwise a server wrong by whole days,
+with public time unreachable, would step the clock at every boot and GPS would step
+it back. A clock set from LoRa time this boot (the LoRa network server's time,
+independent of ours) likewise refuses a server time over 24 h off, while the RTC
+is trusted (the guard above). These refusals ask for a GPS fix. A clock that GPS
+or network time set while the server's time was checked refuses it too, with
+nothing remembered (the offset was measured on the clock before that step).
+The public time check runs outside the clock lock, so these are checked again
+under it, both before a refusal is saved and before a backed step is applied.
+
+Known limits: a veto is not renewed by the refusals it causes, so a server that
+stays wrong can win again after 3 days until GPS steps the clock back; public
+time that disagrees with the server refuses it without remembering; network time
+from our own server at boot is not checked against the veto, and neither is
+syncTime.sh's own GPS step at boot checked against the last server step (with no
+network or LoRa time and the modem on, it undoes a carried server step without a veto);
+the last server step stays saved when public time or a GPS fix later agrees with
+it; syncTime.sh steps the
+clock without the clock lock and without re-arming the alarms (#428), so a late
+LoRa answer that corrects the clock after the server's time was refused could make
+a later GPS fix turn that refusal into a veto of the server's right offset
+(unverified whether an upload can come back that early); the GPS-agreed mark is in
+/tmp like the other per-boot marks, so if root ever creates it (a manual root run)
+later marks by the service user fail and GPS agreement is ignored (logged); if the
+clock helper fails after setting the system clock (its RTC write fails), the step
+is neither marked, vetoed nor re-armed (the shutdown check still re-arms the
+startup alarm).
 
 Not covered: a server whose own clock is wrong passes the whole-day and two-boot
 rules whenever the public servers can't be reached (the API serves its clock

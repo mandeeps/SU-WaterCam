@@ -574,6 +574,101 @@ def test_a_gps_step_that_times_out_keeps_a_refused_server_time(monkeypatch, tmp_
     assert run.called and refused.exists()
 
 
+def _fix_against(monkeypatch, tmp_path, source, time_from, ahead):
+    """A GPS fix `ahead` s off a clock set from `source` (network time from `time_from`)."""
+    from datetime import datetime, timezone
+    from tools import clock_lock
+    (tmp_path / "src").write_text(source)
+    monkeypatch.setattr(gps_window, "TIME_SOURCE", str(tmp_path / "src"))
+    if time_from is not None:
+        (tmp_path / "from").write_text(time_from + "\n")
+    monkeypatch.setattr(gps_window, "TIME_FROM", str(tmp_path / "from"))
+    monkeypatch.setattr(clock_lock, "boot_id", lambda: "boot-1")
+    from tools import ensure_next_wake
+    monkeypatch.setattr(ensure_next_wake, "rearm_after_step", lambda off: None)
+    now = 2_000_000_000.0
+    packet = MagicMock(time=datetime.fromtimestamp(now + ahead, timezone.utc).isoformat())
+    with patch("tools.gps_window.time.time", return_value=now), \
+         patch("tools.gps_window.subprocess.run", return_value=MagicMock(returncode=0)) as run, \
+         patch("tools.lora_time.log_event"):
+        gps_window._set_clock_from(packet)
+    return run.called, clock_lock.gps_agreed_this_boot()
+
+
+def test_a_fix_far_off_network_time_from_our_server_wins(monkeypatch, tmp_path):
+    # PR #424 review: after a wrong server step, network time asks the same server and agrees with
+    # the wrong clock; GPS skipped it, so the clock could not recover
+    assert _fix_against(monkeypatch, tmp_path, "network", "api", 25 * 3600) == (True, True)
+
+
+def test_a_fix_that_steps_a_server_set_clock_back_overrules_its_offset(monkeypatch, tmp_path):
+    # User 12-10 (PR #424 review): the next boots' same server time must not step it again
+    from tools import clock_lock
+    assert _fix_against(monkeypatch, tmp_path, "server", None, -2 * 86400) == (True, True)
+    monkeypatch.setattr(clock_lock.time, "time", lambda: 2_000_000_000.0)
+    assert clock_lock.vetoed(2 * 86400 + 30) and not clock_lock.vetoed(-2 * 86400)
+
+
+def test_a_fix_that_agrees_turns_a_refused_server_offset_into_a_veto(monkeypatch, tmp_path):
+    # Review of df7f5a9: else the next boots' second-boot rule could apply it if their fix is late
+    from tools import clock_lock
+    refused = tmp_path / "clock_refused.json"
+    refused.write_text('{"boot": "boot-1", "offset": 90000.0, "t": 2000000000}')
+    monkeypatch.setattr(gps_window, "CLOCK_REFUSED", str(refused))
+    assert _fix_against(monkeypatch, tmp_path, "", None, 0.5) == (False, True)
+    monkeypatch.setattr(clock_lock.time, "time", lambda: 2_000_000_000.0)
+    assert clock_lock.vetoed(90000.0) and not refused.exists()
+
+
+def test_a_refusal_from_an_earlier_boot_is_not_turned_into_a_veto(monkeypatch, tmp_path):
+    # Review of c42d767: it may have been the clock's own error, corrected since (LoRa time)
+    from tools import clock_lock
+    refused = tmp_path / "clock_refused.json"
+    refused.write_text('{"boot": "boot-0", "offset": 108000.0, "t": 2000000000}')
+    monkeypatch.setattr(gps_window, "CLOCK_REFUSED", str(refused))
+    assert _fix_against(monkeypatch, tmp_path, "", None, 0.5) == (False, True)
+    monkeypatch.setattr(clock_lock.time, "time", lambda: 2_000_000_000.0)
+    assert not clock_lock.vetoed(108000.0)
+
+
+def test_a_fix_that_undoes_an_earlier_boots_server_step_vetoes_it(monkeypatch, tmp_path):
+    # Review of clock-overrule: the RTC carried a wrong server step over a reboot (source "")
+    from tools import clock_lock
+    monkeypatch.setattr(clock_lock.time, "time", lambda: 2_000_000_000.0 + 7200 - 3600)
+    clock_lock.save_server_step(7200)          # an hour ago, on the clock it set 2 h fast
+    assert _fix_against(monkeypatch, tmp_path, "", None, -7200) == (True, True)
+    monkeypatch.setattr(clock_lock.time, "time", lambda: 2_000_000_000.0)
+    assert clock_lock.vetoed(7200)
+
+
+def test_a_fix_that_does_not_undo_the_last_server_step_vetoes_nothing(monkeypatch, tmp_path):
+    from tools import clock_lock
+    monkeypatch.setattr(clock_lock.time, "time", lambda: 2_000_000_000.0)
+    clock_lock.save_server_step(7200)
+    assert _fix_against(monkeypatch, tmp_path, "", None, -3 * 3600) == (True, True)
+    assert not clock_lock.vetoed(7200) and not clock_lock.vetoed(3 * 3600)
+
+
+def test_a_fix_far_off_public_network_time_is_left(monkeypatch, tmp_path):
+    assert _fix_against(monkeypatch, tmp_path, "network", "www.google.com", 25 * 3600) == (False, False)
+
+
+def test_a_fix_far_off_network_time_of_unknown_origin_is_left(monkeypatch, tmp_path):
+    assert _fix_against(monkeypatch, tmp_path, "network", None, 25 * 3600) == (False, False)
+
+
+def test_a_fix_within_a_minute_of_network_time_from_our_server_agrees(monkeypatch, tmp_path):
+    assert _fix_against(monkeypatch, tmp_path, "network", "api", 30) == (False, True)
+
+
+def test_a_fix_that_agrees_with_the_clock_is_marked_for_this_boot(monkeypatch, tmp_path):
+    assert _fix_against(monkeypatch, tmp_path, "", None, 0.5) == (False, True)
+
+
+def test_a_fix_far_off_an_earlier_gps_step_is_left_unmarked(monkeypatch, tmp_path):
+    assert _fix_against(monkeypatch, tmp_path, "gps", None, 25 * 3600) == (False, False)
+
+
 def test_a_gps_step_waits_for_a_clock_step_in_progress(monkeypatch, tmp_path):
     # The server's step holds the lock; GPS reads the source only after it, and leaves a
     # server time that its fix agrees with

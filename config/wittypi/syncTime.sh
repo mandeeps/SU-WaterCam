@@ -17,7 +17,9 @@
 # data connection. With none, the RTC is left alone: writing the system time back
 # (as the stock script did) only adds up to a second of error per boot. Later in
 # the wake the server's time (tools/transmit_ip.py correct_clock) and the daily GPS
-# window (tools/gps_window.py) still correct a clock that came from LoRa or the RTC.
+# window (tools/gps_window.py) still correct a clock that came from LoRa or the RTC;
+# GPS also corrects network time that came from our own server ($TIME_FROM "api")
+# when a fix is more than a minute off it.
 # docs/TIME_SYNC.md has the whole picture.
 
 # include utilities script in same directory
@@ -30,6 +32,8 @@ fi
 
 # (overridable only for tests/test_network_time.py)
 TIME_SOURCE=${WATERCAM_TIME_SOURCE:-/run/watercam-time-source}
+# Where network time came from ("api" = our server): GPS overrides only that (tools/gps_window.py)
+TIME_FROM=${WATERCAM_TIME_FROM:-/run/watercam-time-from}
 RTC_UNTRUSTED=${WATERCAM_RTC_UNTRUSTED:-/run/watercam-rtc-untrusted}
 NET_ERR=${WATERCAM_NET_ERR:-/tmp/watercam-network-time.err}
 LORA_ERR=${WATERCAM_LORA_ERR:-/run/watercam-lora-time.err}
@@ -97,6 +101,7 @@ if [[ -n "$net" ]]; then
   log "  Applying network time ($net_from) to system..."
   sudo date -u -s @$net_ts >/dev/null
   system_to_rtc
+  echo "$net_from" > $TIME_FROM  # before the source: gps_window reads the source, then this file
   echo network > $TIME_SOURCE   # tools/transmit_ip.py correct_clock and the GPS window skip then
   exit 0
 fi

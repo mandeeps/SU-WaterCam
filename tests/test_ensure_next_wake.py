@@ -200,6 +200,21 @@ def test_main_arms_the_skipped_slot_and_logs_it(node):
     assert rb.previously_armed_startup(log) == ts("2026-10-12 17:00:00")
 
 
+def test_main_keeps_the_shutdown_alarm_only_when_asked(node, monkeypatch):
+    # PR #424 review: a mid-wake re-arm (after a clock step) must keep this slot's shutdown alarm
+    calls = []
+
+    def arm(wake, clear_shutdown=True):
+        calls.append(clear_shutdown)
+        node["regs"] = regs(stamp(wake))
+    monkeypatch.setattr(rb, "arm_startup", arm)
+    first = node["regs"]
+    assert nw.main(["--keep-shutdown-alarm"]) == 0
+    node["regs"] = first                  # as before the first run, so the second arms too
+    assert nw.main([]) == 0
+    assert calls == [False, True]
+
+
 def test_main_leaves_a_recovery_wake_alone(node):
     (node["dir"] / "recovery-mark").write_text("2026-10-13 09:00:00\n")
     assert nw.main([]) == 0
