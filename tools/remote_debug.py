@@ -57,7 +57,11 @@ CONNECTIONS = ("cellular", "wifi", "auto")
 CODE_CONNECTION = {"18 98": "cellular", "18 99": "wifi", "18 9A": "auto"}
 WIFI_TAILSCALE_WAIT_S = 45
 RETRY_S = 300             # an unreachable session tries again this often
-REBOOT_AFTER = 3          # failed retries before one reboot
+REBOOT_AFTER = 3          # failed retries before one restart
+RESTART_TRIES = 2         # restart attempts a session, if one doesn't happen
+#: The one restart is tools/safe_restart.power_cycle (startup alarm, then halt),
+#: never a reboot: the Witty Pi cuts power when the Pi goes down, so a reboot
+#: leaves the unit off.
 SYSTEMCTL = "/usr/bin/systemctl"
 
 # --- session actions ------------------------------------------------------------------------
@@ -540,8 +544,13 @@ def ticktalk_active():
 
 def _retry():
     """Still unreachable: try again every RETRY_S; after REBOOT_AFTER failed retries,
-    reboot once (a WiFi driver can refuse to associate until the Pi restarts).
-    The session survives the reboot: tick() re-establishes it."""
+    power-cycle once (a WiFi driver can refuse to associate until the Pi restarts).
+    The session survives the restart: tick() re-establishes it. The restart runs
+    after the lock is released (it can take minutes: stopping ticktalk, the halt),
+    so a start or stop from LoRa or the CLI isn't held up; "rebooted" is saved
+    first, so it happens once. A restart that didn't happen (the unit is still
+    up) goes back to connecting every RETRY_S, and is tried again after another
+    REBOOT_AFTER failed retries, at most RESTART_TRIES times a session."""
     with _Lock():
         state = load_state()
         if not state or not state.get("active") or state.get("tailscale"):
@@ -549,17 +558,41 @@ def _retry():
         if time.time() - state.get("last_try", state.get("started", 0)) < RETRY_S:
             return None
         state["retries"] = state.get("retries", 0) + 1
-        if state["retries"] > REBOOT_AFTER and not state.get("rebooted"):
+        restart = state["retries"] > REBOOT_AFTER and not state.get("rebooted")
+        if restart:
             state["rebooted"] = True
             _write_json(STATE_FILE, state)
-            log(f"still unreachable after {REBOOT_AFTER} retries: rebooting")
-            for cmd in (["doas", "/usr/sbin/shutdown", "-r", "now"], ["sudo", "-n", "/usr/sbin/shutdown", "-r", "now"]):
-                if _run(cmd)[0] == 0:
-                    break
-            return None
-        log(f"still unreachable: retry {state['retries']}")
-        _connect(state)
+        else:
+            log(f"still unreachable: retry {state['retries']}")
+            _connect(state)
+    if restart:
+        log(f"still unreachable after {REBOOT_AFTER} retries: restarting")
+        if not power_cycle():
+            # still up: back to connecting; another restart only after REBOOT_AFTER
+            # more failed retries, and at most RESTART_TRIES in all
+            with _Lock():
+                state = load_state()
+                if state and state.get("active"):
+                    state["restart_failures"] = state.get("restart_failures", 0) + 1
+                    if state["restart_failures"] < RESTART_TRIES:
+                        state["rebooted"] = False
+                    state["retries"] = 0
+                    state["last_try"] = time.time()
+                    _write_json(STATE_FILE, state)
+                    log(f"restart failed ({state['restart_failures']} of {RESTART_TRIES}): "
+                        "staying up and connecting again")
+        return None
     return state
+
+
+#: The restart comes several retries into a boot, long after the Witty Pi daemon's
+#: SYS_UP: no need to wait for it
+RESTART_READY_TIMEOUT_S = 5
+
+
+def power_cycle():
+    from tools import safe_restart
+    return safe_restart.power_cycle(log=log, run=_run, ready_timeout_s=RESTART_READY_TIMEOUT_S)
 
 
 def _runtime_flag(name):

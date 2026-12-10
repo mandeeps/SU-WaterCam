@@ -30,8 +30,12 @@ is still unreachable switches its connection, so `18 9A` after `18 99` falls bac
 to cellular. A Wi-Fi-only unit (`ip_upload.cellular_connection` set to `""` or
 `null`) treats `18 98` and `18 9A` like `18 99`: it never powers USB for a modem
 it doesn't have. A session that is still unreachable tries again every 5 minutes;
-after three failed retries the node reboots once (a WiFi driver can refuse to
-associate until the Pi restarts) and the session carries on after the boot. Outside a
+after three failed retries the node restarts once (a WiFi driver can refuse to
+associate until the Pi restarts) and the session carries on after the boot. The
+restart arms the Witty Pi startup alarm 4 minutes ahead on the Witty Pi RTC, reads
+it back, then halts (`shutdown -h now`). It never reboots: the Witty Pi cuts power
+when the Pi goes down, so a reboot leaves the unit off. If the alarm can't be
+armed, the node stays up instead. Outside a
 session, a bench unit (`wifi_when_lora_healthy`) whose radio is off gets it turned
 back on within 30 s. The dashboard's Remote Access panel
 picks the code (Connection). The status uplink adds `"wf"`: 1 when the session

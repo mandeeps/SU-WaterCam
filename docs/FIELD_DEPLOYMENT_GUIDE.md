@@ -57,13 +57,29 @@ cat /etc/hosts
 If it does not match, use `sudoedit /etc/hosts` to change it. Log out and back in to check the changes applied.
 
 Every unit flashed from the same SD image starts with the same machine ID and
-network keys. Give this unit its own, then reboot:
+network keys. Give this unit its own, then shut it down and start it again
+with the Witty Pi button:
 
 ```bash
 sudo rm /etc/machine-id && sudo systemd-machine-id-setup
 sudo rm -f /var/lib/NetworkManager/secret_key /var/lib/dhcpcd/duid
-sudo reboot
+sudo shutdown -h now
 ```
+
+Never reboot a unit (`reboot`, `systemctl reboot`, `shutdown -r`): the Witty Pi
+cuts power when the Pi goes down, and nothing turns it on again, so the unit
+stays off until someone presses the button. Once `tools/install_system.py --apply`
+has run (1.3.1), interactive shells for pi and root refuse those commands
+(`/etc/profile.d/hazmapper-no-reboot.sh`, sourced from `/etc/bash.bashrc`), and
+`reboot.target`, `kexec.target` and `soft-reboot.target` are masked, so systemd
+refuses a reboot however it is asked for (a script or a package's hook too).
+Halting is not affected. Anything that says "reboot to finish" (a kernel or
+firmware update) needs a halt and the button instead.
+To restart a unit you can't reach by hand, run
+`/home/pi/SU-WaterCam/venv/bin/python /home/pi/SU-WaterCam/tools/safe_restart.py`:
+it arms the Witty Pi startup alarm 4 minutes ahead, reads it back, then halts
+(less than 2 minutes ahead, the shutdown hook `ensure_next_wake.py` would
+replace it with the next schedule slot).
 
 systemd, journald and NetworkManager all treat the machine ID as unique, and
 the NetworkManager key sets the unit's IPv6 address, so two clones on the same
