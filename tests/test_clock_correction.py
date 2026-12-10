@@ -348,6 +348,75 @@ def test_re_arm_across_a_month_end_and_with_nothing_armed(monkeypatch):
     assert [written[r] for r in rb.ALARM1_REGS] == [rb._bcd(v) for v in (0, 0, 7, 1)]    # Dec 1 07:00
 
 
+BENCH_WPI = """\
+BEGIN 2026-01-01 08:00:00
+END   2035-01-01 23:59:59
+""" + "ON    M15\nOFF   H1 M45\n" * 4 + "ON    M15\nOFF   H15 M45\n"       # 08, 10, 12, 14, 16
+
+
+def test_a_slot_startup_stays_on_the_slot_after_a_small_backward_step(monkeypatch, tmp_path):
+    # Review of 0d8e247: true time 09:00, the clock was 5 min ahead and the daemon armed the
+    # 10:00 slot. Shifted by -300 s it read 09:55, which decide() keeps: an early, extra wake
+    from datetime import datetime
+    from tools import ensure_next_wake as enw
+    rb = enw.rb
+    (tmp_path / "schedule.wpi").write_text(BENCH_WPI)
+    monkeypatch.setattr(rb, "WITTYPI_DIR", str(tmp_path))
+    now = datetime(2026, 12, 9, 9, 0, 0).timestamp()
+    slot = datetime(2026, 12, 9, 10, 0, 0)
+    regs = {**_alarm_regs(rb, rb.ALARM1_REGS, slot),
+            **_alarm_regs(rb, rb.ALARM2_REGS, datetime(2026, 12, 9, 9, 15, 0))}
+    written, calls = _run_rearm(monkeypatch, regs, now, -300)
+    assert not any(r in written for r in rb.ALARM1_REGS)                                 # slot kept
+    assert [written[r] for r in rb.ALARM2_REGS] == [rb._bcd(v) for v in (0, 10, 9, 9)]   # end moves
+    armed = enw.armed_startup([regs[r] for r in rb.ALARM1_REGS], now)
+    wake, why = enw.decide(now, armed, BENCH_WPI)
+    assert wake is None and armed == slot.timestamp()                                    # 10:00 stands
+
+
+def test_a_slot_startup_a_day_off_is_left_for_decide_to_replace(monkeypatch, tmp_path):
+    from datetime import datetime
+    from tools import ensure_next_wake as enw
+    rb = enw.rb
+    (tmp_path / "schedule.wpi").write_text(BENCH_WPI)
+    monkeypatch.setattr(rb, "WITTYPI_DIR", str(tmp_path))
+    now = datetime(2026, 12, 9, 6, 5, 0).timestamp()              # 010: the clock lost a day
+    regs = _alarm_regs(rb, rb.ALARM1_REGS, datetime(2026, 12, 8, 8, 0, 0))
+    written, _ = _run_rearm(monkeypatch, regs, now, DAY)
+    assert not any(r in written for r in rb.ALARM1_REGS)
+    armed = enw.armed_startup([regs[r] for r in rb.ALARM1_REGS], now)
+    wake, _ = enw.decide(now, armed, BENCH_WPI)
+    assert wake == datetime(2026, 12, 9, 8, 0, 0).timestamp()     # the real next slot
+
+
+def test_a_non_slot_startup_moves_with_the_step(monkeypatch, tmp_path):
+    # An emergency or fallback wake counted from "now" keeps its distance
+    from datetime import datetime
+    from tools import ensure_next_wake as enw
+    rb = enw.rb
+    (tmp_path / "schedule.wpi").write_text(BENCH_WPI)
+    monkeypatch.setattr(rb, "WITTYPI_DIR", str(tmp_path))
+    now = datetime(2026, 12, 9, 9, 0, 0).timestamp()
+    regs = _alarm_regs(rb, rb.ALARM1_REGS, datetime(2026, 12, 9, 9, 25, 0))   # now + 20 min, old clock
+    written, _ = _run_rearm(monkeypatch, regs, now, -300)
+    assert [written[r] for r in rb.ALARM1_REGS] == [rb._bcd(v) for v in (0, 20, 9, 9)]
+
+
+def test_re_arm_writes_the_shutdown_alarm_first(monkeypatch):
+    from datetime import datetime
+    from tools import ensure_next_wake as enw
+    rb = enw.rb
+    order = []
+    regs = {**_alarm_regs(rb, rb.ALARM1_REGS, datetime(2026, 12, 9, 9, 25, 0)),
+            **_alarm_regs(rb, rb.ALARM2_REGS, datetime(2026, 12, 9, 9, 15, 0))}
+    monkeypatch.setattr(rb, "i2c_get", lambda r: regs.get(r, 0))
+    monkeypatch.setattr(rb, "i2c_set", lambda r, v: order.append(r))
+    monkeypatch.setattr(enw, "main", lambda argv: 0)
+    with patch("tools.ensure_next_wake.time.time", return_value=datetime(2026, 12, 9, 9, 0).timestamp()):
+        enw.rearm_after_step(-300)
+    assert order[0] in rb.ALARM2_REGS
+
+
 def test_re_arm_only_over_a_minute(monkeypatch):
     _correct({"server_time": "2000000060.000", "rtt_s": 0})
     assert REARMED == []

@@ -167,17 +167,35 @@ def _arm_and_check(wake: float, margin_s: float = MARGIN_S, keep_shutdown: bool 
     return None
 
 
+def _is_slot(t: float, schedule_text: Optional[str]) -> bool:
+    """`t` is one of schedule.wpi's slot starts (within a minute)."""
+    schedule = rb.parse_schedule(schedule_text) if schedule_text else None
+    if schedule is None:
+        return False
+    slot = rb.next_on_start(schedule, t - 60)
+    return slot is not None and abs(slot - t) <= 60
+
+
 def rearm_after_step(offset: float) -> None:
     """After the clock stepped by `offset` s mid-wake, fix the Witty Pi alarms at once rather
     than only at shutdown. They were armed on the old clock (by the daemon at boot, or earlier
     this wake): a day late after an RTC that lost a day, in the past (so dead) after one that
-    gained. Both move by the step, keeping the moment they were meant for; then the startup is
-    checked against the schedule as at shutdown, keeping the shutdown alarm (this slot's end and
-    the backstop for a frozen Pi). Raises on an I2C error."""
+    gained.
+    - The shutdown alarm (this slot's end, and the backstop for a frozen Pi) moves by the step,
+      first, so the wake keeps its length.
+    - A startup counted from "now" (emergency, fallback, recovery wake) moves by the step too.
+      A startup on a schedule slot is a wall-clock time and stays: main() then arms the slot
+      that is next on the corrected clock (a shifted slot could fall early and wake twice).
+    Then the startup is checked as at shutdown, keeping the shutdown alarm. Raises on I2C errors."""
     old_now = time.time() - offset
-    for regs in (rb.ALARM1_REGS, rb.ALARM2_REGS):
+    try:
+        with open(os.path.join(rb.WITTYPI_DIR, "schedule.wpi")) as f:
+            schedule_text = f.read()
+    except OSError:
+        schedule_text = None
+    for regs in (rb.ALARM2_REGS, rb.ALARM1_REGS):
         old = armed_startup([rb.i2c_get(r) for r in regs], old_now)   # decoded on the old clock
-        if old is None:
+        if old is None or (regs == rb.ALARM1_REGS and _is_slot(old, schedule_text)):
             continue
         t = datetime.fromtimestamp(old + offset)
         for reg, value in zip(regs, (t.second, t.minute, t.hour, t.day)):
