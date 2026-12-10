@@ -364,7 +364,7 @@ This step tests each way the unit can send data. It takes a few minutes.
   answering `y` at "Start the cellular check?", run the `ssh pi@... true` command it
   shows on that laptop and approve the login if asked. Copy the long command it
   prints. About 5 minutes after the connection drops, run that command on the
-  laptop. While the unit is still checking it prints "not ready yet": run it again
+  laptop, in bash or zsh (the macOS and Linux default; not fish). While the unit is still checking it prints "not ready yet": run it again
   every minute until it prints `ready` and then a line starting `Done`. The unit
   waits up to 5 minutes once it is ready. When the unit's Wi-Fi is back (within 20
   minutes), reconnect and paste the setup command again: it shows the result. If

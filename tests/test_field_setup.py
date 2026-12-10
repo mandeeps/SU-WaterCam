@@ -1130,6 +1130,13 @@ def test_a_check_that_ended_without_a_result_is_reported_and_can_start_again(env
     assert asked[0][0].strip().startswith("Check cellular again") and asked[0][1] is True
 
 
+def test_a_slow_systemctl_answer_isnt_taken_for_an_ended_check(env):
+    ctx, ui = ctx_for([], FakeRunner([("systemctl is-active", "", 124)]))
+    assert fs._mtu_job_running(ctx, "field-setup-mtu-1-ab")
+    ctx, ui = ctx_for([], FakeRunner([("systemctl is-active", "inactive\n", 3)]))
+    assert not fs._mtu_job_running(ctx, "field-setup-mtu-1-ab")
+
+
 def test_a_check_that_couldnt_start_doesnt_leave_the_rerun_waiting(env, monkeypatch):
     from tools import cellular_mtu_check as mtu
     monkeypatch.setattr(mtu, "STATE_DIR", str(env / "state"))

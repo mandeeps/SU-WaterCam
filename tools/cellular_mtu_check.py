@@ -83,8 +83,9 @@ CONFIRM_WINDOW_S = 300
 WINDOW_S = 18 * 60
 #: ... and systemd stops the job after this long (SIGTERM), ...
 JOB_KILL_S = 20 * 60
-#: ... giving its cleanup this long before SIGKILL (field setup sets TimeoutStopSec)
-JOB_STOP_S = 330
+#: ... giving its cleanup this long before SIGKILL (field setup sets TimeoutStopSec;
+#: the cleanup's own timeouts add up to about 440 s at worst)
+JOB_STOP_S = 480
 #: Time kept free at the end of the window: no try starts after WINDOW_S less this
 #: (room for one try, setting up the confirm, the shortest confirm and a margin)
 SWEEP_RESERVE_S = 150 + 120 + 120 + 60
@@ -118,15 +119,30 @@ def _write_json(path: str, data: Dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+#: The largest JSON file read (root reads pi's files: no huge ones)
+JSON_MAX_BYTES = 65536
+
+
 def _read_json(path: str) -> Optional[Dict[str, Any]]:
-    """A JSON object from path, or None; a symlink is not followed (root reads pi's files)."""
+    """A JSON object from path, or None. Only a regular file, not through a symlink,
+    never blocking (a FIFO), at most JSON_MAX_BYTES: root reads pi's files."""
+    import stat
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-        with os.fdopen(fd) as f:
-            data = json.load(f)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        raw = os.read(fd, JSON_MAX_BYTES + 1)
+        if len(raw) > JSON_MAX_BYTES:
+            return None
+        data = json.loads(raw.decode("utf-8"))
         return data if isinstance(data, dict) else None
     except (OSError, ValueError):
         return None
+    finally:
+        os.close(fd)
 
 
 def state_dir(unit: str) -> str:
@@ -424,7 +440,8 @@ def sweep(probe: Probe, deadline: Optional[float] = None,
             continue
         if rec["outcome"] == FAIL:
             s.complete = True
-            s.stop = f"{rec['reason']} at {size}, twice"
+            fails = sum(1 for r in s.records if r["size"] == size and r["outcome"] == FAIL)
+            s.stop = f"{rec['reason']} at {size}" + (", twice" if fails > 1 else "")
         else:
             s.stop = f"{rec['reason']} (at {size})"
             s.direct = bool(rec.get("direct"))
@@ -786,6 +803,7 @@ def run_job(job: str, unit: str, probe_factory: Callable[[Any], Probe] = SystemP
     users = None
     claim: Optional[int] = None
     changed = False                         # Wi-Fi or cellular touched: the cleanup undoes it
+    pointed = False                         # this job wrote the pointer (a refused job mustn't remove another's)
     try:
         phase("starting")
         time.sleep(3)                       # let the interactive session print its notice
@@ -805,7 +823,7 @@ def run_job(job: str, unit: str, probe_factory: Callable[[Any], Probe] = SystemP
             return 1
         with open(POINTER, "w") as f:
             f.write(unit)
-        changed = True
+        pointed = changed = True
         _run(["nmcli", "device", "disconnect", WIFI_IFACE], timeout=30)
         from tools import usb_power
         from tools.lock_utils import CellularUsers
@@ -862,11 +880,15 @@ def run_job(job: str, unit: str, probe_factory: Callable[[Any], Probe] = SystemP
         # A second signal mustn't cut the cleanup short (systemd allows JOB_STOP_S for it)
         for sig in (signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, signal.SIG_IGN)
-        phase("done")
         try:
-            os.remove(POINTER)
-        except OSError:
-            pass
+            phase("done")
+        except OSError as e:
+            res["phase_done"] = f"failed: {e}"
+        if pointed and running_unit() == unit:
+            try:
+                os.remove(POINTER)
+            except OSError:
+                pass
         release_claim(claim)
         if changed:
             left = False

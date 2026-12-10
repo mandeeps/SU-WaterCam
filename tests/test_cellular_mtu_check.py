@@ -67,6 +67,12 @@ def test_sweep_stops_at_the_first_size_that_fails_twice():
     assert p.reconnects == len(s.records)          # a new relay connection for every try
 
 
+def test_one_failure_after_an_untested_try_doesnt_say_twice():
+    s = m.sweep(FakeProbe(limit=1420, script={1430: ["advmss", "fail"]}))
+    assert (s.best, s.complete) == (1420, True)
+    assert "at 1430" in s.stop and "twice" not in s.stop
+
+
 def test_a_single_failure_gets_a_second_try():
     s = m.sweep(FakeProbe(limit=1430, script={1400: ["fail", "pass"]}))
     assert (s.best, s.complete) == (1430, True)
@@ -544,6 +550,18 @@ def test_root_doesnt_follow_a_symlink_pi_planted(tmp_path):
     assert target.read_text() == "keep"
 
 
+def test_root_doesnt_hang_on_a_fifo_or_read_a_huge_file(tmp_path):
+    fifo = tmp_path / "marker.json"
+    os.mkfifo(fifo)
+    assert m._read_json(str(fifo)) is None           # returns at once: no writer needed
+    big = tmp_path / "big.json"
+    big.write_text(json.dumps({"x": "y" * (m.JSON_MAX_BYTES + 10)}))
+    assert m._read_json(str(big)) is None
+    ok = tmp_path / "ok.json"
+    ok.write_text(json.dumps({"a": 1}))
+    assert m._read_json(str(ok)) == {"a": 1}
+
+
 def test_roots_folder_must_be_roots_and_not_a_symlink(tmp_path):
     real = tmp_path / "real"
     real.mkdir()
@@ -660,6 +678,29 @@ def test_refuses_to_start_while_the_app_or_an_upload_runs_and_changes_nothing(jo
     assert not any(c[0] in ("cellular_down", "systemd-run") for c in system["calls"])
     assert system["restored"] == []                 # nothing to undo: Wi-Fi and cellular untouched
     assert "error" in _result_of()
+
+
+def test_a_refused_job_leaves_the_running_jobs_pointer(job, system, monkeypatch):
+    os.makedirs(m.RUN_DIR, exist_ok=True)
+    with open(m.POINTER, "w") as f:
+        f.write("field-setup-mtu-running-1")
+    monkeypatch.setattr(m, "claim_cellular", lambda: None)
+    assert m.run_job(str(job), UNIT) == 1
+    assert open(m.POINTER).read() == "field-setup-mtu-running-1"
+
+
+def test_a_failed_state_write_doesnt_skip_the_cleanup(job, system, monkeypatch):
+    orig = m._write_json
+
+    def write(path, data):
+        if path.endswith("state.json") and data.get("phase") == "done":
+            raise OSError("disk full")
+        return orig(path, data)
+    monkeypatch.setattr(m, "_write_json", write)
+    monkeypatch.setattr(system["transmit_ip"], "cellular_up", lambda conn, t: False)
+    m.run_job(str(job), UNIT)
+    assert system["restored"] and ["systemctl", "stop", f"{UNIT}-restore.timer"] in system["calls"]
+    assert "disk full" in _result_of()["phase_done"] and not os.path.exists(m.POINTER)
 
 
 def test_a_job_with_a_bad_unit_name_does_nothing(job, system):

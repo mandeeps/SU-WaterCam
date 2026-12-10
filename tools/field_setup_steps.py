@@ -1044,8 +1044,8 @@ def mtu_confirm_command(host: str, nonce: str) -> str:
 
 
 def _say_confirm_steps(ui, command: str) -> None:
-    ui.say("  When this session drops, wait about 5 minutes, then run this on your laptop (it must reach")
-    ui.say("  the unit over the internet, not over the unit's own Wi-Fi; a phone hotspot is fine):")
+    ui.say("  When this session drops, wait about 5 minutes, then run this in bash or zsh on your laptop (it")
+    ui.say("  must reach the unit over the internet, not over the unit's own Wi-Fi; a phone hotspot is fine):")
     ui.say("")
     ui.say("    " + command)
     ui.say("")
@@ -1055,8 +1055,11 @@ def _say_confirm_steps(ui, command: str) -> None:
 
 
 def _mtu_job_running(ctx: "Context", unit: str) -> bool:
+    """True while the job's unit runs; also when systemctl gave no answer (a timeout),
+    so a slow answer isn't taken for a job that ended."""
     r = ctx.run(["systemctl", "is-active", unit], timeout=15)
-    return (r.stdout or "").strip() in ("active", "activating", "deactivating", "reloading")
+    state = (r.stdout or "").strip()
+    return not state or state in ("active", "activating", "deactivating", "reloading")
 
 
 def _cellular_mtu_test(ctx: "Context", conn: str) -> Optional[Dict[str, Any]]:
