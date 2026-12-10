@@ -309,9 +309,16 @@ def _set_clock_from(packet) -> None:
             if agrees or source == "gps" or (source == "network" and not from_server):
                 # The clock is right, so a refused server offset was wrong: kept, a wrong
                 # server's same offset at the next boot would be "confirmed" (PR #424 review)
-                clock_lock.clear_refused(CLOCK_REFUSED)
                 if agrees:
                     clock_lock.mark_gps_agreed()
+                    # A refused server offset is now known wrong: remembered, so the next boots'
+                    # second-boot rule can't apply it if their fix comes late (PR #424 review)
+                    try:
+                        with open(CLOCK_REFUSED) as f:
+                            clock_lock.save_veto(float(json.load(f)["offset"]))
+                    except (OSError, ValueError, TypeError, KeyError):
+                        pass
+                clock_lock.clear_refused(CLOCK_REFUSED)
                 return
             r = subprocess.run(as_root(SET_CLOCK, str(int(ts)), "gps"), capture_output=True, text=True, timeout=15)
             if r.returncode == 0:

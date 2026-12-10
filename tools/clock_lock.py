@@ -123,3 +123,10 @@ def vetoed(offset: float) -> bool:
         return 0 <= age <= VETO_MAX_AGE_S and abs(float(saved["offset"]) - offset) <= VETO_AGREE_S
     except (OSError, ValueError, TypeError, KeyError):
         return False
+
+
+def clear_veto() -> None:
+    try:
+        os.unlink(CLOCK_VETOED)
+    except OSError:
+        pass

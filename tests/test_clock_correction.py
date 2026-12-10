@@ -778,3 +778,43 @@ def test_a_retried_whole_second_step_moves_the_alarms_by_the_step_it_made(monkey
                                    "rtt_s": 0, "received_at": 2_000_000_000.0, "received_mono": 100.0})
     assert calls[1][-1] == str(2_000_000_000 + 2 * 3600)
     assert REARMED == [pytest.approx(3600, abs=0.01)]
+
+
+def test_public_time_that_agrees_wins_over_a_remembered_veto(monkeypatch, fresh_boot):
+    # Review of df7f5a9: the RTC may really lose the vetoed amount later; public time settles it
+    from tools import clock_lock
+    monkeypatch.setattr(clock_lock.time, "time", lambda: 2_000_000_000.0)
+    clock_lock.save_veto(2 * DAY)
+    offset, args = _big(2 * DAY + 5, monkeypatch, public=2 * DAY + 5)
+    assert offset == pytest.approx(2 * DAY + 5) and args
+    assert not clock_lock.vetoed(2 * DAY)
+
+
+def test_a_gps_step_during_the_public_check_is_not_remembered_as_a_veto(monkeypatch, fresh_boot):
+    # Review of df7f5a9: the offset was measured on the clock before GPS's step; saving it would
+    # veto the clock's real error
+    from tools import clock_lock
+    monkeypatch.setattr(clock_lock, "boot_id", lambda: "boot-1")
+
+    def gps_steps_meanwhile():
+        (fresh_boot / "time-source").write_text("gps\n")
+        clock_lock.mark_gps_agreed()
+        return None
+    monkeypatch.setattr(transmit_ip, "_public_offset", gps_steps_meanwhile)
+    offset, args = _correct({"server_time": f"{2_000_000_000.0 + DAY + 3600:.3f}", "rtt_s": 0})
+    assert offset is None and args == []
+    monkeypatch.setattr(clock_lock.time, "time", lambda: 2_000_000_000.0)
+    assert not clock_lock.vetoed(DAY + 3600)
+    assert not (fresh_boot / "clock_refused.json").exists()
+
+
+def test_a_veto_or_lora_refusal_asks_for_a_gps_fix(monkeypatch, fresh_boot):
+    # Review of df7f5a9: these refusals asked for nothing
+    from tools import clock_lock
+    asked = []
+    monkeypatch.setattr(transmit_ip, "_request_gps_fix", lambda: asked.append(1))
+    monkeypatch.setattr(clock_lock.time, "time", lambda: 2_000_000_000.0)
+    clock_lock.save_veto(5 * 3600)
+    assert _big(5 * 3600, monkeypatch)[0] is None and asked == [1]
+    _source(fresh_boot, "lora")
+    assert _big(DAY + 0.5, monkeypatch, boot="boot-2")[0] is None and asked == [1, 1]

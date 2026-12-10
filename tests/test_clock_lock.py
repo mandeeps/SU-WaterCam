@@ -45,3 +45,22 @@ def test_a_read_only_lock_file_still_locks(tmp_path, monkeypatch):
     monkeypatch.setattr(clock_lock, "LOCK_FILE", str(lock))
     with clock_lock.held("test") as got:
         assert got is True
+
+
+def test_an_existing_lock_file_is_opened_without_create(tmp_path, monkeypatch):
+    # Review of df7f5a9: O_CREAT on another user's file in the sticky /tmp is refused
+    # (fs.protected_regular); stand-in: an open with O_CREAT of an existing file fails
+    import os
+    from tools import clock_lock
+    lock = tmp_path / "lock"
+    lock.write_text("")
+    monkeypatch.setattr(clock_lock, "LOCK_FILE", str(lock))
+    real_open = os.open
+
+    def open_(path, flags, *a):
+        if flags & os.O_CREAT and os.path.exists(path):
+            raise PermissionError(13, "protected_regular", path)
+        return real_open(path, flags, *a)
+    monkeypatch.setattr(clock_lock.os, "open", open_)
+    with clock_lock.held("test") as got:
+        assert got is True

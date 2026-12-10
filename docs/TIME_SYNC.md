@@ -18,7 +18,7 @@ to IP time; no setting is needed for that.
 | As soon as it answers, once a day | **LoRa network time** (DeviceTimeReq), asked by `lora_daemon` once the mDot has joined and applied by `syncTime.sh` | about 10 ms after its bias (0.21 s) | `tools/lora_time.py`, `config/wittypi/lora_answer.py`, `syncTime.sh` |
 | Every boot, +30 s | **Network time**: the API server's time (tailnet or https; its `X-Server-Time` header, seconds to the millisecond), or public https servers' `Date` header when it is down. Replaces LoRa time only when they disagree by more than 2 s | about 0.1 s (API), 0.5 s (`Date`) | `config/wittypi/syncTime.sh`, `network_time.py` |
 | Then, with neither | **GPS time**, if the modem already has power; otherwise a late LoRa answer, waited for up to 60 s | better than 0.1 s | `syncTime.sh`, `gps_time.py` |
-| After an IP upload, once per boot | The **server's** time in the reply (`X-Server-Time`, else `Date`), unless network or GPS time set the clock this boot; it replaces LoRa time or the RTC when more than 2 s off, set to the millisecond | 0.1-0.3 s over cellular (1 s with `Date` only) | `tools/transmit_ip.py` `correct_clock` |
+| After an IP upload, once per boot | The **server's** time in the reply (`X-Server-Time`, else `Date`), unless network or GPS time set the clock this boot, or GPS or LoRa time shows it wrong (below); it replaces LoRa time or the RTC when more than 2 s off, set to the millisecond | 0.1-0.3 s over cellular (1 s with `Date` only) | `tools/transmit_ip.py` `correct_clock` |
 | The daily GPS window | **GPS time** from the fix, unless public network time or GPS set the clock this boot, or server time (or network time from our own server) did and the fix is within a minute of it; it replaces LoRa time or the RTC when 2 s or more off | better than 0.1 s | `tools/gps_window.py` |
 
 LoRa time usually answers within `syncTime.sh`'s 30 s wait (the mDot stays
@@ -30,7 +30,7 @@ capture, on units with or without IP.
 | Unit | Clock comes from |
 |---|---|
 | Strong LoRa and WiFi | LoRa time; network time checks it |
-| Unreliable LoRa and IP (006) | LoRa time when an answer gets through, else network time (WiFi) or the server's time after the first upload (cellular); IP wins any disagreement |
+| Unreliable LoRa and IP (006) | LoRa time when an answer gets through, else network time (WiFi) or the server's time after the first upload (cellular); IP wins a disagreement up to 24 h, unless GPS shows it wrong |
 | LoRa only | LoRa time; a late answer (slow join) is waited for, and an answer that came too late is asked for again after 6 h |
 | Cellular only, no LoRa | the RTC until the first upload, then the server's time; the daily GPS fix. The modem is off at boot, so there is no network or GPS time then, and captures before the upload are flagged `clock_unverified` (off only by the RTC's drift since the last wake) |
 | WiFi only | network time at boot |
@@ -101,11 +101,13 @@ holding the boot id); a server time more than a minute off is then wrong whateve
 backs it, so it is neither applied nor saved for the next boot (within a minute the
 server's millisecond time is finer than a fix's whole seconds). GPS remembers an
 offset it showed wrong, by agreeing with the clock or by stepping a server-set
-clock back, for 3 days (`data/clock_vetoed.json`), and the same offset is refused
-at later boots too; otherwise a server wrong by whole days, with public time
-unreachable, would step the clock at every boot and GPS would step it back. A
-clock set from LoRa time this boot (the LoRa network server's time, independent
-of ours) likewise refuses a server time over 24 h off. The public time check runs
+clock back, or by agreeing after it was refused, for 3 days
+(`data/clock_vetoed.json`), and the same offset is refused at later boots too
+unless public time agrees with the server; otherwise a server wrong by whole days,
+with public time unreachable, would step the clock at every boot and GPS would step
+it back. A clock set from LoRa time this boot (the LoRa network server's time,
+independent of ours) likewise refuses a server time over 24 h off, while the RTC
+is trusted (the guard above). These refusals ask for a GPS fix. The public time check runs
 outside the clock lock, so these are checked again under it, both before a
 refusal is saved and before a backed step is applied.
 
