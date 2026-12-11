@@ -358,7 +358,18 @@ This step tests each way the unit can send data. It takes a few minutes.
   paste the setup command again. It comes back to this step: answer `n` to
   "Rejoin the LoRa network now?" (it already did that) and press Enter at "Test
   the site Wi-Fi again?". It then shows the Wi-Fi result and carries on.
-- **"Test cellular?"**: `y`.
+- **"Check cellular and its MTU now?"**: `y` for a unit that uses cellular. The
+  check turns the unit's Wi-Fi off for up to 20 minutes, so **your connection will
+  drop**, and it needs a laptop that may SSH to the unit (a tailnet admin). Before
+  answering `y` at "Start the cellular check?", run the `ssh pi@... true` command it
+  shows on that laptop and approve the login if asked. Copy the long command it
+  prints. About 5 minutes after the connection drops, run that command on the
+  laptop, in bash or zsh (the macOS and Linux default; not fish). While the unit is still checking it prints "not ready yet": run it again
+  every minute until it prints `ready` and then a line starting `Done`. The unit
+  waits up to 5 minutes once it is ready. When the unit's Wi-Fi is back (within 20
+  minutes), reconnect and paste the setup command again: it shows the result. If
+  the check ended without a result (the unit lost power, say), it says so and
+  offers to run it again.
 
 Good: `[ OK ]` with the ways that work, for example "Working: LoRa, cellular".
 A cellular-only unit shows `[WARN]` "LoRa is weak here; the unit will mostly use

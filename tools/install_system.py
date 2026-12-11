@@ -71,6 +71,9 @@ FIREWALL_RULES = "/etc/nftables.d/watercam-host.nft"
 #: drop larger packets without an error (#377): TCP on 005 stalls at 1440 and works
 #: at 1430. Field setup's cellular test measures the site's path and replaces it.
 DEFAULT_CELLULAR_MTU = 1420
+#: Never more on a cellular profile (user, 2026-12-09): a set value above it is lowered to it,
+#: unless --keep-cellular-mtu. Same as tools/cellular_mtu_check.py MTU_CAP.
+CELLULAR_MTU_CAP = 1460
 
 SYSTEMD = "/etc/systemd/system"
 WITTYPI = "/home/pi/wittypi"
@@ -236,13 +239,14 @@ class Runner:
 class Installer:
     def __init__(self, repo: Optional[str] = None, run: Optional[Runner] = None, backup_stamp: Optional[str] = None,
                  allow_max_awake: bool = False, restart: bool = True,
-                 volatile_journal: bool = False):
+                 volatile_journal: bool = False, keep_cellular_mtu: bool = False):
         self.repo = repo or REPO
         self.run = run or Runner()
         self.stamp = backup_stamp or datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         self.allow_max_awake = allow_max_awake
         self.restart = restart
         self.volatile_journal = volatile_journal
+        self.keep_cellular_mtu = keep_cellular_mtu
         self.actions: List[Action] = []
         self.release_changed = False
 
@@ -478,6 +482,18 @@ class Installer:
                      f"{(r.stderr or r.stdout).strip()[:120]}); left alone")
             return
         mtu = (r.stdout or "").strip()
+        if mtu.isdigit() and int(mtu) > CELLULAR_MTU_CAP:
+            # Above what the cellular path carries for Tailscale's relay (TCP stalls from 1440 on
+            # 005): remote sessions over cellular may stall (documentation CELLULAR_MTU.md)
+            if self.keep_cellular_mtu:
+                self.add("warn", target, f"gsm.mtu {mtu} is above {CELLULAR_MTU_CAP}; kept (--keep-cellular-mtu)")
+                return
+            self.add("edit", target, f"gsm.mtu {mtu} is above {CELLULAR_MTU_CAP}: set {CELLULAR_MTU_CAP} "
+                     "(field setup's cellular check measures the site's size)",
+                     run=lambda: self.check(["nmcli", "connection", "modify", conn, "gsm.mtu", str(CELLULAR_MTU_CAP)],
+                                            f"set {conn} gsm.mtu"),
+                     tags=("cellular_mtu",))
+            return
         if mtu.isdigit() and int(mtu) > 0:
             self.add("edit", target, f"gsm.mtu {mtu} already set; left alone")
             return
@@ -796,7 +812,7 @@ def rebuild_args(a: argparse.Namespace) -> List[str]:
     """The options to hand the new release's copy of this script (never --release)."""
     flags = {"apply": "--apply", "check": "--check", "dry_run": "--dry-run", "allow_cellular": "--allow-cellular",
              "allow_max_awake": "--allow-max-awake", "volatile_journal": "--volatile-journal",
-             "no_restart": "--no-restart", "json": "--json"}
+             "no_restart": "--no-restart", "json": "--json", "keep_cellular_mtu": "--keep-cellular-mtu"}
     return [f for k, f in flags.items() if getattr(a, k, False)]
 
 
@@ -815,6 +831,8 @@ def main(argv=None, run: Optional[Runner] = None) -> int:
     p.add_argument("--volatile-journal", action="store_true",
                    help="keep the journal in RAM (lost at each shutdown) instead of on the card")
     p.add_argument("--no-restart", action="store_true", help="don't restart lora_daemon/segformer_daemon")
+    p.add_argument("--keep-cellular-mtu", action="store_true",
+                   help=f"keep a cellular profile MTU above {CELLULAR_MTU_CAP} (lowered to it by default)")
     p.add_argument("--json", action="store_true", help="print the actions as JSON")
     p.add_argument("--_after-release", dest="after_release", help=argparse.SUPPRESS)
     a = p.parse_args(argv)
@@ -844,7 +862,7 @@ def main(argv=None, run: Optional[Runner] = None) -> int:
             return code
 
     inst = Installer(run=run, allow_max_awake=a.allow_max_awake, restart=not a.no_restart,
-                     volatile_journal=a.volatile_journal)
+                     volatile_journal=a.volatile_journal, keep_cellular_mtu=a.keep_cellular_mtu)
     inst.release_changed = bool(a.after_release)
     inst.actions.extend(pre)
     if a.after_release:

@@ -147,25 +147,36 @@ MTU than the path needs costs almost nothing, but one higher than the path
 breaks connections. So:
 
 - **The installer** (`tools/install_system.py`) sets the profile's `gsm.mtu` to
-  1420 while it is still automatic (0), and never changes a value already set.
-  It changes only the stored profile; a link that is up keeps its MTU until the
-  next bring-up.
-- **Field setup's cellular test** measures with TCP
-  (`transmit_ip.probe_tcp_mtu`). It sets the running link to 1280, 1380, 1400,
-  1420, 1430, 1440, 1460 and 1500 in turn and tries a TLS handshake with the
-  unit's home DERP relay (1.1.1.1 if that fails or is unknown) at each. A size
-  that fails gets one more round; if it fails again the test stops there and
-  tries no larger size, so only one size stalls. It sets `gsm.mtu` to the
-  largest that passed, replacing the installer's 1420 (a test cut short by its
-  time limit never lowers a value already set). It then checks that the API
-  answers over Tailscale, and says whether that went over cellular or another
-  connection with the default route. That check shows the API is reachable; it
-  can't prove the MTU, because a direct Tailscale path sends packets of about
-  1360 bytes. Setting the link's MTU needs `sudo -n`; without it nothing is
-  measured or changed. If the test runs out of time, field setup takes cellular
-  down itself and says so.
+  1420 while it is still automatic (0), and lowers a value above 1460 to 1460
+  unless it is run with `--keep-cellular-mtu`. A value from 1 to 1460 is left as
+  it is. It changes only the stored profile; a link that is up keeps its MTU until
+  the next bring-up. `--keep-cellular-mtu` is new in the release that brings the
+  cap: an update to that release runs the installed (older) installer first, which
+  doesn't know the option, so that update always applies the cap.
+- **Field setup's cellular check** (`tools/cellular_mtu_check.py`, replacing the
+  earlier TLS-handshake probe, which could pass a size the relay path couldn't
+  carry: #421) measures what Tailscale's relay connection carries, the way a
+  deployed unit runs. A background job (as root) turns Wi-Fi off, power-cycles the
+  modem as a scheduled wake does, and brings Tailscale up over `wwan0`. For 1360,
+  1380, 1400, 1420, 1430, 1440 and 1460 in turn it sets the link's MTU, restarts
+  `tailscaled` so the relay connection opens again at that size (a TCP connection
+  keeps the segment size it announced when it opened), checks with `ss` that it
+  did (advmss is the MTU less 40 on IPv4, and less 12 more when the connection uses
+  TCP timestamps) and
+  that the path to the server is relayed, then sends and fetches 256 KiB through
+  the API (`/ip/devices/{id}/mtu-check`). A size that fails gets one more try; a
+  second failure ends the sweep. Then the operator's laptop confirms the largest
+  size that passed through a relay with a printed command (with a one-time code):
+  it sends 256 KiB to the unit over SSH, gets 256 KiB back, and reports the count
+  to the unit in a last short SSH call. Only then is it saved to `gsm.mtu`. A direct path (no relay)
+  doesn't test the size: the profile keeps its value if it is at most 1460, and is
+  set to 1460 otherwise. Anything else (no size passed, no confirm, the check cut
+  short) leaves the profile as it is and fails the step. A separate system timer
+  brings Wi-Fi back and takes cellular down 18 minutes after the start, whatever
+  happens to the job. One run uses about 4 MB. Background:
+  documentation `CELLULAR_MTU.md`.
 - **The readiness check** warns when a cellular unit's profile is still on
-  automatic (#377).
+  automatic (#377) or set outside 1360-1460.
 
 ## Bench capture on current software (2026-12-08)
 

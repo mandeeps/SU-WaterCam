@@ -6,6 +6,7 @@ a dry run changes nothing and that each step makes exactly the changes it says.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -509,7 +510,7 @@ def test_a_full_dry_run_rehearsal_changes_nothing(env, monkeypatch):
                "y", "",                     # magnetometer: still loose, at a clear spot
                "",                          # coverage: at the spot
                "", "2.5", "45", "wood post", "", "n",   # mount
-               "y", "y",                    # connectivity: rejoin, cellular
+               "y", "y", "y",               # connectivity: rejoin, cellular check, start it
                "y", "y"]                    # finish: schedule saved, hotspot off
     f = env / "answers.txt"
     f.write_text("\n".join(answers) + "\n")
@@ -1009,237 +1010,179 @@ def test_first_capture_warns_about_the_old_model(env, monkeypatch):
     assert any("WARNING: The segmentation model is the old 5-band" in o for o in ui.output)
 
 
-# ── cellular path MTU (#377) ────────────────────────────────────────────────
+# ── cellular MTU check (tools/cellular_mtu_check.py; documentation CELLULAR_MTU.md) ──
 
-def test_cellular_mtu_is_set_to_the_largest_size_tcp_passed(env):
-    runner = FakeRunner([("-g gsm.mtu", "auto\n", 0)])
+def test_the_confirm_command_checks_status_first_then_sends_with_the_code_then_reports(env):
+    cmd = fs.mtu_confirm_command("ufo-01-01-099.example.ts.net", "abc123")
+    status, transfer, report = cmd.split(" && ")
+    assert status.startswith("ssh pi@ufo-01-01-099.example.ts.net '") and status.endswith(" status'")
+    assert transfer.startswith("n=$(head -c 262144 /dev/urandom | ssh pi@ufo-01-01-099.example.ts.net '")
+    assert transfer.endswith(" confirm abc123' | wc -c)")
+    assert report.startswith('ssh pi@ufo-01-01-099.example.ts.net "') and report.endswith(' received abc123 $n"')
+
+
+def test_the_confirm_command_runs_in_a_shell(env, tmp_path):
+    """The whole command, with ssh replaced by a script that runs the unit's side
+    locally: the laptop's count reaches the unit."""
+    import shutil
+    if not shutil.which("sh"):
+        pytest.skip("no sh")
+    log = tmp_path / "ssh.log"
+    fake = tmp_path / "bin" / "ssh"
+    fake.parent.mkdir()
+    fake.write_text('#!/bin/sh\nshift\necho "$*" >> %s\ncase "$*" in\n'
+                    '  *" status") echo ready ;;\n'
+                    '  *" confirm "*) head -c 262144 >/dev/null; head -c 262144 /dev/zero ;;\n'
+                    'esac\n' % log)
+    fake.chmod(0o755)
+    cmd = fs.mtu_confirm_command("unit.example.ts.net", "abc123")
+    r = subprocess.run(["sh", "-c", cmd], capture_output=True, text=True,
+                       env={**os.environ, "PATH": f"{fake.parent}:{os.environ['PATH']}"}, timeout=30)
+    assert r.returncode == 0, r.stderr
+    last = log.read_text().splitlines()[-1].split()
+    assert last[-3:] == ["received", "abc123", "262144"]
+
+
+def _mtu_result(best=1430, confirm_ok=True, direct=False, complete=True):
+    return {"server_ok": True, "setup": "hotspot", "restore": {"setup_restored": True},
+            "sweep": {"best": best, "complete": complete, "direct": direct, "stop": "x"},
+            "confirm": {"ok": confirm_ok, "reason": "the confirm from your laptop wasn't done in time"}}
+
+
+def test_a_confirmed_size_is_saved_to_the_profile(env):
+    runner = FakeRunner([("-g gsm.mtu", "1500\n", 0)])
     ctx, ui = ctx_for([], runner)
-    fs._set_cellular_mtu(ctx, ui, "Quectel", "mtu 1430\nmtu_note TCP stalls at 1440\nreachable\n")
+    assert fs._apply_mtu_result(ctx, "Quectel", _mtu_result())[0] == "pass"
     assert runner.ran("sudo -n nmcli connection modify Quectel gsm.mtu 1430")
-    assert any("1430 (TCP stalls at 1440)" in o for o in ui.output)
 
 
-def test_cellular_mtu_measurement_replaces_the_installer_default(env):
-    for out, want in (("mtu 1430\nmtu_note TCP stalls at 1440\n", "1430"),
-                      ("mtu 1500\nmtu_note TCP passes at every size tried\n", "1500")):
-        runner = FakeRunner([("-g gsm.mtu", "1420\n", 0)])
-        ctx, ui = ctx_for([], runner)
-        fs._set_cellular_mtu(ctx, ui, "Quectel", out)
-        assert runner.ran(f"sudo -n nmcli connection modify Quectel gsm.mtu {want}"), out
-
-
-def test_cellular_mtu_left_alone_at_1500_already_set_or_unmeasured(env):
-    for setting, out in (("auto", "mtu 1500\nreachable\n"), ("1430", "mtu 1430\nreachable\n"),
-                         ("1420", "mtu 0\nmtu_note could not set the link's MTU to 1280 (needs sudo)\nup\n"),
-                         ("auto", "mtu 0\ndown\n")):
-        runner = FakeRunner([("-g gsm.mtu", setting + "\n", 0)])
-        ctx, ui = ctx_for([], runner)
-        fs._set_cellular_mtu(ctx, ui, "Quectel", out)
-        assert not runner.ran("gsm.mtu 1"), (setting, out)
-    ctx, ui = ctx_for([], FakeRunner([]))
-    fs._set_cellular_mtu(ctx, ui, "Quectel", "mtu 0\nmtu_note could not set the link's MTU to 1280 (needs sudo)\n")
-    assert any("needs sudo" in o and "Profile left as it is" in o for o in ui.output)
-
-
-class _FakeTransmitIp:
-    """tools.transmit_ip as the cellular test's snippet sees it on a unit: the
-    link comes up at the profile's 1420, the path carries `path` for TCP."""
-
-    def __init__(self, path=1430, down_fails=False, sudo_ok=True, restore_ok=True, dev="wwan0", api_ok=True):
-        self.mtu, self.path, self.calls = 1420, path, []
-        self.down_fails, self.sudo_ok, self.restore_ok = down_fails, sudo_ok, restore_ok
-        self.dev, self.api_ok = dev, api_ok
-        fake = self
-
-        class Tx:
-            def is_reachable(self, timeout_s=None):
-                if timeout_s == 10:              # the API check after the probe
-                    fake.calls.append(f"api at {fake.mtu}")
-                    return fake.api_ok
-                return True
-        self.IPTransmitter = Tx
-
-    def cellular_up(self, conn, timeout):
-        self.calls.append("up")
-        return True
-
-    def link_mtu(self, iface="wwan0"):
-        return self.mtu
-
-    def set_link_mtu(self, iface, mtu):
-        self.calls.append(f"set {mtu}")
-        if not self.sudo_ok or (mtu == 1420 and not self.restore_ok):
-            return False
-        self.mtu = mtu
-        return True
-
-    def probe_tcp_mtu(self, deadline=None):
-        self.calls.append("probe")
-        self.deadline = deadline
-        if not self.sudo_ok:
-            return None, "could not set the link's MTU to 1280 (needs sudo)"
-        self.mtu = 1440                          # the probe leaves the link at the size that stalled
-        return self.path, "TCP stalls at 1440"
-
-    def default_route_iface(self):
-        return self.dev
-
-    def cellular_down(self, conn):
-        self.calls.append(f"down at {self.mtu}")
-        if self.down_fails:
-            raise RuntimeError("nmcli timed out")
-
-
-def _run_snippet(monkeypatch, capsys, fake):
-    import tools
-    monkeypatch.setattr(tools, "transmit_ip", fake, raising=False)
-    monkeypatch.setitem(sys.modules, "tools.transmit_ip", fake)
-    exec(fs._cellular_test_code("Quectel"), {})
-    return capsys.readouterr().out
-
-
-@pytest.mark.parametrize("down_fails", [False, True])
-def test_cellular_test_checks_the_api_at_the_measured_mtu_then_restores(monkeypatch, capsys, down_fails):
-    fake = _FakeTransmitIp(down_fails=down_fails)
-    out = _run_snippet(monkeypatch, capsys, fake)
-    # the API check runs at the measured 1430; the link is back at the profile's 1420 before it goes down
-    assert fake.calls == ["up", "probe", "set 1430", "api at 1430", "set 1420", "down at 1420"]
-    assert fake.deadline is not None                       # the probe keeps to the test's budget
-    assert "mtu 1430\nmtu_note TCP stalls at 1440\napi_check ok via wwan0\n" in out
-    assert out.strip().endswith("reachable")
-    assert ("cellular may still be up" in out) == down_fails
+def test_an_unconfirmed_size_is_not_saved(env):
     runner = FakeRunner([("-g gsm.mtu", "1420\n", 0)])
     ctx, ui = ctx_for([], runner)
-    fs._set_cellular_mtu(ctx, ui, "Quectel", out)
-    fs._report_api_check(ui, out)
-    assert runner.ran("sudo -n nmcli connection modify Quectel gsm.mtu 1430")
-    assert any("the API answers over cellular" in o for o in ui.output)
-    assert not any("at this MTU" in o for o in ui.output)   # the check can't prove the MTU
+    status, msg = fs._apply_mtu_result(ctx, "Quectel", _mtu_result(confirm_ok=False))
+    assert status == "fail" and "wasn't done" in msg
+    assert not runner.ran("modify Quectel gsm.mtu")
 
 
-def test_cellular_test_tears_down_when_the_probe_raises(monkeypatch):
-    import tools
-    fake = _FakeTransmitIp()
-
-    def boom(deadline=None):
-        fake.mtu = 1440
-        raise RuntimeError("probe crashed")
-    fake.probe_tcp_mtu = boom
-    monkeypatch.setattr(tools, "transmit_ip", fake, raising=False)
-    monkeypatch.setitem(sys.modules, "tools.transmit_ip", fake)
-    with pytest.raises(RuntimeError):
-        exec(fs._cellular_test_code("Quectel"), {})
-    assert fake.calls[-2:] == ["set 1420", "down at 1420"]
-
-
-def test_cellular_test_tears_down_when_the_first_server_check_raises(monkeypatch):
-    # cellular_up has brought the link up; anything that raises after it still
-    # takes cellular down (_run_cellular_test tells the operator the teardown ran)
-    import tools
-    fake = _FakeTransmitIp()
-
-    class Boom:
-        def is_reachable(self, timeout_s=None):
-            raise RuntimeError("server check crashed")
-    fake.IPTransmitter = Boom
-    monkeypatch.setattr(tools, "transmit_ip", fake, raising=False)
-    monkeypatch.setitem(sys.modules, "tools.transmit_ip", fake)
-    with pytest.raises(RuntimeError):
-        exec(fs._cellular_test_code("Quectel"), {})
-    assert fake.calls == ["up", "down at 1420"]
-
-
-def test_cellular_test_without_sudo_measures_nothing(monkeypatch, capsys):
-    fake = _FakeTransmitIp(sudo_ok=False)
-    out = _run_snippet(monkeypatch, capsys, fake)
-    assert "mtu 0\nmtu_note could not set the link's MTU to 1280 (needs sudo)\n" in out
-    assert "api_check" not in out and not any(c.startswith("api") for c in fake.calls)
-    runner = FakeRunner([("-g gsm.mtu", "1420\n", 0)])
+@pytest.mark.parametrize("current,saved", [("auto", "1460"), ("1500", "1460"), ("1420", None)])
+def test_a_direct_path_caps_the_profile_but_keeps_a_value_under_the_cap(env, current, saved):
+    runner = FakeRunner([("-g gsm.mtu", current + "\n", 0)])
     ctx, ui = ctx_for([], runner)
-    fs._set_cellular_mtu(ctx, ui, "Quectel", out)
-    assert not runner.ran("gsm.mtu 1")
+    status, _ = fs._apply_mtu_result(ctx, "Quectel", _mtu_result(best=1380, direct=True, complete=False))
+    assert status == "warn"
+    assert bool(runner.ran("modify Quectel gsm.mtu")) == bool(saved)
+    if saved:
+        assert runner.ran(f"modify Quectel gsm.mtu {saved}")
 
 
-def test_cellular_test_reports_a_link_left_above_the_path(monkeypatch, capsys):
-    out = _run_snippet(monkeypatch, capsys, _FakeTransmitIp(down_fails=True, restore_ok=False))
-    assert "link MTU not restored: 1430" in out
-    ctx, ui = ctx_for([], FakeRunner([]))
-    fs._warn_cellular_left_up(ui, "Quectel", out)
-    assert any("may still be using data" in o for o in ui.output)
-    assert any("still at the probe's MTU of 1430" in o for o in ui.output)
-    ctx, ui = ctx_for([], FakeRunner([]))
-    fs._warn_cellular_left_up(ui, "Quectel", _run_snippet(monkeypatch, capsys, _FakeTransmitIp(down_fails=True)))
-    assert any("may still be using data" in o for o in ui.output)
-    assert not any("probe's MTU" in o for o in ui.output)
+def test_the_check_starts_as_root_and_stores_only_the_codes_hash(env, monkeypatch):
+    from tools import cellular_mtu_check as mtu
+
+    monkeypatch.setattr(mtu, "STATE_DIR", str(env / "state"))
+
+    def started(argv):
+        unit = argv[-1]
+        os.makedirs(mtu.state_dir(unit))
+        with open(mtu.result_path(unit), "w") as f:
+            json.dump(_mtu_result(), f)
+        return ""
+    runner = FakeRunner([("tailscale status --json", json.dumps({"Self": {"DNSName": "ufo-099.example.ts.net."}}), 0),
+                         ("cellular_mtu_check.py job", started, 0)])
+    ctx, ui = ctx_for(["y"], runner)
+    ctx.session.values["setup_connection"] = "hotspot"
+    res = fs._cellular_mtu_test(ctx, "Quectel")
+    assert res["sweep"]["best"] == 1430
+    start = runner.ran("systemd-run")[0]
+    assert "User=pi" not in start and "RuntimeMaxSec=%d" % mtu.JOB_KILL_S in start
+    assert "TimeoutStopSec=%d" % mtu.JOB_STOP_S in start
+    unit = ctx.session.values["mtu_job_unit"]
+    assert mtu.UNIT_RE.match(unit) and start.endswith(f"mtu_check {unit}") and f"--unit={unit}" in start
+    spec = json.load(open(os.path.join(ctx.session.path, "mtu_check", "job.json")))
+    nonce = re.search(r"confirm ([0-9a-f]+)'", ctx.session.values["mtu_confirm_command"]).group(1)
+    assert spec == {"conn": "Quectel", "setup": "hotspot", "nonce_hash": mtu.nonce_hash(nonce)}
+    assert any("ssh pi@ufo-099.example.ts.net true" in o for o in ui.output)
 
 
-def test_api_check_report_says_which_path_it_took(env):
-    for out, expect in (("api_check ok via wwan0\n", "the API answers over cellular"),
-                        ("api_check fail via wwan0\n", "Warning: the API did not answer over cellular"),
-                        ("api_check ok via wlan0\n", "went over wlan0, not cellular"),
-                        ("api_check ok via ?\n", "couldn't be read"),
-                        ("mtu 0\n", None)):
-        ctx, ui = ctx_for([], FakeRunner([]))
-        fs._report_api_check(ui, out)
-        if expect:
-            assert any(expect in o for o in ui.output), out
-        else:
-            assert not any("API" in o for o in ui.output)
+def test_a_rerun_shows_the_running_check_instead_of_starting_another(env, monkeypatch):
+    from tools import cellular_mtu_check as mtu
+    monkeypatch.setattr(mtu, "STATE_DIR", str(env / "state"))
+    ctx, ui = ctx_for(["n"], FakeRunner([("systemctl is-active field-setup-mtu-1-ab", "active\n", 0)]))
+    ctx.session.values["mtu_job_unit"] = "field-setup-mtu-1-ab"
+    ctx.session.values["mtu_confirm_command"] = "ssh pi@x 'status' && ..."
+    monkeypatch.setattr(fs, "wait_mtu_result", lambda c, unit: {"waited": unit})
+    assert fs._cellular_mtu_test(ctx, "Quectel") == {"waited": "field-setup-mtu-1-ab"}
+    assert not ctx._run.ran("systemd-run")
+    assert any("still running" in o for o in ui.output) and any("ssh pi@x" in o for o in ui.output)
 
 
-def test_cellular_test_link_already_gone_is_not_restored(monkeypatch, capsys):
-    fake = _FakeTransmitIp()
-    orig = fake.probe_tcp_mtu
+def test_a_check_that_ended_without_a_result_is_reported_and_can_start_again(env, monkeypatch):
+    from tools import cellular_mtu_check as mtu
+    monkeypatch.setattr(mtu, "STATE_DIR", str(env / "state"))
+    ctx, ui = ctx_for([], FakeRunner([("systemctl is-active", "inactive\n", 3)]))
+    res = fs.wait_mtu_result(ctx, "field-setup-mtu-1-ab")
+    assert res["no_result"] and "without a result" in res["error"]
+    assert mtu.decide(res, "1420")[:2] == ("fail", None)
+    # On a rerun, starting again is the default
+    asked = []
+    ctx.ui.yes_no = lambda prompt, default=None: asked.append((prompt, default)) or False
+    ctx.session.values["mtu_job_unit"] = "field-setup-mtu-1-ab"
+    assert fs._cellular_mtu_test(ctx, "Quectel")["no_result"]
+    assert asked[0][0].strip().startswith("Check cellular again") and asked[0][1] is True
 
-    def probe(deadline=None):
-        res = orig(deadline)
-        fake.mtu = 0                                   # the modem dropped off: no wwan0 any more
-        return None, "TCP fails even at 1280"
-    fake.probe_tcp_mtu = probe
-    out = _run_snippet(monkeypatch, capsys, fake)
-    assert "link MTU not restored" not in out and "set 1420" not in fake.calls
+
+def test_a_slow_systemctl_answer_isnt_taken_for_an_ended_check(env):
+    ctx, ui = ctx_for([], FakeRunner([("systemctl is-active", "", 124)]))
+    assert fs._mtu_job_running(ctx, "field-setup-mtu-1-ab")
+    ctx, ui = ctx_for([], FakeRunner([("systemctl is-active", "inactive\n", 3)]))
+    assert not fs._mtu_job_running(ctx, "field-setup-mtu-1-ab")
 
 
-@pytest.mark.parametrize("down_rc, expect", [(0, "was taken down"), (1, "may still be up")])
-def test_cellular_test_timeout_takes_cellular_down(env, down_rc, expect):
-    runner = FakeRunner([("t.cellular_up(", "mtu 1430\nmtu_note TCP stalls at 1440\n", 124),
-                         ("t.cellular_down(", "", down_rc)])
+def test_a_check_that_couldnt_start_doesnt_leave_the_rerun_waiting(env, monkeypatch):
+    from tools import cellular_mtu_check as mtu
+    monkeypatch.setattr(mtu, "STATE_DIR", str(env / "state"))
+    runner = FakeRunner([("systemd-run", "", 1)])
+    ctx, ui = ctx_for(["y"], runner)
+    res = fs._cellular_mtu_test(ctx, "Quectel")
+    assert res == {"error": "the background check couldn't be started"}
+    assert "mtu_job_unit" not in ctx.session.values
+    assert not runner.ran("systemctl is-active")
+
+
+def test_a_profile_that_cant_be_changed_fails_the_step(env):
+    runner = FakeRunner([("-g gsm.mtu", "1500\n", 0), ("connection modify", "", 1)])
     ctx, ui = ctx_for([], runner)
-    out = fs._run_cellular_test(ctx, ui, "Quectel")
-    assert out.startswith("mtu 1430")                  # what was measured before the kill is kept
-    # the cleanup: a separate run that only takes cellular down (the killed test's teardown never ran)
-    cleanup = [c for c in runner.calls if "t.cellular_down(" in c and "cellular_up" not in c]
-    assert len(cleanup) == 1
-    assert any("ran out of time" in o and expect in o for o in ui.output)
-    if down_rc:
-        assert any("above the path's" in o for o in ui.output)
+    status, msg = fs._apply_mtu_result(ctx, "Quectel", _mtu_result())
+    assert status == "fail" and "couldn't be changed" in msg
 
 
-def test_cellular_test_crash_is_reported(env):
-    class Runner(FakeRunner):
-        def __call__(self, argv, **kw):
-            self.calls.append(" ".join(str(a) for a in argv))
-            return subprocess.CompletedProcess(argv, 1, "", "Traceback ...\nRuntimeError: probe crashed\n")
-    runner = Runner()
-    ctx, ui = ctx_for([], runner)
-    assert fs._run_cellular_test(ctx, ui, "Quectel") == ""
-    assert any("cellular test failed (exit 1: RuntimeError: probe crashed)" in o for o in ui.output)
-    assert len(runner.calls) == 1                          # no extra teardown: the snippet's finally ran
+def test_a_check_that_stopped_before_cellular_says_not_tested(env, monkeypatch):
+    ctx, ui = ctx_for([], FakeRunner(NODE + [("-g gsm.mtu", "1420\n", 0)]))
+    ui.yes_no = lambda prompt, default=None: "Check cellular" in prompt
+    monkeypatch.setattr(fs, "_site_wifi_test", lambda c: {"site": "site", "ok": True})
+    monkeypatch.setattr(fs, "_cellular_mtu_test", lambda c, conn: {"error": "the app (ticktalk) is running"})
+    res = fs.step_connectivity(ctx)
+    assert any("Cellular: not tested" in o for o in ui.output)
+    assert not any("did not reach the server" in o for o in ui.output)
+    assert res.values["connectivity"]["cellular"] is None
 
 
-def test_cellular_mtu_cut_short_probe_never_lowers_a_set_value(env):
-    for note in ("out of time before trying 1400", "could not set the link's MTU to 1400 (needs sudo, or above "
-                 "the device's maximum)"):
-        runner = FakeRunner([("-g gsm.mtu", "1420\n", 0)])
-        ctx, ui = ctx_for([], runner)
-        fs._set_cellular_mtu(ctx, ui, "Quectel", f"mtu 1380\nmtu_note {note}\n")
-        assert not runner.ran("gsm.mtu 1"), note
-        assert any("only a lower bound" in o for o in ui.output)
-    # but a cut-short probe that got higher than the setting does raise it
-    runner = FakeRunner([("-g gsm.mtu", "1420\n", 0)])
-    ctx, ui = ctx_for([], runner)
-    fs._set_cellular_mtu(ctx, ui, "Quectel", "mtu 1430\nmtu_note out of time before trying 1440\n")
-    assert runner.ran("sudo -n nmcli connection modify Quectel gsm.mtu 1430")
+def test_a_failed_mtu_check_fails_the_connectivity_step(env, monkeypatch):
+    ctx, ui = ctx_for([], FakeRunner(NODE + [("-g gsm.mtu", "1420\n", 0)]))
+    ui.yes_no = lambda prompt, default=None: "Check cellular" in prompt
+    monkeypatch.setattr(fs, "_site_wifi_test", lambda c: {"site": "site", "ok": True})
+    monkeypatch.setattr(fs, "_cellular_mtu_test", lambda c, conn: _mtu_result(confirm_ok=False))
+    res = fs.step_connectivity(ctx)
+    assert res.status == "fail" and "Cellular MTU:" in res.message
+    assert res.values["connectivity"]["cellular_mtu"]["status"] == "fail"
+
+
+def test_declining_the_mtu_check_warns_that_cellular_is_untested(env, monkeypatch):
+    ctx, ui = ctx_for([], FakeRunner(NODE))
+    ui.yes_no = lambda prompt, default=None: False
+    monkeypatch.setattr(fs, "_site_wifi_test", lambda c: {"site": "site", "ok": True})
+    monkeypatch.setattr(fs, "lora_assess", lambda c, **k: {"healthy": True, "margin_db": 10, "gateways": 1})
+    res = fs.step_connectivity(ctx)
+    assert res.status == "warn" and "not checked" in res.message
 
 
 # ── resume, and starting over without losing finished steps (007, 2026-12-06) ─
@@ -1738,7 +1681,7 @@ def test_a_unit_with_the_default_cellular_profile_is_still_offered_the_test(env)
     ctx, ui = ctx_for([], runner)
     asked = _asked(ui)
     fs.step_connectivity(ctx)
-    assert [p for p in asked if "Test cellular" in p]
+    assert [p for p in asked if "Check cellular" in p]
 
 
 def test_when_the_mdot_cant_be_asked_connectivity_rejoins_and_checks_as_before(env):
