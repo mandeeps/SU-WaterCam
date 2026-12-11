@@ -921,6 +921,10 @@ def change_zone(ctx: Context, zone: str) -> StepResult:
         ctx.change("clear the Witty Pi's startup alarm (set in the old zone)",
                    _wittypi_shell("clear_startup_time"), timeout=30),
     ]
+    if not all(steps) and not ctx.dry_run:
+        # An old-zone alarm still armed would fire at another moment once the RTC moves
+        return StepResult("fail", "The Witty Pi's alarms could not be cleared (see above): the zone was not "
+                                  "changed. Keep the unit held and repeat this step.", {"zone": zone})
     ok = ctx.change(f"set the system time zone to {zone}", ["sudo", "-n", "timedatectl", "set-timezone", zone],
                     privilege_hint=True)
     if not ok:
@@ -944,7 +948,7 @@ def change_zone(ctx: Context, zone: str) -> StepResult:
         steps.append(ctx.change(
             "re-arm the startup alarm from schedule.wpi (the shutdown alarm stays clear while held)",
             [VENV_PY, "-c", "from tools.wittypi_control import rearm_schedule_unprivileged as r; "
-                            "import sys; sys.exit(0 if r() != '-' else 1)"]))
+                            f"import sys; sys.exit(0 if r(now={rearmed_at:.3f}) != '-' else 1)"]))
     else:
         ui.say("  No schedule.wpi (pre-deployment mode parks it): the alarms stay clear until the")
         ui.say("  schedule comes at field_setup's finish, in the new zone.")

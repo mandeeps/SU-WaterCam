@@ -2152,3 +2152,34 @@ def test_a_dry_run_doesnt_need_the_hold(env):
     ctx, _ = ctx_for(["", "y"], runner, dry_run=True)
     assert fs.step_timezone(ctx).status == "pass"
     assert not [c for c in runner.calls if any(m in c for m in MUTATING)]
+
+
+def test_the_re_arm_and_the_read_back_share_one_time(env):
+    # Review of d681b02: the read-back must expect the slot of the re-arm's own time
+    _utc_unit(env)
+    (env / "wittypi").mkdir()
+    (env / "wittypi" / "schedule.wpi").write_text("BEGIN 2026-01-01 08:00:00\n")
+    runner = FakeRunner([("armed_startup", _readback(), 0)])
+    ctx, _ = ctx_for(["", "y"], runner)
+    assert fs.step_timezone(ctx).status == "pass"
+    rearm = next(c for c in runner.calls if "rearm_schedule_unprivileged" in c)
+    at = re.search(r"r\(now=([0-9.]+)\)", rearm).group(1)
+    assert next(c for c in runner.calls if "armed_startup" in c).endswith(" " + at)
+
+
+def test_the_zone_is_not_changed_when_an_alarm_cant_be_cleared(env):
+    _utc_unit(env)
+    runner = FakeRunner([("clear_shutdown_time", "", 1)])
+    ctx, _ = ctx_for(["", "y"], runner)
+    r = fs.step_timezone(ctx)
+    assert r.status == "fail" and "not changed" in r.message
+    assert not runner.ran("set-timezone") and not runner.ran("system_to_rtc")
+
+
+def test_a_failed_set_timezone_stops_with_the_alarms_cleared(env):
+    _utc_unit(env)
+    runner = FakeRunner([("set-timezone", "", 1)])
+    ctx, _ = ctx_for(["", "y"], runner)
+    r = fs.step_timezone(ctx)
+    assert r.status == "fail" and "alarms are cleared" in r.message
+    assert runner.ran("clear_startup_time") and not runner.ran("system_to_rtc")

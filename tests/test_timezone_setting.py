@@ -78,5 +78,5 @@ def test_the_offset_is_the_reported_zone_s_not_the_process_s(monkeypatch):
         r = tz.report(_run("America/New_York\n"), "/nonexistent", "/nonexistent", now=winter)
         assert r["utc_offset_min"] == -300
     finally:
-        monkeypatch.delenv("TZ")
+        monkeypatch.undo()
         time.tzset()
