@@ -6,13 +6,9 @@ from shutil import copy
 from os import path, mkdir, remove
 import subprocess # to call external apps
 from datetime import datetime
-import pytz
-
-# User configurable values
-TIMEZONE = pytz.timezone('US/Eastern') # Set correct timezone here
 
 def main(filepath: str):
-    # Local timezone
+    # Local time in the unit's system zone (tools/timezone_setting.py), as the other folder names
     time_val = datetime.now().strftime('%Y%m%d-%H%M%S')
 
     # create new directory for data from this run

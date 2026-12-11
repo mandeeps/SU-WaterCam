@@ -520,3 +520,31 @@ def test_reboot_targets_are_masked_once(root):
 
 def test_halt_targets_are_never_masked():
     assert not {"poweroff.target", "halt.target", "shutdown.target"} & set(ins.NO_REBOOT_TARGETS)
+
+
+# ── time zone: reported, never changed ──
+
+def test_time_zone_mismatch_is_a_warning_and_is_never_fixed(root):
+    run = FakeRunner()
+    (root / "etc/watercam").mkdir(parents=True)
+    (root / "etc/watercam/timezone").write_text("America/New_York\n")
+    (root / "etc/localtime").symlink_to("/usr/share/zoneinfo/Etc/UTC")
+    inst = plan(run)
+    [act] = by_target(inst, "time zone")
+    assert act.kind == "warn" and "zone Etc/UTC, wanted America/New_York" in act.detail and act.run is None
+    assert not [c for c in run.calls if c[:1] == ["timedatectl"] and "show" not in c]
+
+
+def test_time_zone_as_wanted_or_unset_on_the_default_adds_nothing(root):
+    (root / "etc/watercam").mkdir(parents=True)
+    (root / "etc/localtime").symlink_to("/usr/share/zoneinfo/America/New_York")
+    assert by_target(plan(FakeRunner()), "time zone") == []
+    (root / "etc/watercam/timezone").write_text("America/New_York\n")
+    assert by_target(plan(FakeRunner()), "time zone") == []
+
+
+def test_time_zone_unset_off_the_default_warns(root):
+    (root / "etc/watercam").mkdir(parents=True)
+    (root / "etc/localtime").symlink_to("/usr/share/zoneinfo/Etc/UTC")
+    [act] = by_target(plan(FakeRunner()), "time zone")
+    assert act.kind == "warn" and "no wanted zone" in act.detail

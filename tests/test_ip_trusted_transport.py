@@ -166,13 +166,12 @@ def _correct(offset_s, tmp_path, monkeypatch, rtc_untrusted=False):
     monkeypatch.setattr(tip, "_request_gps_fix", lambda: None)
     if rtc_untrusted:
         (tmp_path / "rtc-untrusted").write_text("skip: RTC unreadable or not valid\n")
-    from email.utils import formatdate
     calls = []
 
     class R:
         returncode, stdout, stderr = 0, "", ""
     monkeypatch.setattr(tip.subprocess, "run", lambda cmd, **k: calls.append(cmd) or R())
-    tip.correct_clock({"server_date": formatdate(time.time() + offset_s, usegmt=True), "rtt_s": 0})
+    tip.correct_clock({"server_time": f"{time.time() + offset_s:.3f}", "rtt_s": 0})
     return float(calls[0][2]) if calls else None
 
 

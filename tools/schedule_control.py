@@ -1,3 +1,4 @@
+#!/home/pi/SU-WaterCam/venv/bin/python
 """The wake schedule, set from the dashboard (downlink 15 95).
 
 A schedule is a daily window, an interval and an awake time, in the site's

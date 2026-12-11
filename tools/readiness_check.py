@@ -658,16 +658,34 @@ def check_disk_and_clock(ctx: Context) -> List[Check]:
         except Exception:  # noqa: BLE001
             off = None
         if off is None:
-            out.append(Check("clock", "info", "server not reachable: not compared"))
+            out.append(Check("clock", "info", "no server time (unreachable or not synchronized): not compared"))
         else:
             out.append(Check("clock", "pass" if abs(off) < 5 else "warn", f"{off:+.1f} s against the server"))
     return out
 
 
+def check_timezone(ctx: Context) -> List[Check]:
+    """The OS zone against the wanted zone written at bench or field setup (tools/timezone_setting.py).
+    Reported only: changing it needs the RTC rewritten and the alarms re-armed, with the unit held."""
+    from tools import timezone_setting as tz
+    r = tz.report(run=ctx.run, wanted_path=node_path(tz.WANTED_FILE), localtime=node_path(tz.LOCALTIME))
+    fix = "field_setup.py --step timezone (unit held; docs/TIME_SYNC.md)"
+    if r["zone"] is None:
+        return [Check("time zone", must(ctx), f"the OS zone can't be read (wanted {r['wanted'] or 'not set'})", fix)]
+    if r["wanted"] is None:
+        # No zone recorded yet (units set up before the wanted file existed): the default is
+        # America/New_York. Only a unit off that default is worth a WARN; it never fails here.
+        if r["zone"] == tz.DEFAULT_ZONE:
+            return [Check("time zone", "pass", f"{tz.describe(r)}; the default {tz.DEFAULT_ZONE}", fix)]
+        return [Check("time zone", "warn", f"{tz.describe(r)}, and not the default {tz.DEFAULT_ZONE}", fix)]
+    # A unit in the wrong zone wakes hours off the schedule the dashboard shows
+    return [Check("time zone", "pass" if r["match"] else "fail", tz.describe(r), fix)]
+
+
 CHECKS = [check_release, check_system_files, check_services, check_deployment_switches, check_bench_leftovers, check_dns,
           check_tailscale, check_config,
           check_transport, check_mdot, check_imu, check_camera_and_models, check_nir, check_schedule,
-          check_wittypi_settings, check_power, check_journal, check_disk_and_clock]
+          check_wittypi_settings, check_power, check_journal, check_disk_and_clock, check_timezone]
 
 
 def run_checks(ctx: Context, accept=()) -> List[Check]:

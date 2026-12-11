@@ -31,10 +31,11 @@ def config(tmp_path, url=API):
 
 def run(tmp_path, answers, url=API, trusted=True, untrusted=False, clock=NOW, capsys=None):
     """main() with fetch answering from `answers` {url prefix: unix time or None}."""
-    asked = []
+    asked, allowed = [], []
 
-    def fetch(u):
+    def fetch(u, allow_date=True):
         asked.append(u)
+        allowed.append(allow_date)
         for prefix, ts in answers.items():
             if u.startswith(prefix):
                 return ts
@@ -46,6 +47,7 @@ def run(tmp_path, answers, url=API, trusted=True, untrusted=False, clock=NOW, ca
     nt.RTC_UNTRUSTED = str(marker)
     rc = nt.main(["--config", config(tmp_path, url)], fetch=fetch, is_trusted=lambda u: trusted,
                  now=lambda: clock)
+    run.allowed = allowed
     return rc, asked
 
 
@@ -188,6 +190,24 @@ def test_fetch_reads_the_date_header_of_any_status():
         assert req.get_method() == "HEAD"
         return Resp(NOW)
     assert nt.fetch_date("https://x", opener=kw_check)
+
+
+def test_fetch_without_allow_date_needs_x_server_time():
+    # API #327: an unsynchronized API leaves X-Server-Time out; its Date is not used
+    m = Message()
+    m["Date"] = formatdate(NOW, usegmt=True)
+    opener = lambda req, **kw: type("R", (), {"headers": m, "close": lambda s: None})()   # noqa: E731
+    assert nt.fetch_date("https://x", opener=opener, now=lambda: 100.0, allow_date=False) is None
+    assert nt.fetch_date("https://x", opener=opener, now=lambda: 100.0) == pytest.approx(NOW + 0.5, abs=1e-3)
+    m["X-Server-Time"] = f"{NOW + 0.123:.3f}"
+    assert nt.fetch_date("https://x", opener=opener, now=lambda: 100.0,
+                         allow_date=False) == pytest.approx(NOW + 0.123, abs=1e-3)
+
+
+def test_main_takes_the_api_s_time_only_from_x_server_time(tmp_path, capsys):
+    rc, asked = run(tmp_path, {API: None, "https://www.google.com": NOW + 3})
+    assert rc == 0 and asked == [API + "/health", "https://www.google.com"]
+    assert run.allowed == [False, True]          # the API: no Date; public servers: Date
 
 
 # --- syncTime.sh -------------------------------------------------------------

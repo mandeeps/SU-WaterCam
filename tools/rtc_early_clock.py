@@ -26,8 +26,8 @@ The RTC holds local time (the Witty Pi scripts read it with `date --date`), so
 it is converted with the system time zone, as they do.
 
 It writes no time-source marker: an RTC-set clock still counts as unverified
-(tools/capture_time.py) until syncTime.sh (network or GPS) or the server's Date
-header confirms it, and it doesn't touch NTP or the RTC.
+(tools/capture_time.py) until syncTime.sh (network or GPS) or the server's time
+(X-Server-Time) confirms it, and it doesn't touch NTP or the RTC.
 """
 
 import os

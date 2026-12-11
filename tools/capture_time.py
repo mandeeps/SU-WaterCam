@@ -28,7 +28,7 @@ UNVERIFIED_FILENAME = "clock_unverified"
 #: Written by syncTime.sh (LoRa, network or GPS time) or watercam-set-clock (server or GPS time);
 #: /run is cleared at every boot.
 TIME_SOURCE = "/run/watercam-time-source"
-#: Boot id, written by transmit_ip.correct_clock when the server's Date header
+#: Boot id, written by transmit_ip.correct_clock when the server's time (X-Server-Time)
 #: agreed with the clock (so nothing needed setting and no TIME_SOURCE was written).
 CLOCK_VERIFIED = "/tmp/watercam-clock-verified"
 

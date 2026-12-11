@@ -343,21 +343,19 @@ def ip(tmp_path, monkeypatch):
 
 
 def test_server_time_replaces_lora_time_only_when_off_by_more_than_the_tolerance(ip, monkeypatch):
-    from email.utils import formatdate
     (ip.tmp / "time-source").write_text("lora\n")
     monkeypatch.setattr("tools.capture_time.mark_clock_verified", lambda: None)
-    assert transmit_ip.correct_clock({"server_date": formatdate(T + 1, usegmt=True), "rtt_s": 0}) is None
+    assert transmit_ip.correct_clock({"server_time": f"{T + 1:.3f}", "rtt_s": 0}) is None
     assert not ip
     (ip.tmp / "checked").unlink()
-    transmit_ip.correct_clock({"server_date": formatdate(T + 30, usegmt=True), "rtt_s": 0})
+    transmit_ip.correct_clock({"server_time": f"{T + 30:.3f}", "rtt_s": 0})
     assert ip and ip[0][:2] == ["doas", str(ip.tmp / "set-clock")]
 
 
 def test_server_time_leaves_network_and_gps_time(ip):
-    from email.utils import formatdate
     for source in ("network", "gps"):
         (ip.tmp / "time-source").write_text(source + "\n")
-        transmit_ip.correct_clock({"server_date": formatdate(T + 30, usegmt=True), "rtt_s": 0})
+        transmit_ip.correct_clock({"server_time": f"{T + 30:.3f}", "rtt_s": 0})
     assert not ip
 
 

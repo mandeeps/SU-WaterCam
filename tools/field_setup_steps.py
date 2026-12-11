@@ -518,7 +518,8 @@ def read_config() -> Dict[str, Any]:
 
 
 def clock_offset_s() -> Optional[float]:
-    """Server time minus this clock, from the server's Date header (seconds), or None.
+    """Server time minus this clock, from the API's X-Server-Time header (seconds), or None
+    (no server, or its own clock isn't synchronized: it then leaves the header out).
 
     Units don't run NTP. At boot the Witty Pi daemon sets the system time from
     its real-time clock, then SU-WaterCam's config/wittypi/syncTime.sh (run from
@@ -526,8 +527,6 @@ def clock_offset_s() -> Optional[float]:
     the RTC; after an IP uplink transmit_ip.correct_clock fixes a clock that is
     still off. So compare with the server instead of asking NTP."""
     try:
-        from email.utils import parsedate_to_datetime
-
         import requests
         from tools import transmit_ip
         url = transmit_ip.IPTransmitter().server_url
@@ -536,7 +535,10 @@ def clock_offset_s() -> Optional[float]:
         t0 = time.time()
         r = requests.get(url.rstrip("/") + "/health", timeout=10)
         t1 = time.time()
-        return parsedate_to_datetime(r.headers["Date"]).timestamp() - (t0 + t1) / 2
+        server = float(r.headers["X-Server-Time"])
+        if not math.isfinite(server):
+            return None
+        return server - (t0 + t1) / 2
     except Exception:  # noqa: BLE001 - no server, no comparison
         return None
 
@@ -703,7 +705,7 @@ def step_start(ctx: Context) -> StepResult:
     offset = clock_offset_s()
     ui.say(f"  Clock: {time.strftime('%Y-%m-%d %H:%M:%S %Z')}"
            + (f", {abs(offset):.0f} s {'behind' if offset > 0 else 'ahead of'} the server" if offset is not None
-              else " (the server can't be reached to compare)"))
+              else " (no server time to compare: server unreachable or not synchronized)"))
 
     if "initial" not in values:
         enabled = (ctx.run(["systemctl", "is-enabled", "ticktalk"], timeout=10).stdout or "").strip()
@@ -846,6 +848,184 @@ def step_new_site(ctx: Context) -> StepResult:
         return StepResult("fail", "Some of the old position's data could not be cleared (see above).", {"new_site": True})
     return StepResult("pass", "Cleared what the unit learned at its old position (backed up in this session).",
                       {"new_site": True})
+
+# ── time zone (bench configuration and phase A; docs/TIME_SYNC.md) ─────────
+
+#: Read back after a zone change, in a fresh process (it reads the new zone): the RTC
+#: against the system clock, the armed alarms, and schedule.wpi's next slot
+_ZONE_READBACK = r"""
+import json, os, sys, time
+from tools import recovery_boot as rb
+from tools.ensure_next_wake import armed_startup
+from tools.timezone_setting import report
+now = time.time()
+out = {"zone": report()}
+try:
+    out["rtc_offset_s"] = rb.rtc_now() - now
+except Exception as e:  # noqa: BLE001
+    out["rtc_offset_s"], out["rtc_error"] = None, str(e)
+try:
+    out["armed"] = armed_startup([rb.i2c_get(r) for r in rb.ALARM1_REGS], now)
+    out["shutdown_armed"] = any(rb.i2c_get(r) for r in rb.ALARM2_REGS)
+except Exception as e:  # noqa: BLE001 - i2cget errors and timeouts: reported, not a traceback
+    out["armed"], out["shutdown_armed"], out["alarm_error"] = None, None, str(e)
+try:
+    with open(os.path.join(sys.argv[1], "schedule.wpi")) as f:
+        sched = rb.parse_schedule(f.read())
+    out["schedule"] = True
+except OSError:
+    sched, out["schedule"] = None, False
+# The slot the re-arm chose: the first after its own time + 120 s (wittypi_control.REARM_MARGIN_S),
+# not after now: the service restarts in between can take minutes, and a slot may start meanwhile
+rearmed_at = float(sys.argv[2]) if len(sys.argv) > 2 else now
+out["expected"] = rb.next_on_start(sched, rearmed_at + 120) if sched else None
+print(json.dumps(out))
+"""
+#: The Python services read the zone when they start: restarted after a change
+ZONE_RESTART_UNITS = ["lora_daemon.service", "segformer_daemon.service", "ticktalk.service",
+                      "powerlog.service", "button.service"]
+#: try-restart waits for ticktalk: TimeoutStopSec 60 + TimeoutStartSec 180 (config/ticktalk.service)
+ZONE_RESTART_TIMEOUT_S = 300
+#: The RTC and the system clock agree to within this after the rewrite
+ZONE_RTC_TOLERANCE_S = 5
+
+
+def _wittypi_shell(commands: str) -> List[str]:
+    """Run Witty Pi utilities.sh functions as pi (i2c group). utilities.sh calls i2cget from
+    /usr/sbin, which isn't on pi's PATH."""
+    return ["bash", "-c", f'PATH="$PATH:/usr/sbin:/sbin"; cd {shlex.quote(WITTYPI_DIR)} && '
+                          f". ./utilities.sh >/dev/null 2>&1 && {commands}"]
+
+
+def _zone_report(ctx: Context) -> Dict[str, Any]:
+    from tools import timezone_setting as tz
+    return tz.report(run=lambda argv, timeout=10: ctx.run(argv, timeout=timeout),
+                     wanted_path=tz.WANTED_FILE, localtime=tz.LOCALTIME)
+
+
+def _held() -> bool:
+    return read_config().get("hold_awake") is True or os.path.exists(HOLD_FLAG)
+
+
+def change_zone(ctx: Context, zone: str) -> StepResult:
+    """The zone-change procedure, with the unit held (docs/TIME_SYNC.md). The RTC and the
+    Witty Pi alarms are local time, so a new zone shifts every armed alarm: clear both
+    alarms, set the zone, rewrite the RTC in it, rewrite (15 95) and re-arm the schedule,
+    restart the services that cached the old zone, then read it all back."""
+    ui = ctx.ui
+    # The alarms first: once the RTC is rewritten in the new zone, an alarm set in the old
+    # zone matches at a different moment, possibly in the next minutes (a shutdown mid-procedure)
+    steps = [
+        ctx.change("clear the Witty Pi's shutdown alarm (set in the old zone)",
+                   _wittypi_shell("clear_shutdown_time"), timeout=30),
+        ctx.change("clear the Witty Pi's startup alarm (set in the old zone)",
+                   _wittypi_shell("clear_startup_time"), timeout=30),
+    ]
+    if not all(steps) and not ctx.dry_run:
+        # An old-zone alarm still armed would fire at another moment once the RTC moves
+        return StepResult("fail", "The Witty Pi's alarms could not be cleared (see above): the zone was not "
+                                  "changed. Keep the unit held and repeat this step.", {"zone": zone})
+    ok = ctx.change(f"set the system time zone to {zone}", ["sudo", "-n", "timedatectl", "set-timezone", zone],
+                    privilege_hint=True)
+    if not ok:
+        return StepResult("fail", f"The time zone could not be set to {zone} (see above). The Witty Pi's alarms "
+                                  "are cleared: keep the unit held and repeat this step.", {"zone": zone})
+    # The system clock is UTC and stays right; the RTC holds local fields, now in the new zone
+    steps.append(ctx.change("rewrite the Witty Pi's clock (RTC) in the new zone", _wittypi_shell("system_to_rtc"),
+                            timeout=30))
+    rearmed_at = time.time()          # Unix time: the same in either zone
+    if os.path.exists(os.path.join(WITTYPI_DIR, "schedule.wpi")):
+        from tools import schedule_control
+        try:
+            set_by_dashboard = schedule_control.current() is not None
+        except Exception:  # noqa: BLE001 - no runtime config: a schedule.wpi installed by hand
+            set_by_dashboard = False
+        if set_by_dashboard:
+            # Rewrites schedule.wpi when the UTC offset (or the sun window) changed
+            steps.append(ctx.change("rewrite the dashboard's schedule for the new zone",
+                                    [VENV_PY, os.path.join(REPO, "tools", "schedule_control.py"), "--refresh"]))
+        rearmed_at = time.time()
+        steps.append(ctx.change(
+            "re-arm the startup alarm from schedule.wpi (the shutdown alarm stays clear while held)",
+            [VENV_PY, "-c", "from tools.wittypi_control import rearm_schedule_unprivileged as r; "
+                            f"import sys; sys.exit(0 if r(now={rearmed_at:.3f}) != '-' else 1)"]))
+    else:
+        ui.say("  No schedule.wpi (pre-deployment mode parks it): the alarms stay clear until the")
+        ui.say("  schedule comes at field_setup's finish, in the new zone.")
+    steps.append(ctx.change("restart the services that read the zone when they start",
+                            ["sudo", "-n", "systemctl", "try-restart", *ZONE_RESTART_UNITS],
+                            timeout=ZONE_RESTART_TIMEOUT_S, privilege_hint=True))
+    vals: Dict[str, Any] = {"zone": zone, "changed": True}
+    if ctx.dry_run:
+        return StepResult("pass", f"(dry run) would set the time zone to {zone}.", vals)
+    r = ctx.run([VENV_PY, "-c", _ZONE_READBACK, WITTYPI_DIR, f"{rearmed_at:.3f}"], timeout=60)
+    try:
+        back = json.loads((r.stdout or "").strip().splitlines()[-1])
+    except (IndexError, ValueError):
+        return StepResult("fail", "The zone was changed, but the clock and alarms could not be read back: "
+                                  "check them by hand (docs/TIME_SYNC.md).", vals)
+    vals["readback"] = back
+    problems = []
+    if (back.get("zone") or {}).get("zone") != zone:
+        problems.append(f"the system zone reads {(back.get('zone') or {}).get('zone')}")
+    off = back.get("rtc_offset_s")
+    if off is None or abs(off) > ZONE_RTC_TOLERANCE_S:
+        problems.append("the RTC " + (f"is {off:+.0f} s off the clock" if off is not None
+                                      else f"could not be read ({back.get('rtc_error')})"))
+    if back.get("schedule"):
+        armed, expected = back.get("armed"), back.get("expected")
+        shown = time.strftime("%Y-%m-%d %H:%M", time.gmtime(armed + 60 * back["zone"]["utc_offset_min"])) \
+            if armed else "nothing"
+        ui.say(f"  Startup alarm: {shown} (local, {zone})")
+        if armed is None or expected is None or abs(armed - expected) > 1:
+            problems.append("the startup alarm doesn't match schedule.wpi's next slot")
+    elif back.get("armed") is not None:
+        problems.append("a startup alarm is armed with no schedule.wpi")
+    if back.get("shutdown_armed"):
+        problems.append("a shutdown alarm is still armed")
+    if any(ok is False for ok in steps) or problems:
+        return StepResult("fail", f"Time zone set to {zone}, but: " + "; ".join(
+            problems or ["a step failed (see above)"]) + ". Fix it before the unit leaves (docs/TIME_SYNC.md).", vals)
+    return StepResult("pass", f"Time zone set to {zone}; RTC rewritten and alarms re-armed in it.", vals)
+
+
+def step_timezone(ctx: Context) -> StepResult:
+    """Set this unit's time zone (field_setup.py --step timezone, unit held): records the
+    wanted zone and, when the system zone differs, runs the zone-change procedure."""
+    from tools import timezone_setting as tz
+    ui = ctx.ui
+    if not _held() and not ctx.dry_run:     # a dry run changes nothing (and its start step holds nothing)
+        return StepResult("fail", "The unit isn't held awake, and changing the zone moves its Witty Pi alarms. "
+                                  "Hold it first (hold_awake true, as in bench mode), then repeat.", {})
+    r = _zone_report(ctx)
+    ui.say(f"  Time zone now: {tz.describe(r)}")
+    zone = ui.ask("  Time zone for this unit's site (IANA name)", default=r["wanted"] or tz.DEFAULT_ZONE).strip()
+    if not tz.known_zone(zone, tz.ZONEINFO):
+        return StepResult("fail", f"'{zone}' is not a time zone on this unit (e.g. {tz.DEFAULT_ZONE}).", {})
+    if r["wanted"] != zone:
+        ok = ctx.change(f"record {zone} as this unit's time zone ({tz.WANTED_FILE})",
+                        ["sudo", "-n", "sh", "-c", 'mkdir -p "$(dirname "$2")" && printf "%s\\n" "$1" > "$2"',
+                         "_", zone, tz.WANTED_FILE], before=r["wanted"], privilege_hint=True)
+        if not ok:
+            return StepResult("fail", "The wanted time zone could not be recorded (see above).", {"zone": zone})
+    if r["zone"] == zone:
+        return StepResult("pass", f"The unit is in {zone}, as wanted.", {"zone": zone, "changed": False})
+    ui.say(f"  The system zone is {r['zone'] or 'unknown'}. Changing it rewrites the Witty Pi's clock and")
+    ui.say("  clears and re-arms its alarms, which are kept in local time.")
+    if not ui.yes_no(f"  Change the system time zone to {zone} now?", default=True):
+        return StepResult("fail", f"The unit's zone ({r['zone']}) differs from its site's ({zone}): it would wake "
+                                  "at the wrong hours. Repeat this step to change it.", {"zone": zone})
+    return change_zone(ctx, zone)
+
+
+def step_timezone_check(ctx: Context) -> StepResult:
+    """Phase A: nothing to ask when the unit is already in its wanted zone."""
+    from tools import timezone_setting as tz
+    r = _zone_report(ctx)
+    if r["match"]:
+        ctx.ui.say(f"  Time zone: {tz.describe(r)}")
+        return StepResult("pass", f"The unit is in {r['zone']}, as wanted.", {"zone": r["zone"], "changed": False})
+    return step_timezone(ctx)
 
 
 def step_wiggle(ctx: Context) -> StepResult:
@@ -1849,6 +2029,7 @@ def step_finish(ctx: Context) -> StepResult:
 STEPS: List[Step] = [
     Step("start", "A", "Start: keep the unit awake for setup", step_start, skippable=False),
     Step("health", "A", "Check the node", step_health),
+    Step("timezone_check", "A", "Time zone", step_timezone_check),
     Step("new_site", "A", "New site or new angle", step_new_site),
     Step("magnetometer", "A", "Compass (magnetometer) calibration, before tightening", step_magnetometer),
     Step("coverage", "A", "Signal at the chosen spot", step_coverage),
@@ -1866,6 +2047,7 @@ STEP_IDS = [s.id for s in STEPS]
 #: Checks done at the bench before the trip, run one at a time with --step
 BENCH_STEPS: List[Step] = [
     Step("wiggle", "bench", "Power wiggle test (bench, before the trip)", step_wiggle),
+    Step("timezone", "bench", "Set the time zone (bench, unit held)", step_timezone),
 ]
 BENCH_STEP_IDS = [s.id for s in BENCH_STEPS]
 

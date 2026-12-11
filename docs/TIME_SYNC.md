@@ -16,9 +16,9 @@ to IP time; no setting is needed for that.
 |---|---|---|---|
 | Every boot, first | The Witty Pi RTC, copied into the system clock by the Witty Pi daemon (or the other way round if the RTC's time is bad) | 1 s, drifts (005: 2 s in 4 days) | `~/wittypi/daemon.sh` (stock), `tools/rtc_early_clock.py` |
 | As soon as it answers, once a day | **LoRa network time** (DeviceTimeReq), asked by `lora_daemon` once the mDot has joined and applied by `syncTime.sh` | about 10 ms after its bias (0.21 s) | `tools/lora_time.py`, `config/wittypi/lora_answer.py`, `syncTime.sh` |
-| Every boot, +30 s | **Network time**: the API server's time (tailnet or https; its `X-Server-Time` header, seconds to the millisecond), or public https servers' `Date` header when it is down. Replaces LoRa time only when they disagree by more than 2 s | about 0.1 s (API), 0.5 s (`Date`) | `config/wittypi/syncTime.sh`, `network_time.py` |
+| Every boot, +30 s | **Network time**: the API server's time (tailnet or https; its `X-Server-Time` header, seconds to the millisecond, sent only while the server's clock is synchronized; never its `Date`), or public https servers' `Date` header when it is down or unsynchronized. Replaces LoRa time only when they disagree by more than 2 s | about 0.1 s (API), 0.5 s (`Date`) | `config/wittypi/syncTime.sh`, `network_time.py` |
 | Then, with neither | **GPS time**, if the modem already has power; otherwise a late LoRa answer, waited for up to 60 s | better than 0.1 s | `syncTime.sh`, `gps_time.py` |
-| After an IP upload, once per boot | The **server's** time in the reply (`X-Server-Time`, else `Date`), unless network or GPS time set the clock this boot, or GPS or LoRa time shows it wrong (below); it replaces LoRa time or the RTC when more than 2 s off, set to the millisecond | 0.1-0.3 s over cellular (1 s with `Date` only) | `tools/transmit_ip.py` `correct_clock` |
+| After an IP upload, once per boot | The **server's** time in the reply (`X-Server-Time` only), unless network or GPS time set the clock this boot, or GPS or LoRa time shows it wrong (below); it replaces LoRa time or the RTC when more than 2 s off, set to the millisecond | 0.1-0.3 s over cellular | `tools/transmit_ip.py` `correct_clock` |
 | The daily GPS window | **GPS time** from the fix, unless public network time or GPS set the clock this boot, or server time (or network time from our own server) did and the fix is within a minute of it; it replaces LoRa time or the RTC when 2 s or more off | better than 0.1 s | `tools/gps_window.py` |
 
 LoRa time usually answers within `syncTime.sh`'s 30 s wait (the mDot stays
@@ -252,10 +252,27 @@ need NTP. The GPS lines in the time sync log would show if one drifted.
 second: measured on 005 (2026-11-20), the API's ran 0.3-1.2 s behind its
 NTP-synced clock, and a clock set from it by `correct_clock` (whole seconds,
 without the +0.5 s) ended up 0.3-2.0 s behind. So the API sends `X-Server-Time`
-(Unix time in ms, stamped as the reply goes out) on the two replies units read
-the time from, `GET /health` and `POST /ip/uplink` (API `app/server_time.py`).
-`network_time.py` and `correct_clock` use it, plus the reply's way back, and fall
-back to `Date` + 0.5 s when it is missing (an older server, or public servers).
+(Unix time in seconds with three decimals, stamped as the reply goes out) on the
+two replies units read the time from, `GET /health` and `POST /ip/uplink` (API
+`app/server_time.py`). `network_time.py` and `correct_clock` use it, plus the
+reply's way back.
+
+The API sends `X-Server-Time` only while its own clock is synchronized (API #327):
+it asks the kernel (`adjtimex`), and leaves the header out when the kernel reports
+the clock unsynchronized or its maximum error is over `TIME_SYNC_MAX_ERROR_S`
+(5 s by default, about 2.8 h without an NTP sync). `Date` is still sent then, and
+may be wrong, so the node never takes the API's time from `Date`:
+
+- At boot, `network_time.py` asks the API with `allow_date=False`; with no
+  `X-Server-Time` it moves on to the public https servers, which only have `Date`
+  (+ 0.5 s for the floored second).
+- After an upload, `correct_clock` uses `X-Server-Time` only. A reply without it
+  returns before the once-per-boot mark (`/tmp/watercam-clock-checked`), so a later
+  reply in the same boot can still check the clock.
+- `field_setup.py` and `readiness_check.py` compare the clock with `X-Server-Time`
+  only, and say "no server time" without it.
+
+Units on releases before this one still fall back to the API's `Date`.
 
 The way back is taken as half the round trip, but at most 0.25 s
 (`RETURN_LEG_MAX_S`). The server stamps its time as the reply leaves, so most of
@@ -271,6 +288,69 @@ longer ends up behind by the excess: for one, when Tailscale can't connect
 directly and relays its traffic through a DERP server.
 `watercam-set-clock` takes fractional seconds; `correct_clock` falls
 back to whole seconds if the installed copy is older.
+
+## Time zone
+
+The Witty Pi RTC, its alarms, `schedule.wpi`, folder names and most logs are in
+local time, and the RTC stores no zone. A unit in the wrong zone wakes hours off
+the schedule the dashboard shows, and the dates in its photos are read wrong.
+Every unit is in `America/New_York` today (2026-12); the dashboard is designed to
+give each site its own zone later.
+
+- **The wanted zone** is a local setting, `/etc/watercam/timezone` (one IANA name),
+  written at bench configuration or at field setup with the unit held. Never by a
+  downlink or runtime config.
+- **`tools/timezone_setting.py`** prints the zone, the wanted zone and the UTC
+  offset; `node_inventory.py` records them too.
+- **`readiness_check.py`** reports FAIL when the zone differs from the wanted
+  zone. With no wanted zone set (units set up before this file existed) it
+  compares with the default, America/New_York: PASS on it, WARN off it, never
+  FAIL. **`install_system.py`** warns in the same cases. Neither changes the zone: a change shifts every armed alarm.
+- **Setting it:** `field_setup.py --step timezone` (bench, unit held). Field setup's
+  phase A checks it (step `timezone_check`) and asks only when the zone differs
+  or none is set.
+
+### Changing a unit's time zone
+
+Only with the unit held awake (`hold_awake` true), at the bench or on site.
+`field_setup.py --step timezone` does all of this; by hand, over SSH:
+
+```bash
+cd ~/SU-WaterCam
+echo America/New_York | sudo tee /etc/watercam/timezone            # 1. the wanted zone
+# 2. clear both alarms first: once the RTC is rewritten, an alarm set in the old zone
+#    matches at another moment, perhaps minutes away
+(export PATH=$PATH:/usr/sbin; cd ~/wittypi && . ./utilities.sh && clear_shutdown_time; clear_startup_time)
+sudo timedatectl set-timezone America/New_York                      # 3. the system zone
+# 4. rewrite the RTC in the new zone
+(export PATH=$PATH:/usr/sbin; cd ~/wittypi && . ./utilities.sh && system_to_rtc)
+# 5. only if the schedule was set from the dashboard (15 95): rewrite schedule.wpi
+venv/bin/python tools/schedule_control.py --refresh
+# 6. re-arm the startup alarm from schedule.wpi (skip if there is none, e.g. parked for deployment)
+venv/bin/python -c "from tools.wittypi_control import rearm_schedule_unprivileged as r; print(r())"
+# 7. restart the services that read the zone when they start
+sudo systemctl try-restart lora_daemon.service segformer_daemon.service ticktalk.service powerlog.service button.service
+# 8. read back: the RTC matches `date`, the startup alarm is schedule.wpi's next slot
+date; (export PATH=$PATH:/usr/sbin; cd ~/wittypi && . ./utilities.sh \
+  && echo "rtc $(get_rtc_time) startup $(get_startup_time) shutdown $(get_shutdown_time)")
+```
+
+The shutdown alarm stays clear while the unit is held; the Witty Pi software arms
+it again at the next boot from `schedule.wpi`.
+
+### Daylight saving: known limits
+
+Accepted as known limits for now (2026-12-10):
+
+- The RTC holds local time with no zone, so the first boot after a daylight-saving
+  change runs an hour off until a time source (LoRa, network, server or GPS time)
+  corrects it. A unit with none of them stays an hour off; check its clock at each
+  visit. `schedule_control.py --refresh` rewrites a dashboard schedule for the new
+  UTC offset.
+- In the repeated hour when clocks go back, local names (capture folders, logs)
+  are ambiguous: two moments get the same name (`tools/capture_time.py`). The
+  wire formats (`device_ts`, LoRa time, `X-Server-Time`) are Unix time and are not
+  affected.
 
 ## The time sync log
 

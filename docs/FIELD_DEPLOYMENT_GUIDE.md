@@ -415,6 +415,22 @@ How the unit keeps time (NTP is off; `timedatectl` reports "not synchronized", w
    isn't corrected for the change or for drift, so check its clock at each
    visit.
 
+**Set the time zone** (the RTC, its alarms and the schedule are local time), with
+the unit held awake. It records the wanted zone in `/etc/watercam/timezone` and,
+if the system zone differs, changes it, rewrites the RTC and re-arms the alarms
+(`docs/TIME_SYNC.md`, "Time zone"):
+
+```bash
+cd ~/SU-WaterCam
+venv/bin/python -c "from tools.lora_runtime_integration import set_parameter; set_parameter('hold_awake', True)"
+venv/bin/python tools/field_setup.py --step timezone      # default America/New_York
+venv/bin/python tools/timezone_setting.py                 # e.g. "America/New_York (UTC-05:00), as wanted"
+```
+
+Keep the hold for the rest of the bench configuration (the last item of 1.14 sets
+it for deployment), or set it back to `False` if the unit goes back on its
+schedule now.
+
 Install this repo's time sync into the Witty Pi folder (the stock `syncTime.sh`
 has no GPS fallback and takes any plain-http answer):
 

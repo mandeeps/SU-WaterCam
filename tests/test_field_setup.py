@@ -76,6 +76,18 @@ def env(tmp_path, monkeypatch):
         def _auth_headers(self):
             return {}
     monkeypatch.setattr(transmit_ip, "IPTransmitter", NoServer)
+    # The unit is in its wanted zone (tools/timezone_setting.py), read from files here
+    from tools import timezone_setting as tz
+    zoneinfo = tmp_path / "zoneinfo"
+    for name in ("America/New_York", "America/Chicago", "Etc/UTC"):
+        (zoneinfo / name).parent.mkdir(parents=True, exist_ok=True)
+        (zoneinfo / name).write_text("TZif")
+    (tmp_path / "localtime").symlink_to(zoneinfo / "America/New_York")
+    (tmp_path / "timezone").write_text("America/New_York\n")
+    monkeypatch.setattr(tz, "ZONEINFO", str(zoneinfo))
+    monkeypatch.setattr(tz, "LOCALTIME", str(tmp_path / "localtime"))
+    monkeypatch.setattr(tz, "WANTED_FILE", str(tmp_path / "timezone"))
+    monkeypatch.setattr(fs, "WITTYPI_DIR", str(tmp_path / "wittypi"))
     return tmp_path
 
 
@@ -1956,3 +1968,218 @@ def test_signals_during_the_close_dont_cut_it_short(env, monkeypatch):
     assert cli.main(argv) == 130
     assert os.path.exists(os.path.join(fs.Session.latest_unfinished().path, "summary.txt"))
     assert {s: _signal.getsignal(s) for s in before} == before
+
+
+def test_clock_offset_uses_x_server_time_never_date(monkeypatch):
+    # API #327: an unsynchronized server leaves X-Server-Time out; its Date may be wrong
+    import types
+    import requests
+    from tools import transmit_ip
+    monkeypatch.setattr(transmit_ip, "IPTransmitter", lambda: types.SimpleNamespace(server_url="https://api"))
+    headers = {"Date": "Thu, 01 Jan 2032 00:00:00 GMT"}
+    monkeypatch.setattr(requests, "get", lambda url, timeout: types.SimpleNamespace(headers=headers))
+    monkeypatch.setattr(fs.time, "time", lambda: 2_000_000_000.0)
+    assert fs.clock_offset_s() is None
+    headers["X-Server-Time"] = "2000000012.500"
+    assert fs.clock_offset_s() == pytest.approx(12.5)
+    headers["X-Server-Time"] = "nan"
+    assert fs.clock_offset_s() is None
+
+
+# ── time zone: set at the bench or in phase A, with the unit held ──
+
+def _readback(zone="America/New_York", rtc=0.4, armed=2_000_003_600.0, expected=2_000_003_600.0,
+              shutdown=False, schedule=True):
+    return json.dumps({"zone": {"zone": zone, "wanted": zone, "utc_offset_min": -300, "match": True},
+                       "rtc_offset_s": rtc, "armed": armed, "shutdown_armed": shutdown,
+                       "schedule": schedule, "expected": expected}) + "\n"
+
+
+def _utc_unit(env):
+    (env / "localtime").unlink()
+    (env / "localtime").symlink_to(env / "zoneinfo" / "Etc/UTC")
+    (env / "timezone").unlink()
+    (env / "repo" / "runtime_config.json").write_text(json.dumps({"hold_awake": True}))
+
+
+def test_the_zone_steps_are_in_both_lists(env):
+    assert "timezone" in fs.BENCH_STEP_IDS and "timezone" not in fs.STEP_IDS
+    assert fs.STEP_IDS.index("timezone_check") == fs.STEP_IDS.index("health") + 1
+
+
+def test_the_zone_is_not_changed_on_a_unit_that_isn_t_held(env):
+    _utc_unit(env)
+    (env / "repo" / "runtime_config.json").write_text("{}")
+    runner = FakeRunner()
+    ctx, _ = ctx_for([], runner)
+    r = fs.step_timezone(ctx)
+    assert r.status == "fail" and "held" in r.message
+    assert not runner.ran("sudo")
+
+
+def test_a_unit_already_in_its_zone_is_left_alone(env):
+    (env / "repo" / "runtime_config.json").write_text(json.dumps({"hold_awake": True}))
+    runner = FakeRunner()
+    ctx, _ = ctx_for([""], runner)                      # the default: the wanted zone
+    r = fs.step_timezone(ctx)
+    assert r.status == "pass" and r.values["changed"] is False
+    assert not runner.ran("sudo")
+    ctx, _ = ctx_for([], runner)                        # phase A asks nothing then
+    assert fs.step_timezone_check(ctx).status == "pass"
+
+
+def test_an_unknown_zone_is_refused(env):
+    _utc_unit(env)
+    runner = FakeRunner()
+    ctx, _ = ctx_for(["Mars/Olympus"], runner)
+    assert fs.step_timezone(ctx).status == "fail"
+    assert not runner.ran("sudo")
+
+
+def test_a_zone_change_runs_the_whole_procedure_in_order(env, monkeypatch):
+    _utc_unit(env)
+    (env / "wittypi").mkdir()
+    (env / "wittypi" / "schedule.wpi").write_text("BEGIN 2026-01-01 08:00:00\n")
+    from tools import schedule_control
+    monkeypatch.setattr(schedule_control, "current", lambda *a, **k: object())     # set by 15 95
+    runner = FakeRunner([("armed_startup", _readback(), 0)])
+    ctx, _ = ctx_for(["", "y"], runner)                 # default zone, then yes to the change
+    r = fs.step_timezone(ctx)
+    assert r.status == "pass", r.message
+    order = ["timezone", "clear_shutdown_time", "clear_startup_time", "set-timezone America/New_York", "system_to_rtc",
+             "schedule_control.py --refresh", "rearm_schedule_unprivileged", "try-restart", "armed_startup"]
+    at = [next(i for i, c in enumerate(runner.calls) if sub in c) for sub in order]
+    assert at == sorted(at), runner.calls
+    assert "America/New_York" in next(c for c in runner.calls if "printf" in c)
+    assert "lora_daemon.service" in next(c for c in runner.calls if "try-restart" in c)
+
+
+def test_a_zone_change_without_a_schedule_leaves_the_alarms_clear(env):
+    _utc_unit(env)
+    runner = FakeRunner([("armed_startup", _readback(armed=None, expected=None, schedule=False), 0)])
+    ctx, _ = ctx_for(["America/Chicago", "y"], runner)
+    r = fs.step_timezone(ctx)
+    assert r.status == "fail"                        # the read-back says New York, not Chicago
+    runner = FakeRunner([("armed_startup", _readback("America/Chicago", armed=None, expected=None,
+                                                     schedule=False), 0)])
+    ctx, _ = ctx_for(["America/Chicago", "y"], runner)
+    r = fs.step_timezone(ctx)
+    assert r.status == "pass", r.message
+    assert not runner.ran("rearm_schedule_unprivileged") and runner.ran("clear_startup_time")
+
+
+@pytest.mark.parametrize("bad", [dict(rtc=3600.0), dict(rtc=None), dict(armed=2_000_000_000.0),
+                                 dict(armed=None), dict(shutdown=True)])
+def test_a_wrong_read_back_after_a_zone_change_fails(env, bad):
+    _utc_unit(env)
+    (env / "wittypi").mkdir()
+    (env / "wittypi" / "schedule.wpi").write_text("BEGIN 2026-01-01 08:00:00\n")
+    runner = FakeRunner([("armed_startup", _readback(**bad), 0)])
+    ctx, _ = ctx_for(["", "y"], runner)
+    assert fs.step_timezone(ctx).status == "fail"
+
+
+def test_declining_the_zone_change_fails_and_changes_nothing_but_the_record(env):
+    _utc_unit(env)
+    runner = FakeRunner()
+    ctx, _ = ctx_for(["", "n"], runner)
+    assert fs.step_timezone(ctx).status == "fail"
+    assert not runner.ran("set-timezone") and not runner.ran("system_to_rtc")
+
+
+def test_a_dry_run_zone_change_changes_nothing(env):
+    _utc_unit(env)
+    runner = FakeRunner()
+    ctx, _ = ctx_for(["", "y"], runner, dry_run=True)
+    assert fs.step_timezone(ctx).status == "pass"
+    assert not [c for c in runner.calls if any(m in c for m in MUTATING + ("set-timezone", "system_to_rtc"))]
+
+
+def _run_readback(monkeypatch, tmp_path, capsys, argv_extra, now, armed, i2c=None):
+    """The read-back script itself, in this process, with the Witty Pi registers stubbed."""
+    import tools.ensure_next_wake as enw
+    from tools import recovery_boot as rb
+    (tmp_path / "wp").mkdir(exist_ok=True)
+    (tmp_path / "wp" / "schedule.wpi").write_text(
+        "BEGIN 2026-01-01 00:00:00\nEND   2035-01-01 00:00:00\nON M10\nOFF M50\n")   # hourly at :00
+    monkeypatch.setattr(rb, "rtc_now", lambda: now)
+    monkeypatch.setattr(rb, "i2c_get", i2c or (lambda reg: 0))
+    monkeypatch.setattr(enw, "armed_startup", lambda regs, t: armed)
+    monkeypatch.setattr(__import__("time"), "time", lambda: now)
+    monkeypatch.setattr(sys, "argv", ["-c", str(tmp_path / "wp"), *argv_extra])
+    exec(compile(fs._ZONE_READBACK, "readback", "exec"), {"__name__": "__main__"})
+    return json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+
+
+def test_the_read_back_expects_the_slot_due_when_the_re_arm_ran(monkeypatch, tmp_path, capsys):
+    # Review of 357ef57: the service restarts can take minutes; a slot that started
+    # meanwhile must not make a right alarm look wrong
+    import datetime as dt
+    rearmed = dt.datetime(2026, 12, 11, 13, 57).timestamp()
+    slot = dt.datetime(2026, 12, 11, 14, 0).timestamp()        # the first after rearmed + 120 s
+    now = dt.datetime(2026, 12, 11, 14, 3).timestamp()          # the restarts took 6 min
+    back = _run_readback(monkeypatch, tmp_path, capsys, [f"{rearmed:.3f}"], now, slot)
+    assert back["expected"] == slot and back["armed"] == slot
+
+
+def test_a_failing_i2c_read_is_reported_not_a_traceback(monkeypatch, tmp_path, capsys):
+    def broken(reg):
+        raise subprocess.CalledProcessError(1, ["i2cget"])
+    back = _run_readback(monkeypatch, tmp_path, capsys, ["0"], 2_000_000_000.0, None, i2c=broken)
+    assert back["armed"] is None and "alarm_error" in back
+
+
+def test_the_restart_has_time_for_ticktalk_and_restarts_every_python_service(env):
+    _utc_unit(env)
+    timeouts = {}
+    runner = FakeRunner([("armed_startup", _readback(armed=None, expected=None, schedule=False), 0)])
+
+    def recording(argv, **kw):
+        if "try-restart" in argv:
+            timeouts["restart"] = kw.get("timeout")
+        return runner(argv, **kw)
+    ctx, _ = ctx_for(["", "y"], recording)
+    assert fs.step_timezone(ctx).status == "pass"
+    assert timeouts["restart"] >= 60 + 180                         # ticktalk's stop + start limits
+    restart = next(c for c in runner.calls if "try-restart" in c)
+    assert "powerlog.service" in restart and "button.service" in restart
+
+
+def test_a_dry_run_doesnt_need_the_hold(env):
+    _utc_unit(env)
+    (env / "repo" / "runtime_config.json").write_text("{}")         # a dry run's start step holds nothing
+    runner = FakeRunner()
+    ctx, _ = ctx_for(["", "y"], runner, dry_run=True)
+    assert fs.step_timezone(ctx).status == "pass"
+    assert not [c for c in runner.calls if any(m in c for m in MUTATING)]
+
+
+def test_the_re_arm_and_the_read_back_share_one_time(env):
+    # Review of d681b02: the read-back must expect the slot of the re-arm's own time
+    _utc_unit(env)
+    (env / "wittypi").mkdir()
+    (env / "wittypi" / "schedule.wpi").write_text("BEGIN 2026-01-01 08:00:00\n")
+    runner = FakeRunner([("armed_startup", _readback(), 0)])
+    ctx, _ = ctx_for(["", "y"], runner)
+    assert fs.step_timezone(ctx).status == "pass"
+    rearm = next(c for c in runner.calls if "rearm_schedule_unprivileged" in c)
+    at = re.search(r"r\(now=([0-9.]+)\)", rearm).group(1)
+    assert next(c for c in runner.calls if "armed_startup" in c).endswith(" " + at)
+
+
+def test_the_zone_is_not_changed_when_an_alarm_cant_be_cleared(env):
+    _utc_unit(env)
+    runner = FakeRunner([("clear_shutdown_time", "", 1)])
+    ctx, _ = ctx_for(["", "y"], runner)
+    r = fs.step_timezone(ctx)
+    assert r.status == "fail" and "not changed" in r.message
+    assert not runner.ran("set-timezone") and not runner.ran("system_to_rtc")
+
+
+def test_a_failed_set_timezone_stops_with_the_alarms_cleared(env):
+    _utc_unit(env)
+    runner = FakeRunner([("set-timezone", "", 1)])
+    ctx, _ = ctx_for(["", "y"], runner)
+    r = fs.step_timezone(ctx)
+    assert r.status == "fail" and "alarms are cleared" in r.message
+    assert runner.ran("clear_startup_time") and not runner.ran("system_to_rtc")
