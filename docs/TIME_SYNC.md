@@ -326,7 +326,7 @@ venv/bin/python tools/schedule_control.py --refresh
 # 6. re-arm the startup alarm from schedule.wpi (skip if there is none, e.g. parked for deployment)
 venv/bin/python -c "from tools.wittypi_control import rearm_schedule_unprivileged as r; print(r())"
 # 7. restart the services that read the zone when they start
-sudo systemctl try-restart lora_daemon.service segformer_daemon.service ticktalk.service
+sudo systemctl try-restart lora_daemon.service segformer_daemon.service ticktalk.service powerlog.service button.service
 # 8. read back: the RTC matches `date`, the startup alarm is schedule.wpi's next slot
 date; (export PATH=$PATH:/usr/sbin; cd ~/wittypi && . ./utilities.sh \
   && echo "rtc $(get_rtc_time) startup $(get_startup_time) shutdown $(get_shutdown_time)")

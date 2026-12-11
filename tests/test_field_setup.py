@@ -2093,3 +2093,62 @@ def test_a_dry_run_zone_change_changes_nothing(env):
     ctx, _ = ctx_for(["", "y"], runner, dry_run=True)
     assert fs.step_timezone(ctx).status == "pass"
     assert not [c for c in runner.calls if any(m in c for m in MUTATING + ("set-timezone", "system_to_rtc"))]
+
+
+def _run_readback(monkeypatch, tmp_path, capsys, argv_extra, now, armed, i2c=None):
+    """The read-back script itself, in this process, with the Witty Pi registers stubbed."""
+    import tools.ensure_next_wake as enw
+    from tools import recovery_boot as rb
+    (tmp_path / "wp").mkdir(exist_ok=True)
+    (tmp_path / "wp" / "schedule.wpi").write_text(
+        "BEGIN 2026-01-01 00:00:00\nEND   2035-01-01 00:00:00\nON M10\nOFF M50\n")   # hourly at :00
+    monkeypatch.setattr(rb, "rtc_now", lambda: now)
+    monkeypatch.setattr(rb, "i2c_get", i2c or (lambda reg: 0))
+    monkeypatch.setattr(enw, "armed_startup", lambda regs, t: armed)
+    monkeypatch.setattr(__import__("time"), "time", lambda: now)
+    monkeypatch.setattr(sys, "argv", ["-c", str(tmp_path / "wp"), *argv_extra])
+    exec(compile(fs._ZONE_READBACK, "readback", "exec"), {"__name__": "__main__"})
+    return json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+
+
+def test_the_read_back_expects_the_slot_due_when_the_re_arm_ran(monkeypatch, tmp_path, capsys):
+    # Review of 357ef57: the service restarts can take minutes; a slot that started
+    # meanwhile must not make a right alarm look wrong
+    import datetime as dt
+    rearmed = dt.datetime(2026, 12, 11, 13, 57).timestamp()
+    slot = dt.datetime(2026, 12, 11, 14, 0).timestamp()        # the first after rearmed + 120 s
+    now = dt.datetime(2026, 12, 11, 14, 3).timestamp()          # the restarts took 6 min
+    back = _run_readback(monkeypatch, tmp_path, capsys, [f"{rearmed:.3f}"], now, slot)
+    assert back["expected"] == slot and back["armed"] == slot
+
+
+def test_a_failing_i2c_read_is_reported_not_a_traceback(monkeypatch, tmp_path, capsys):
+    def broken(reg):
+        raise subprocess.CalledProcessError(1, ["i2cget"])
+    back = _run_readback(monkeypatch, tmp_path, capsys, ["0"], 2_000_000_000.0, None, i2c=broken)
+    assert back["armed"] is None and "alarm_error" in back
+
+
+def test_the_restart_has_time_for_ticktalk_and_restarts_every_python_service(env):
+    _utc_unit(env)
+    timeouts = {}
+    runner = FakeRunner([("armed_startup", _readback(armed=None, expected=None, schedule=False), 0)])
+
+    def recording(argv, **kw):
+        if "try-restart" in argv:
+            timeouts["restart"] = kw.get("timeout")
+        return runner(argv, **kw)
+    ctx, _ = ctx_for(["", "y"], recording)
+    assert fs.step_timezone(ctx).status == "pass"
+    assert timeouts["restart"] >= 60 + 180                         # ticktalk's stop + start limits
+    restart = next(c for c in runner.calls if "try-restart" in c)
+    assert "powerlog.service" in restart and "button.service" in restart
+
+
+def test_a_dry_run_doesnt_need_the_hold(env):
+    _utc_unit(env)
+    (env / "repo" / "runtime_config.json").write_text("{}")         # a dry run's start step holds nothing
+    runner = FakeRunner()
+    ctx, _ = ctx_for(["", "y"], runner, dry_run=True)
+    assert fs.step_timezone(ctx).status == "pass"
+    assert not [c for c in runner.calls if any(m in c for m in MUTATING)]
