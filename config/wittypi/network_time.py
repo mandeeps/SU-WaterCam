@@ -126,9 +126,12 @@ def trusted(url):
     return any(ip in n for n in TAILNET) and _in_tailnet(host)
 
 
-def fetch_date(url, opener=urllib.request.urlopen, now=time.time):
-    """The server's time (any HTTP status), or None: X-Server-Time (ms, stamped
-    as the reply went out; our API sends it) or else the Date header."""
+def fetch_date(url, opener=urllib.request.urlopen, now=time.time, allow_date=True):
+    """The server's time (any HTTP status), or None: X-Server-Time (Unix seconds
+    with 3 decimals, stamped as the reply went out; our API sends it) or else,
+    with allow_date, the Date header. Our API sends X-Server-Time only while its
+    own clock is synchronized (API #327), so its Date is not used (allow_date
+    False): an unsynchronized server's Date would set a wrong clock."""
     req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "watercam-clock"})
     t0 = now()
     try:
@@ -146,6 +149,8 @@ def fetch_date(url, opener=urllib.request.urlopen, now=time.time):
         precise = float("nan")
     if math.isfinite(precise):
         return precise + back                 # plus the reply's way back
+    if not allow_date:
+        return None
     try:
         # Date is the second the reply was made, floored (and cached by some
         # servers): +0.5 s on average, plus the reply's way back
@@ -170,7 +175,9 @@ def main(argv=None, fetch=fetch_date, is_trusted=trusted, now=time.time):
     api = server_url(config)
     sources = ([api + "/health"] if api and is_trusted(api) else []) + list(PUBLIC)
     for url in sources:
-        ts = fetch(url)
+        # The API's time only from X-Server-Time (sent only while it is synchronized);
+        # the public servers only have Date
+        ts = fetch(url, allow_date=not (api and url.startswith(api)))
         if ts is None:
             continue
         why = check(ts, now(), os.path.exists(RTC_UNTRUSTED))

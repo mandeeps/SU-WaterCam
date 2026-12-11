@@ -141,7 +141,7 @@ def _load_ip_config(config_path: Optional[str] = None) -> Dict[str, Any]:
 # proves who answered (SU-WaterCam #203): the tailnet (WireGuard to the API's
 # tailnet address) or HTTPS with a verified certificate. Anything else still
 # gets the upload, but the node neither asks for nor applies commands from it,
-# and ignores its Date header.
+# and ignores its X-Server-Time header.
 _TAILNET_NETS = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 
 
@@ -910,7 +910,6 @@ class IPTransmitter:
                         "success": True,
                         "status_code": resp.status_code,
                         "response": body,
-                        "server_date": resp.headers.get("Date") if self.trusted else None,
                         "server_time": resp.headers.get("X-Server-Time") if self.trusted else None,
                         "received_at": received_at,
                         "received_mono": received_mono,
@@ -1564,8 +1563,7 @@ def tailscale_online(host: str) -> Optional[bool]:
 
 SET_CLOCK = "/usr/local/sbin/watercam-set-clock"
 #: With X-Server-Time, a correction lands within the round trip's asymmetry
-#: (about 0.1-0.3 s over cellular), so 2 s leaves room; with the Date header alone
-#: the estimate itself is within about a second (docs/TIME_SYNC.md)
+#: (about 0.1-0.3 s over cellular), so 2 s leaves room (docs/TIME_SYNC.md)
 CLOCK_TOLERANCE_S = 2
 # Time allowed for the reply's way back: half the round trip, but no more than
 # this. The server stamps its time as the reply leaves, so most of a slow round
@@ -1798,10 +1796,10 @@ def server_time(uplink_result: Dict[str, Any]) -> Optional[float]:
     """The server's time when the reply arrived, or None.
 
     X-Server-Time (Unix time in seconds with 3 decimals, stamped as the reply went out; API
-    app/server_time.py) when the server sends it, else the Date header: whole
-    seconds, floored, so +0.5 s on average (older servers). Plus the reply's way
-    back: half the round trip, at most RETURN_LEG_MAX_S."""
-    from email.utils import parsedate_to_datetime
+    app/server_time.py), plus the reply's way back: half the round trip, at most
+    RETURN_LEG_MAX_S. The API sends it only while its own clock is synchronized
+    (API #327); without it there is no server time. The Date header is never used:
+    the server sends it even when its clock is wrong."""
     result = uplink_result or {}
     try:
         rtt = float(result.get("rtt_s") or 0)
@@ -1814,10 +1812,7 @@ def server_time(uplink_result: Dict[str, Any]) -> Optional[float]:
         precise = float("nan")
     if math.isfinite(precise):
         return precise + back
-    try:
-        return parsedate_to_datetime(result.get("server_date")).timestamp() + 0.5 + back
-    except (TypeError, ValueError):
-        return None
+    return None
 
 
 def correct_clock(uplink_result: Dict[str, Any]) -> Optional[float]:
@@ -1843,7 +1838,10 @@ def correct_clock(uplink_result: Dict[str, Any]) -> Optional[float]:
     if _time_source() in ("network", "gps", "server"):
         _clear_refused()          # a trusted source set the clock this boot
         return None
-    if not (result.get("server_time") or result.get("server_date")) or not os.path.exists(SET_CLOCK):
+    # No X-Server-Time (an unsynchronized server, or an older one): return before the
+    # once-per-boot mark below, so a later reply this boot can still check the clock
+    server = server_time(result)
+    if server is None or not os.path.exists(SET_CLOCK):
         return None
     boot = _boot_id()
     try:
@@ -1857,9 +1855,6 @@ def correct_clock(uplink_result: Dict[str, Any]) -> Optional[float]:
             f.write(boot)
     except OSError:
         pass
-    server = server_time(result)
-    if server is None:
-        return None
     # The clock when the reply arrived; whatever ran since is carried forward below
     offset = server - (result.get("received_at") or time.time())
     # The server's time now, carried forward by the monotonic clock from the reply: GPS (its

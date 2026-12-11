@@ -1956,3 +1956,19 @@ def test_signals_during_the_close_dont_cut_it_short(env, monkeypatch):
     assert cli.main(argv) == 130
     assert os.path.exists(os.path.join(fs.Session.latest_unfinished().path, "summary.txt"))
     assert {s: _signal.getsignal(s) for s in before} == before
+
+
+def test_clock_offset_uses_x_server_time_never_date(monkeypatch):
+    # API #327: an unsynchronized server leaves X-Server-Time out; its Date may be wrong
+    import types
+    import requests
+    from tools import transmit_ip
+    monkeypatch.setattr(transmit_ip, "IPTransmitter", lambda: types.SimpleNamespace(server_url="https://api"))
+    headers = {"Date": "Thu, 01 Jan 2032 00:00:00 GMT"}
+    monkeypatch.setattr(requests, "get", lambda url, timeout: types.SimpleNamespace(headers=headers))
+    monkeypatch.setattr(fs.time, "time", lambda: 2_000_000_000.0)
+    assert fs.clock_offset_s() is None
+    headers["X-Server-Time"] = "2000000012.500"
+    assert fs.clock_offset_s() == pytest.approx(12.5)
+    headers["X-Server-Time"] = "nan"
+    assert fs.clock_offset_s() is None

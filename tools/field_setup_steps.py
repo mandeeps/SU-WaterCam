@@ -518,7 +518,8 @@ def read_config() -> Dict[str, Any]:
 
 
 def clock_offset_s() -> Optional[float]:
-    """Server time minus this clock, from the server's Date header (seconds), or None.
+    """Server time minus this clock, from the API's X-Server-Time header (seconds), or None
+    (no server, or its own clock isn't synchronized: it then leaves the header out).
 
     Units don't run NTP. At boot the Witty Pi daemon sets the system time from
     its real-time clock, then SU-WaterCam's config/wittypi/syncTime.sh (run from
@@ -526,8 +527,6 @@ def clock_offset_s() -> Optional[float]:
     the RTC; after an IP uplink transmit_ip.correct_clock fixes a clock that is
     still off. So compare with the server instead of asking NTP."""
     try:
-        from email.utils import parsedate_to_datetime
-
         import requests
         from tools import transmit_ip
         url = transmit_ip.IPTransmitter().server_url
@@ -536,7 +535,10 @@ def clock_offset_s() -> Optional[float]:
         t0 = time.time()
         r = requests.get(url.rstrip("/") + "/health", timeout=10)
         t1 = time.time()
-        return parsedate_to_datetime(r.headers["Date"]).timestamp() - (t0 + t1) / 2
+        server = float(r.headers["X-Server-Time"])
+        if not math.isfinite(server):
+            return None
+        return server - (t0 + t1) / 2
     except Exception:  # noqa: BLE001 - no server, no comparison
         return None
 
@@ -703,7 +705,7 @@ def step_start(ctx: Context) -> StepResult:
     offset = clock_offset_s()
     ui.say(f"  Clock: {time.strftime('%Y-%m-%d %H:%M:%S %Z')}"
            + (f", {abs(offset):.0f} s {'behind' if offset > 0 else 'ahead of'} the server" if offset is not None
-              else " (the server can't be reached to compare)"))
+              else " (no server time to compare: server unreachable or not synchronized)"))
 
     if "initial" not in values:
         enabled = (ctx.run(["systemctl", "is-enabled", "ticktalk"], timeout=10).stdout or "").strip()

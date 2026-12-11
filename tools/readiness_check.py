@@ -658,7 +658,7 @@ def check_disk_and_clock(ctx: Context) -> List[Check]:
         except Exception:  # noqa: BLE001
             off = None
         if off is None:
-            out.append(Check("clock", "info", "server not reachable: not compared"))
+            out.append(Check("clock", "info", "no server time (unreachable or not synchronized): not compared"))
         else:
             out.append(Check("clock", "pass" if abs(off) < 5 else "warn", f"{off:+.1f} s against the server"))
     return out

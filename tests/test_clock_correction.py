@@ -1,4 +1,4 @@
-"""tools/transmit_ip.py correct_clock: set the clock from the API's Date header."""
+"""tools/transmit_ip.py correct_clock: set the clock from the API's X-Server-Time header (never Date)."""
 from email.utils import formatdate
 from unittest.mock import MagicMock, patch
 
@@ -25,14 +25,14 @@ def fresh_boot(tmp_path, monkeypatch):
 
 
 def _result(server_ts, rtt=0.4):
-    return {"success": True, "server_date": formatdate(server_ts, usegmt=True), "rtt_s": rtt}
+    return {"success": True, "server_time": f"{server_ts:.3f}", "rtt_s": rtt}
 
 
 def test_small_offset_left_alone():
     with patch("tools.transmit_ip.os.path.exists", return_value=True), \
          patch("tools.transmit_ip.time.time", return_value=2_000_000_000.0), \
          patch("tools.transmit_ip.subprocess.run") as run:
-        assert transmit_ip.correct_clock(_result(2_000_000_001)) is None    # 1.7 s: within 2 s
+        assert transmit_ip.correct_clock(_result(2_000_000_001)) is None    # 1.2 s: within 2 s
     run.assert_not_called()
 
 
@@ -41,8 +41,8 @@ def test_large_offset_corrected_through_the_helper():
          patch("tools.transmit_ip.time.time", return_value=2_000_000_000.0), \
          patch("tools.transmit_ip.subprocess.run", return_value=MagicMock(returncode=0)) as run:
         offset = transmit_ip.correct_clock(_result(2_000_003_600))      # an hour ahead (DST)
-    assert abs(offset - 3600.7) < 0.01                                  # +0.5 floored second, +0.2 half rtt
-    assert run.call_args[0][0] == ["doas", "/usr/local/sbin/watercam-set-clock", "2000003600.700"]
+    assert abs(offset - 3600.2) < 0.01                                  # +0.2 half rtt
+    assert run.call_args[0][0] == ["doas", "/usr/local/sbin/watercam-set-clock", "2000003600.200"]
 
 
 def test_no_helper_or_no_header():
@@ -50,7 +50,7 @@ def test_no_helper_or_no_header():
         assert transmit_ip.correct_clock(_result(2_000_003_600)) is None
     assert transmit_ip.correct_clock({"success": True}) is None
     with patch("tools.transmit_ip.os.path.exists", return_value=True):
-        assert transmit_ip.correct_clock({"server_date": "not a date"}) is None
+        assert transmit_ip.correct_clock({"server_time": "not a time"}) is None
 
 
 def test_helper_failure_reported_not_raised():
@@ -105,17 +105,32 @@ def _correct(result, now=2_000_000_000.0, returncodes=(0,)):
     return offset, [c[0][0][2] for c in run.call_args_list]
 
 
-def test_x_server_time_is_preferred_and_set_to_the_millisecond():
+def test_x_server_time_is_used_to_the_millisecond_and_date_ignored():
     offset, args = _correct({"server_time": "2000000003.250", "server_date": formatdate(2_000_000_009, usegmt=True),
                              "rtt_s": 0.5})
     assert offset == pytest.approx(3.5) and args == ["2000000003.500"]
 
 
-def test_a_bad_x_server_time_falls_back_to_date():
-    for bad in ("soon", "nan", "inf", ""):
+def test_date_alone_or_a_bad_x_server_time_sets_nothing():
+    # API #327: an unsynchronized server leaves X-Server-Time out but still sends Date,
+    # which may be wrong; the node never takes the clock from Date
+    for result in ({"server_date": formatdate(2_000_003_600, usegmt=True), "rtt_s": 0},
+                   *({"server_time": bad, "server_date": formatdate(2_000_003_600, usegmt=True), "rtt_s": 0}
+                     for bad in ("soon", "nan", "inf", ""))):
         transmit_ip_reset()
-        offset, _ = _correct({"server_time": bad, "server_date": formatdate(2_000_000_003, usegmt=True), "rtt_s": 0})
-        assert offset == pytest.approx(3.5)
+        offset, args = _correct(result)
+        assert offset is None and args == []
+
+
+def test_a_reply_without_server_time_leaves_the_boot_s_check_for_a_later_reply():
+    # The early return comes before the once-per-boot mark: a reply from an
+    # unsynchronized server must not use up this boot's clock check
+    import os
+    offset, args = _correct({"server_date": formatdate(2_000_000_000, usegmt=True), "rtt_s": 0})
+    assert offset is None and args == []
+    assert not os.path.exists(transmit_ip.CLOCK_CHECKED)
+    offset, args = _correct({"server_time": "2000003600.000", "rtt_s": 0})
+    assert offset == pytest.approx(3600.0) and args == ["2000003600.000"]
 
 
 def transmit_ip_reset():
@@ -148,9 +163,6 @@ def test_a_slow_round_trip_adds_at_most_the_return_leg_cap():
     # RETURN_LEG_MAX_S, not half the round trip (docs/TIME_SYNC.md)
     offset, args = _correct({"server_time": "2000000010.000", "rtt_s": 5.75})
     assert offset == pytest.approx(10.25) and args == ["2000000010.250"]
-    transmit_ip_reset()
-    offset, args = _correct({"server_date": formatdate(2_000_000_010, usegmt=True), "rtt_s": 6.0})
-    assert offset == pytest.approx(10.75) and args == ["2000000010.750"]   # Date: +0.5 floored second, +0.25
 
 
 def test_a_fast_round_trip_still_adds_half_of_it():
@@ -188,7 +200,7 @@ def test_root_runs_the_clock_helper_without_doas(monkeypatch):
          patch("tools.transmit_ip.time.time", return_value=2_000_000_000.0), \
          patch("tools.transmit_ip.subprocess.run", return_value=MagicMock(returncode=0)) as run:
         transmit_ip.correct_clock(_result(2_000_003_600))
-    assert run.call_args[0][0] == ["/usr/local/sbin/watercam-set-clock", "2000003600.700"]
+    assert run.call_args[0][0] == ["/usr/local/sbin/watercam-set-clock", "2000003600.200"]
 
 
 # ── Offsets over 24 h with a valid RTC (#419: 010 lost a day on 2026-12-08) ──
@@ -464,7 +476,7 @@ def test_public_time_ignores_certificate_dates_and_times_out(monkeypatch):
     import types
     contexts = []
 
-    def fetch_date(url, opener):
+    def fetch_date(url, opener):          # called without allow_date: public servers have only Date
         with patch("urllib.request.urlopen", side_effect=lambda req, timeout, context: contexts.append(context)):
             opener("req", timeout=8, context=None)
         return 2_000_000_100.0
