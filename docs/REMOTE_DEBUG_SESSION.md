@@ -70,7 +70,7 @@ session, so every `tick` (30 s) polls it once the session has Tailscale up, appl
 frame like ticktalk does (`handle_downlink_reply`: each frame once, then `/ip/ack`) and runs
 any spooled action. The poll applies every queued command, not only actions (parameters,
 schedule, emergency, remote session codes), because ticktalk is stopped. A schedule change
-or emergency off re-arms the Witty Pi, so the poll clears the shutdown alarm again. Over IP the ack is the only report; the result goes over LoRa.
+or emergency off re-arms the Witty Pi, so the next tick puts the session's alarms back. Over IP the ack is the only report; the result goes over LoRa.
 
 **De-dup:** a frame that came over both transports is applied once (`data/applied_commands.json`).
 The action id is also remembered for 10 minutes in `remote_debug.json` (`"actions"`), so
@@ -103,18 +103,18 @@ API:   send 18 98 NN (Class C, delivered at once)
            send "!"         mDot pulses the Witty Pi switch: Pi boots (~60 s)
            after 75 s, resend 18 98 NN every 35 s until 4 min after the "!",
            until a status uplink says rd > 0
-node:  1. clear the Witty Pi shutdown alarm       (the Pi stays on past its window)
+node:  1. hold the Witty Pi alarms                (the Pi stays on past its window; see below)
        2. stop ticktalk.service                   (no capture load, no call_shutdown)
        3. nmcli connection up Quectel             (pi may do this: polkit rule)
        4. wait for Tailscale: BackendState Running and Self.Online (up to 120 s)
        5. LoRa status uplink {"ak":<seq>,"dbg":1,"rd":<min left>,"tn":<tailscale 0/1>,"cl":<cellular 0/1>,
-          "wf":<wifi 0/1>,"tt":<ticktalk stopped 0/1>,"wa":<shutdown alarm cleared 0/1>}
+          "wf":<wifi 0/1>,"tt":<ticktalk stopped 0/1>,"wa":<shutdown alarm held 0/1>}
 admin: tailscale ssh pi@ufo-01-01-NNN...
 end:   dashboard "End remote debug" (18 98 00), or on the node:
          ~/SU-WaterCam/venv/bin/python ~/SU-WaterCam/tools/remote_debug.py stop
        or the time runs out (checked every 30 s by remote-debug.timer)
 node:  1. cellular down, if it is managed on demand (Quectel autoconnect off)
-       2. re-arm the Witty Pi from the installed schedule.wpi (runScript.sh);
+       2. clear the session's backstop shutdown alarm, then re-arm the Witty Pi from the installed schedule.wpi (runScript.sh);
           not in emergency mode, which sets its own alarms (a backstop shutdown
           and the next capture's startup)
        3. start ticktalk.service: a normal cycle, then its usual shutdown
@@ -122,6 +122,42 @@ node:  1. cellular down, if it is managed on demand (Quectel autoconnect off)
           in emergency mode a "power off" end starts ticktalk instead)
        4. LoRa status uplink with rd 0
 ```
+
+## Session end and Witty Pi alarms
+
+**End by uptime.** The session's end is kept as seconds since boot (`until_mono` in
+`data/remote_debug.json`), so a clock step (syncTime at boot, `correct_clock` after an
+upload) can neither cut a session short nor stretch it. Every tick moves the wall-clock
+`until`, which max_awake, the WiFi policy and the last-downlink check read, to now + the
+time left. A start or extension sets the end at most `MAX_MINUTES` (240) from now, and
+never more than 240 min after the session started in this boot. After a restart mid-session
+the uptime end belongs to the last boot, and the clock may not be set yet that soon after
+boot: for the rest of that boot the end follows the wall-clock `until`, as it did before,
+capped the same way, until a start or extension counts it by uptime again. A session started
+by the previous release is counted by uptime from its first tick in the same boot.
+
+**Alarms.** On a unit with a `schedule.wpi`, the session keeps a Witty Pi shutdown alarm at
+its end + 10 min (`ALARM2_SLACK_S`) instead of clearing it: if the Pi hangs or
+remote-debug.service dies, the Witty Pi still powers it off; the clean stop at the end
+normally comes first. The startup alarm is moved to the first schedule slot at least 2 min
+after that cut when it is unset or earlier than that; a later one is left as it is. Both are timed
+by the Witty Pi RTC's now + the time left, not the system clock, which can be a day off.
+Each tick only reads them and writes one only when it is off (the alarm registers are
+EEPROM-backed): after an extension, or after a schedule or emergency-off command re-armed
+them. A unit without a `schedule.wpi` (bench, parked) keeps the shutdown alarm cleared, as
+before: a cut there would leave no startup alarm. If the RTC can't be read, the shutdown
+alarm is cleared instead. In emergency mode the startup alarm (the next capture) is left
+alone. An alarm is written day 0 first and its day last, so it practically never passes
+through "now" while its registers change (the firmware fires an alarm 0-1 s after its time;
+the one remaining case is a half-written 23:59:59 on day 0 at 00:00:00 on the 1st).
+Known limits: after a clock step, `ensure_next_wake` (re-arming after the step) pulls the
+startup alarm to the next slot, which can be before the backstop; the next tick (within 30 s)
+moves it back. A start from the command line during a restart attempt moves the restart's
+startup alarm to the first slot after the session.
+
+**Operators:** a session that runs out cuts detached work too (and on a scheduled unit the
+backstop powers the Pi off 10 min later): extend the session before a long operation.
+
 
 `remote_debug.py stop --shutdown` skips the capture cycle and powers off at once;
 the Witty Pi wakes the Pi at its next scheduled slot.

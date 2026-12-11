@@ -49,6 +49,11 @@ def node(tmp_path, monkeypatch):
     monkeypatch.setattr(rd, "_boot_id", lambda: sim.boot)
     monkeypatch.setattr(rd, "_cellular_connection", lambda: "Quectel")
     monkeypatch.setattr(rd, "_run", lambda cmd, timeout=30: (sim.run(cmd), (0, ""))[1])
+    sim.uptime = 1000.0                     # seconds since boot; tests move it
+    monkeypatch.setattr(rd, "_uptime", lambda: sim.uptime)
+    monkeypatch.setattr(rd, "_schedule_text", lambda: None)   # no schedule.wpi, as on a bench unit
+    # the daemon armed a shutdown alarm for the end of this ON slot, as at a scheduled wake
+    monkeypatch.setattr(rd, "_wittypi", lambda func, timeout=20: (0, "10 12:10:00"))
     sim.tailscale.return_value = True
     return sim
 
@@ -139,9 +144,7 @@ def test_stop_without_session_is_harmless(node):
 
 def test_tick_expires_a_session(node):
     rd.start(30)
-    st = _state()
-    st["until"] = time.time() - 1
-    rd._write_json(rd.STATE_FILE, st)
+    node.uptime += 30 * 60 + 1                    # the end is counted by uptime
     rd.tick()
     node.rearm.assert_called_once()
     assert _state() is None
@@ -650,3 +653,256 @@ def test_restart_attempts_are_capped(node, monkeypatch):
         rd.tick()
     assert len(calls) == rd.RESTART_TRIES
     assert node.wifi.call_count >= 9 * rd.REBOOT_AFTER  # it kept trying to connect
+
+
+# --- session end by uptime, alarm backstops (held-session wake fixes) -------------------------
+
+@pytest.fixture
+def wall(monkeypatch):
+    """The system clock, moved by tests: a clock step mid-session."""
+    real = time.time
+    shift = {"s": 0.0}
+    monkeypatch.setattr(rd.time, "time", lambda: real() + shift["s"])
+    return shift
+
+
+def test_a_forward_clock_step_does_not_cut_a_session(node, wall):
+    rd.start(60)
+    wall["s"] = 2 * 3600                          # syncTime or correct_clock stepped it
+    node.uptime += 60
+    rd.tick()
+    st = _state()
+    assert st and st["active"]
+    assert st["until"] == pytest.approx(time.time() + 59 * 60, abs=2)
+
+
+def test_a_backward_clock_step_does_not_stretch_a_session(node, wall):
+    rd.start(30)
+    wall["s"] = -6 * 3600
+    node.uptime += 31 * 60
+    rd.tick()
+    assert _state() is None
+    node.rearm.assert_called_once()
+
+
+def test_extensions_stop_at_max_minutes_from_the_sessions_start(node):
+    rd.start(240)
+    node.uptime += 200 * 60
+    st = rd.start(240)
+    assert st["until"] == pytest.approx(time.time() + 40 * 60, abs=2)
+
+
+def test_a_restart_mid_session_keeps_the_end_from_the_wall_clock(node):
+    rd.start(30)
+    until = _state()["until"]
+    node.boot, node.uptime = "boot-B", 50.0
+    node.uptime += 29 * 60                         # the old boot's end is meaningless now
+    rd.tick()
+    st = _state()
+    assert st["active"] and st["until"] == until
+
+
+def test_after_a_restart_the_end_follows_the_clock_once_it_is_set(node, wall):
+    rd.start(30)
+    until = _state()["until"]
+    node.boot, node.uptime = "boot-B", 40.0
+    wall["s"] = -3 * 3600                         # just booted: the clock is still the saved one
+    rd.tick()
+    assert _state()["active"]
+    wall["s"] = 31 * 60                           # syncTime set it; 31 min on
+    node.uptime += 31 * 60
+    rd.tick()
+    assert _state() is None                       # ended at its real end, not 3 h later
+
+
+def test_a_far_off_clock_after_a_restart_does_not_cut_the_session_once_it_is_set(node, wall):
+    rd.start(30)
+    node.boot, node.uptime = "boot-B", 40.0
+    wall["s"] = -10 * 3600                        # the RTC (and so the clock) 10 h slow
+    rd.tick()
+    wall["s"] = 60                                # corrected a minute later
+    node.uptime += 60
+    rd.tick()
+    assert _state() and _state()["active"]        # 29 min were left
+
+
+def test_the_caps_start_after_a_restart_is_saved_by_the_tick(node, wall, monkeypatch):
+    rd.start(30)
+    node.boot, node.uptime = "boot-B", 40.0
+    st = _state()
+    st["boot_id"] = "boot-B"                      # re-established already: no _establish to save it
+    rd._write_json(rd.STATE_FILE, st)
+    rd.tick()
+    assert _state()["cap_boot"] == "boot-B" and _state()["start_uptime"] == 40.0
+
+
+def test_after_a_restart_the_session_is_capped_from_its_start_in_this_boot(node, wall):
+    rd.start(30)
+    node.boot, node.uptime = "boot-B", 40.0
+    wall["s"] = -10 * 3600
+    rd.tick()
+    node.uptime += rd.MAX_MINUTES * 60 + 31
+    rd.tick()
+    assert _state() is None
+
+
+SCHED = "BEGIN 2026-01-01 08:00:00\nEND   2035-01-01 23:59:59\nON    M15\nOFF   H1 M45\n"
+
+
+@pytest.fixture
+def witty(node, monkeypatch):
+    """Witty Pi registers and an RTC a day behind the system clock, on a unit with a schedule."""
+    from tools import recovery_boot as rb
+    regs, sets = {}, []
+    rtc = {"t": time.time() - 86400}
+    monkeypatch.setattr(rd, "_schedule_text", lambda: SCHED)
+    monkeypatch.setattr(rb, "rtc_now", lambda: rtc["t"])
+    monkeypatch.setattr(rb, "i2c_get", lambda r: regs.get(r, 0))
+    monkeypatch.setattr(rb, "i2c_set", lambda r, v: (sets.append((r, v)), regs.__setitem__(r, v)))
+    return regs, sets, rtc
+
+
+def _alarm(regs, which, now):
+    from tools import recovery_boot as rb
+    from tools.ensure_next_wake import armed_startup
+    return armed_startup([regs.get(r, 0) for r in (rb.ALARM1_REGS if which == 1 else rb.ALARM2_REGS)], now)
+
+
+def test_a_scheduled_unit_keeps_a_backstop_shutdown_alarm(node, witty):
+    regs, sets, rtc = witty
+    from tools import recovery_boot as rb
+    st = rd.start(60)
+    node.suspend.assert_not_called()               # not cleared
+    cut = _alarm(regs, 2, rtc["t"])
+    assert cut == pytest.approx(rtc["t"] + 3600 + rd.ALARM2_SLACK_S, abs=2)    # by the RTC
+    wake = _alarm(regs, 1, rtc["t"])
+    assert wake == rb.next_on_start(rb.parse_schedule(SCHED), cut + rd.WAKE_MARGIN_S)
+    assert st["alarm_cleared"] is True
+
+
+def test_ticks_write_no_alarm_when_nothing_changed(node, witty):
+    regs, sets, rtc = witty
+    rd.start(60)
+    n = len(sets)
+    node.uptime += 30
+    rtc["t"] += 30
+    rd.tick()
+    assert len(sets) == n
+
+
+def test_an_extension_moves_the_backstop(node, witty):
+    regs, sets, rtc = witty
+    rd.start(30)
+    node.tailscale.return_value = True
+    st = rd.start(90)
+    assert st["tailscale"]
+    assert _alarm(regs, 2, rtc["t"]) == pytest.approx(rtc["t"] + 90 * 60 + rd.ALARM2_SLACK_S, abs=2)
+
+
+def test_a_startup_alarm_before_the_backstop_is_moved_after_it(node, witty):
+    regs, sets, rtc = witty
+    from tools import recovery_boot as rb
+    rd.start(60)
+    rd._set_alarm(rb.ALARM1_REGS, rtc["t"] + 600)  # say a schedule command re-armed it
+    node.uptime += 30
+    rtc["t"] += 30
+    rd.tick()
+    assert _alarm(regs, 1, rtc["t"]) > _alarm(regs, 2, rtc["t"]) + rd.WAKE_MARGIN_S - 1
+
+
+def test_a_shutdown_alarm_set_mid_session_is_put_back(node, witty):
+    regs, sets, rtc = witty
+    from tools import recovery_boot as rb
+    rd.start(60)
+    rd._set_alarm(rb.ALARM2_REGS, rtc["t"] + 120)  # an emergency-off or schedule command
+    node.uptime += 30
+    rtc["t"] += 30
+    rd.tick()
+    assert _alarm(regs, 2, rtc["t"]) == pytest.approx(rtc["t"] + 3570 + rd.ALARM2_SLACK_S, abs=2)
+
+
+def test_an_alarm_is_never_briefly_now_while_it_is_written(node, witty, monkeypatch):
+    """Written seconds and minutes first, an old alarm in this hour and a new one an hour
+    on (an extension) would pass through "now", and a shutdown alarm would fire."""
+    regs, sets, rtc = witty
+    from tools import recovery_boot as rb
+    from datetime import datetime
+    d = datetime.fromtimestamp(rtc["t"])
+    old = [rb._bcd(v) for v in (0, (d.minute + 30) % 60, d.hour, d.day)]
+    for r, v in zip(rb.ALARM2_REGS, old):
+        regs[r] = v
+    target = rtc["t"] + 3600                         # same second and minute, next hour
+    seen = []
+    real_set = rb.i2c_set
+    monkeypatch.setattr(rb, "i2c_set", lambda r, v: (real_set(r, v), seen.append([regs.get(x, 0) for x in rb.ALARM2_REGS])))
+    rd._set_alarm(rb.ALARM2_REGS, target)
+    cur = d.day * 86400 + d.hour * 3600 + d.minute * 60 + d.second
+    dec = lambda v: [(x >> 4) * 10 + (x & 15) for x in v]
+    hits = [v for v in seen[:-1] if dec(v)[3] and 0 <= cur - (dec(v)[3] * 86400 + dec(v)[2] * 3600
+                                                          + dec(v)[1] * 60 + dec(v)[0]) < 2]
+    assert not hits
+
+
+def test_a_session_from_the_previous_release_is_counted_by_uptime(node, wall):
+    rd.start(30)
+    st = _state()
+    for k in ("until_mono", "until_boot", "cap_boot", "start_uptime"):
+        st.pop(k, None)                              # as the previous release wrote it
+    rd._write_json(rd.STATE_FILE, st)
+    rd.tick()
+    assert _state()["until_boot"] == "boot-A"
+    wall["s"] = -6 * 3600                            # a backward step no longer stretches it
+    node.uptime += 31 * 60
+    rd.tick()
+    assert _state() is None
+
+
+def test_an_unreadable_rtc_falls_back_to_a_cleared_alarm(node, witty, monkeypatch):
+    from tools import recovery_boot as rb
+    def bad():
+        raise ValueError("RTC reads 2000-01-01 00:00:05, before 2026: it was reset")
+    monkeypatch.setattr(rb, "rtc_now", bad)
+    rd.start(60)
+    node.suspend.assert_called_once()
+
+
+def test_stop_clears_the_backstop_before_rearming(node, witty):
+    rd.start(60)
+    order = []
+    node.suspend.side_effect = lambda: order.append("clear")
+    node.rearm.side_effect = lambda: order.append("rearm")
+    rd.stop()
+    assert order == ["clear", "rearm"]
+
+
+def test_a_stop_during_a_tick_is_not_undone_by_the_alarms(node, witty, monkeypatch):
+    regs, sets, rtc = witty
+    rd.start(60)
+    node.uptime += 30
+    rtc["t"] += 30
+    from tools import recovery_boot as rb
+    rd._set_alarm(rb.ALARM2_REGS, rtc["t"] + 120)  # off: a tick would put the backstop back
+    real_boot, calls = rd._boot_id, {"n": 0}
+
+    def boot_id():
+        calls["n"] += 1
+        if calls["n"] == 2:                        # after tick released its lock: "End remote debug"
+            rd.stop()
+        return real_boot()
+    monkeypatch.setattr(rd, "_boot_id", boot_id)
+    n = len(sets)
+    rd.tick()
+    assert _state() is None
+    assert len(sets) == n                          # the stopped session's backstop not written
+
+
+def test_emergency_modes_startup_alarm_is_left_alone(node, witty, tmp_path):
+    regs, sets, rtc = witty
+    from tools import recovery_boot as rb
+    _emergency(tmp_path)
+    rd.start(60)
+    rd._set_alarm(rb.ALARM1_REGS, rtc["t"] + 900)  # emergency mode's next capture
+    node.uptime += 30
+    rtc["t"] += 30
+    rd.tick()
+    assert _alarm(regs, 1, rtc["t"]) == pytest.approx(rtc["t"] + 870, abs=1)

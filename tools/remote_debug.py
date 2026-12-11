@@ -49,7 +49,7 @@ LOCK_FILE = os.path.join(DATA_DIR, "remote_debug.lock")
 UNTIL_SLACK_S = 300
 
 MIN_MINUTES = 10
-MAX_MINUTES = 240
+MAX_MINUTES = 240       # per start or extension, and in all from the session's start in this boot
 DEFAULT_MINUTES = 60
 TAILSCALE_WAIT_S = 120
 WIFI_WAIT_S = 150         # connect attempts plus one radio cycle
@@ -63,6 +63,16 @@ RESTART_TRIES = 2         # restart attempts a session, if one doesn't happen
 #: never a reboot: the Witty Pi cuts power when the Pi goes down, so a reboot
 #: leaves the unit off.
 SYSTEMCTL = "/usr/bin/systemctl"
+#: Units with a schedule.wpi keep a Witty Pi shutdown alarm during a session, this long after
+#: its end, so a hung Pi or a dead remote-debug.service is still powered off; the clean stop
+#: at the end comes first. Units without one (bench, parked) keep the alarm cleared: a cut
+#: there would leave no startup alarm.
+ALARM2_SLACK_S = 600
+#: The startup alarm is then the first schedule.wpi slot at least this long after that cut
+WAKE_MARGIN_S = 120
+#: An armed alarm this close to its target is left alone: the alarm registers are kept in
+#: EEPROM, so they are written only when they need to change
+ALARM_TOLERANCE_S = 60
 
 # --- session actions ------------------------------------------------------------------------
 ACTION_STATUS = 1                 # status check; 2 collect logs, 3 test capture, 4 restart service to come
@@ -132,6 +142,61 @@ def session_in_force(state, now=None) -> bool:
     if isinstance(until, bool) or not isinstance(until, (int, float)):
         return False
     return (time.time() if now is None else now) < until + UNTIL_SLACK_S
+
+
+def _uptime():
+    with open("/proc/uptime") as f:
+        return float(f.read().split()[0])
+
+
+def _cap_start(state, up, boot):
+    """The session's start in this boot, by uptime: the 240-min cap counts from it."""
+    if state.get("cap_boot") != boot or not isinstance(state.get("start_uptime"), (int, float)):
+        state["cap_boot"], state["start_uptime"] = boot, up
+
+
+def _set_end(state, seconds):
+    """End the session `seconds` from now. The end is kept in seconds since boot
+    ("until_mono"), so a clock step can't stretch or cut it; "until" (wall clock, for the
+    readers in other services) follows it. Capped at MAX_MINUTES from the session's start
+    in this boot. Returns the seconds left."""
+    up, boot = _uptime(), _boot_id()
+    _cap_start(state, up, boot)
+    end = min(up + seconds, state["start_uptime"] + MAX_MINUTES * 60)
+    if end < up + seconds:
+        log(f"session capped at {MAX_MINUTES} min from its start in this boot")
+    state["until_mono"], state["until_boot"] = end, boot
+    state["until"] = time.time() + (end - up)
+    return end - up
+
+
+def _sync_end(state):
+    """Seconds left in the session, None if it has no usable end; moves "until" to the
+    wall clock's now + the time left. After a restart mid-session the uptime end is from
+    the last boot and the wall-clock "until" is all there is. The clock may not be set
+    yet that soon after boot (syncTime, correct_clock), so for the rest of this boot the
+    end follows "until" as before this was counted by uptime, capped at MAX_MINUTES from
+    the session's start in this boot; a start or extension counts by uptime again."""
+    mono = state.get("until_mono")
+    if state.get("until_boot") == _boot_id() and isinstance(mono, (int, float)) \
+            and not isinstance(mono, bool):
+        left = mono - _uptime()
+        until = time.time() + left
+        if abs(until - state.get("until", 0)) > 1:
+            state["until"] = until
+        return left
+    until = state.get("until")
+    if isinstance(until, bool) or not isinstance(until, (int, float)):
+        return None
+    left = until - time.time()
+    up, boot = _uptime(), _boot_id()
+    if "until_boot" not in state and state.get("boot_id") == boot and left > 0:
+        # started by the previous release, in this boot: count it by uptime from now on
+        _set_end(state, left)
+        return left
+    _cap_start(state, up, boot)
+    # the cap bounds the time left only: "until" stays, the clock may still be wrong
+    return min(left, state["start_uptime"] + MAX_MINUTES * 60 - up)
 
 
 def _boot_id():
@@ -356,17 +421,83 @@ def suspend_shutdown_alarm(attempts=3):
     return False
 
 
-def keep_alarm_cleared(state):
-    """Clear the Witty Pi shutdown alarm again if something set it during the session
-    (a schedule or emergency-off command re-arms it, over LoRa or IP). Reads the alarm
-    (no I2C write when it is still clear); only for a session that cleared it at start."""
-    if not state.get("alarm_cleared"):
-        return
-    rc, alarm = _wittypi("get_shutdown_time")
-    if rc == 0 and alarm.endswith(ALARM_CLEARED):
-        return
-    log(f"Witty Pi shutdown alarm was set again ({alarm!r}): clearing it")
-    suspend_shutdown_alarm()
+def _schedule_text():
+    from tools import recovery_boot as rb
+    try:
+        with open(os.path.join(rb.WITTYPI_DIR, "schedule.wpi")) as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def _set_alarm(regs, t):
+    """Write a Witty Pi alarm (second, minute, hour, day) for `t` and read it back.
+
+    The firmware checks the alarms every second and fires one when the RTC is 0-1 s past
+    it; each register write re-enables it. Written one register at a time, the alarm passes
+    through mixes of old and new fields, and one could be "now" (a shutdown alarm would then
+    cut a healthy session). Day 0 first: no RTC day matches it (the firmware counts
+    day * 86400 + time, the RTC's day is 1-31), then second, minute, hour, and the day last."""
+    from datetime import datetime
+    from tools import recovery_boot as rb
+    d = datetime.fromtimestamp(t)
+    want = [rb._bcd(v) for v in (d.second, d.minute, d.hour, d.day)]
+    rb.i2c_set(regs[3], 0)
+    for reg, value in zip(regs, want):
+        rb.i2c_set(reg, value)
+    got = [rb.i2c_get(reg) for reg in regs]
+    if got != want:
+        raise RuntimeError(f"alarm read back as {got}, not {want}")
+
+
+def hold_alarms(state, left):
+    """Keep the Witty Pi alarms right for the session; True when the shutdown alarm is.
+
+    With a schedule.wpi: the shutdown alarm is the session's end + ALARM2_SLACK_S (a
+    backstop: a hung Pi or a dead remote-debug.service is still powered off), and the
+    startup alarm a slot at least WAKE_MARGIN_S after that. Both are timed by the Witty Pi
+    RTC's now + the time left, not the system clock (it can be a day off). Each is written
+    only when it is off: the shutdown alarm when it isn't the backstop (a schedule or
+    emergency-off command set it, or the session was extended), the startup alarm when it
+    is unset or would fire before the backstop + WAKE_MARGIN_S.
+    Without a schedule.wpi (bench, parked) the shutdown alarm stays cleared, as before.
+    Reads only, on a tick where nothing changed."""
+    from tools import recovery_boot as rb
+    from tools.ensure_next_wake import armed_startup
+    text = _schedule_text()
+    schedule = rb.parse_schedule(text) if text else None
+    if schedule is None or left is None:
+        rc, alarm = _wittypi("get_shutdown_time")
+        if rc == 0 and alarm.endswith(ALARM_CLEARED):
+            return True
+        log(f"Witty Pi shutdown alarm is set ({alarm!r}): clearing it")
+        return suspend_shutdown_alarm()
+    try:
+        now = rb.rtc_now()
+        cut = now + max(0, left) + ALARM2_SLACK_S
+        armed = armed_startup([rb.i2c_get(r) for r in rb.ALARM2_REGS], now)
+        if armed is None or abs(armed - cut) > ALARM_TOLERANCE_S:
+            _set_alarm(rb.ALARM2_REGS, cut)
+            log(f"Witty Pi shutdown alarm set to {time.strftime('%d %H:%M:%S', time.localtime(cut))} "
+                "(RTC): the session's end + backstop")
+    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as e:
+        log(f"can't set the backstop shutdown alarm ({e}): clearing it instead")
+        return suspend_shutdown_alarm()
+    if _runtime_flag("emergency_mode"):
+        return True                           # emergency mode sets the next capture's startup
+    try:
+        armed = armed_startup([rb.i2c_get(r) for r in rb.ALARM1_REGS], now)
+        if armed is None or armed < cut + WAKE_MARGIN_S:
+            slot = rb.next_on_start(schedule, cut + WAKE_MARGIN_S)
+            if slot is None:
+                log("schedule.wpi has no slot after the session: startup alarm left as it is")
+            else:
+                _set_alarm(rb.ALARM1_REGS, slot)
+                log(f"Witty Pi startup alarm set to {time.strftime('%d %H:%M:%S', time.localtime(slot))} "
+                    "(RTC): the first slot after the session")
+    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as e:
+        log(f"can't check the startup alarm: {e}")
+    return True
 
 
 def rearm_schedule():
@@ -486,12 +617,14 @@ def start(minutes=DEFAULT_MINUTES, source="cli", handler=None, connection="cellu
             # not connected yet: a new code (say 18 9A after 18 99) picks the connection
             log(f"connection {state.get('mode', 'cellular')} -> {connection}")
             state["mode"] = connection
-        state["until"] = time.time() + minutes * 60
+        _set_end(state, minutes * 60)
         log(f"session until {time.strftime('%H:%M', time.localtime(state['until']))} ({minutes} min, from {source})")
         _write_json(STATE_FILE, state)
         _usb_extend(state["until"])
         if extending:
             # already up: the API resends the command until it hears from the node
+            state["alarm_cleared"] = hold_alarms(state, _sync_end(state))
+            _write_json(STATE_FILE, state)
             send_status(state, handler)
             return state
         # answer at once, so the API stops resending; the full status follows
@@ -505,7 +638,7 @@ def _establish(state):
     """Hold the node up for the session; call with the lock held."""
     state["boot_id"] = _boot_id()
     _write_json(STATE_FILE, state)           # first, so a crash below still expires
-    state["alarm_cleared"] = suspend_shutdown_alarm()
+    state["alarm_cleared"] = hold_alarms(state, _sync_end(state))
     _systemctl("stop")
     state["ticktalk_stopped"] = not ticktalk_active()
     _connect(state)
@@ -634,6 +767,7 @@ def stop(shutdown=False, handler=None, reason="requested"):
         if managed and not state.get("cellular_was_up"):
             cellular_down(conn)
         _usb_prune()
+        suspend_shutdown_alarm()              # the session's backstop; re-armed below
         emergency = _runtime_flag("emergency_mode")
         if emergency:
             # emergency mode manages the Witty Pi itself (backstop shutdown alarm, next
@@ -671,6 +805,15 @@ def tick():
         req = _read_json(REQUEST_FILE)
         _remove(REQUEST_FILE)
         state = load_state()
+        left = None
+        if not req and state and state.get("active"):
+            before = dict(state)
+            old_until = state.get("until")
+            left = _sync_end(state)
+            if state != before:                   # the end moved, or the cap's start was set
+                _write_json(STATE_FILE, state)
+                if left and left > 0 and abs(state["until"] - (old_until or 0)) > ALARM_TOLERANCE_S:
+                    _usb_extend(state["until"])     # the clock stepped: the USB holder follows
     if req:
         if int(req.get("minutes", 0)) > 0:
             start(req["minutes"], source=req.get("source", "request"),
@@ -682,7 +825,7 @@ def tick():
         _keep_bench_wifi_on()
         run_spooled_actions()                 # refused: no session
         return
-    if time.time() >= state.get("until", 0):
+    if left is None or left <= 0:
         stop(reason="time is up")
         run_spooled_actions()
         return
@@ -695,7 +838,14 @@ def tick():
                 _establish(state)
         send_status(state)
         return
-    keep_alarm_cleared(state)
+    # only a session whose alarm was held at its start: one whose Witty Pi didn't answer
+    # then isn't retried every 30 s (as before the backstop)
+    with _Lock():                             # a stop meanwhile has re-armed the schedule
+        st = load_state()
+        if st and st.get("active") and st.get("alarm_cleared") \
+                and not hold_alarms(st, _sync_end(st)):
+            st["alarm_cleared"] = False
+            _write_json(STATE_FILE, st)
     if not state.get("tailscale"):
         state = _retry()
         if state and state.get("tailscale"):
