@@ -317,10 +317,12 @@ Only with the unit held awake (`hold_awake` true), at the bench or on site.
 ```bash
 cd ~/SU-WaterCam
 echo America/New_York | sudo tee /etc/watercam/timezone            # 1. the wanted zone
-sudo timedatectl set-timezone America/New_York                      # 2. the system zone
-# 3. rewrite the RTC in the new zone, 4. clear both alarms (set in the old zone)
-(export PATH=$PATH:/usr/sbin; cd ~/wittypi && . ./utilities.sh && system_to_rtc \
-  && clear_startup_time && clear_shutdown_time)
+# 2. clear both alarms first: once the RTC is rewritten, an alarm set in the old zone
+#    matches at another moment, perhaps minutes away
+(export PATH=$PATH:/usr/sbin; cd ~/wittypi && . ./utilities.sh && clear_shutdown_time; clear_startup_time)
+sudo timedatectl set-timezone America/New_York                      # 3. the system zone
+# 4. rewrite the RTC in the new zone
+(export PATH=$PATH:/usr/sbin; cd ~/wittypi && . ./utilities.sh && system_to_rtc)
 # 5. only if the schedule was set from the dashboard (15 95): rewrite schedule.wpi
 venv/bin/python tools/schedule_control.py --refresh
 # 6. re-arm the startup alarm from schedule.wpi (skip if there is none, e.g. parked for deployment)

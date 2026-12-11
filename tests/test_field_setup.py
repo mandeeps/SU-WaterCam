@@ -2046,7 +2046,7 @@ def test_a_zone_change_runs_the_whole_procedure_in_order(env, monkeypatch):
     ctx, _ = ctx_for(["", "y"], runner)                 # default zone, then yes to the change
     r = fs.step_timezone(ctx)
     assert r.status == "pass", r.message
-    order = ["timezone", "set-timezone America/New_York", "system_to_rtc", "clear_startup_time && clear_shutdown_time",
+    order = ["timezone", "clear_shutdown_time", "clear_startup_time", "set-timezone America/New_York", "system_to_rtc",
              "schedule_control.py --refresh", "rearm_schedule_unprivileged", "try-restart", "armed_startup"]
     at = [next(i for i, c in enumerate(runner.calls) if sub in c) for sub in order]
     assert at == sorted(at), runner.calls

@@ -77,15 +77,25 @@ def current_zone(run: Callable[..., subprocess.CompletedProcess] = _run,
     return name if sep and valid_name(name) else None
 
 
-def utc_offset_min(now: Optional[float] = None) -> int:
-    """This process's local UTC offset in minutes (east positive), e.g. -300 for EST."""
+def utc_offset_min(now: Optional[float] = None, zone: Optional[str] = None) -> int:
+    """The UTC offset in minutes (east positive) of `zone` at `now`, e.g. -300 for EST;
+    this process's own offset when there is no zone or it can't be loaded. From the zone,
+    not the process: a TZ variable in the environment would otherwise change it."""
+    if zone:
+        try:
+            from datetime import datetime, timezone
+            from zoneinfo import ZoneInfo
+            moment = datetime.fromtimestamp(time.time() if now is None else now, timezone.utc)
+            return int(moment.astimezone(ZoneInfo(zone)).utcoffset().total_seconds()) // 60
+        except Exception:  # noqa: BLE001 - no zone data: the process's offset
+            pass
     return time.localtime(now).tm_gmtoff // 60
 
 
 def report(run: Callable[..., subprocess.CompletedProcess] = _run, wanted_path: str = WANTED_FILE,
            localtime: str = LOCALTIME, now: Optional[float] = None) -> Dict[str, Any]:
     zone, wanted = current_zone(run, localtime), wanted_zone(wanted_path)
-    return {"zone": zone, "wanted": wanted, "utc_offset_min": utc_offset_min(now),
+    return {"zone": zone, "wanted": wanted, "utc_offset_min": utc_offset_min(now, zone),
             "match": None if zone is None or wanted is None else zone == wanted}
 
 

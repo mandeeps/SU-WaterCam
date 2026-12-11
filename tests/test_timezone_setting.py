@@ -60,3 +60,23 @@ def test_describe_shows_the_offset():
     assert "UTC-05:00" in tz.describe({"zone": "America/New_York", "wanted": "America/New_York",
                                        "utc_offset_min": -300, "match": True})
     assert "UTC+05:30" in tz.describe({"zone": "Asia/Kolkata", "wanted": None, "utc_offset_min": 330, "match": None})
+
+
+def test_the_offset_is_the_reported_zone_s_not_the_process_s(monkeypatch):
+    # Review of 357ef57: a TZ variable in the environment must not change the reported offset
+    import datetime as dt
+    winter = dt.datetime(2026, 12, 11, 12, tzinfo=dt.timezone.utc).timestamp()
+    summer = dt.datetime(2026, 7, 1, 12, tzinfo=dt.timezone.utc).timestamp()
+    monkeypatch.setenv("TZ", "UTC")
+    import time
+    time.tzset()
+    try:
+        assert tz.utc_offset_min(winter, "America/New_York") == -300
+        assert tz.utc_offset_min(summer, "America/New_York") == -240
+        assert tz.utc_offset_min(winter, "Asia/Kolkata") == 330
+        assert tz.utc_offset_min(winter, "Not/AZone") == 0          # falls back to the process (UTC here)
+        r = tz.report(_run("America/New_York\n"), "/nonexistent", "/nonexistent", now=winter)
+        assert r["utc_offset_min"] == -300
+    finally:
+        monkeypatch.delenv("TZ")
+        time.tzset()

@@ -909,20 +909,26 @@ def _held() -> bool:
 
 def change_zone(ctx: Context, zone: str) -> StepResult:
     """The zone-change procedure, with the unit held (docs/TIME_SYNC.md). The RTC and the
-    Witty Pi alarms are local time, so a new zone shifts every armed alarm: set the zone,
-    rewrite the RTC in it, clear both alarms, rewrite (15 95) and re-arm the schedule,
+    Witty Pi alarms are local time, so a new zone shifts every armed alarm: clear both
+    alarms, set the zone, rewrite the RTC in it, rewrite (15 95) and re-arm the schedule,
     restart the services that cached the old zone, then read it all back."""
     ui = ctx.ui
+    # The alarms first: once the RTC is rewritten in the new zone, an alarm set in the old
+    # zone matches at a different moment, possibly in the next minutes (a shutdown mid-procedure)
+    steps = [
+        ctx.change("clear the Witty Pi's shutdown alarm (set in the old zone)",
+                   _wittypi_shell("clear_shutdown_time"), timeout=30),
+        ctx.change("clear the Witty Pi's startup alarm (set in the old zone)",
+                   _wittypi_shell("clear_startup_time"), timeout=30),
+    ]
     ok = ctx.change(f"set the system time zone to {zone}", ["sudo", "-n", "timedatectl", "set-timezone", zone],
                     privilege_hint=True)
     if not ok:
-        return StepResult("fail", f"The time zone could not be set to {zone} (see above).", {"zone": zone})
+        return StepResult("fail", f"The time zone could not be set to {zone} (see above). The Witty Pi's alarms "
+                                  "are cleared: keep the unit held and repeat this step.", {"zone": zone})
     # The system clock is UTC and stays right; the RTC holds local fields, now in the new zone
-    steps = [
-        ctx.change("rewrite the Witty Pi's clock (RTC) in the new zone", _wittypi_shell("system_to_rtc"), timeout=30),
-        ctx.change("clear the Witty Pi's startup and shutdown alarms (set in the old zone)",
-                   _wittypi_shell("clear_startup_time && clear_shutdown_time"), timeout=30),
-    ]
+    steps.append(ctx.change("rewrite the Witty Pi's clock (RTC) in the new zone", _wittypi_shell("system_to_rtc"),
+                            timeout=30))
     rearmed_at = time.time()          # Unix time: the same in either zone
     if os.path.exists(os.path.join(WITTYPI_DIR, "schedule.wpi")):
         from tools import schedule_control
