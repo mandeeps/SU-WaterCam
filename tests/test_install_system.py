@@ -535,10 +535,16 @@ def test_time_zone_mismatch_is_a_warning_and_is_never_fixed(root):
     assert not [c for c in run.calls if c[:1] == ["timedatectl"] and "show" not in c]
 
 
-def test_time_zone_as_wanted_adds_nothing_and_unset_warns(root):
+def test_time_zone_as_wanted_or_unset_on_the_default_adds_nothing(root):
     (root / "etc/watercam").mkdir(parents=True)
     (root / "etc/localtime").symlink_to("/usr/share/zoneinfo/America/New_York")
-    [act] = by_target(plan(FakeRunner()), "time zone")
-    assert act.kind == "warn" and "no wanted zone" in act.detail
+    assert by_target(plan(FakeRunner()), "time zone") == []
     (root / "etc/watercam/timezone").write_text("America/New_York\n")
     assert by_target(plan(FakeRunner()), "time zone") == []
+
+
+def test_time_zone_unset_off_the_default_warns(root):
+    (root / "etc/watercam").mkdir(parents=True)
+    (root / "etc/localtime").symlink_to("/usr/share/zoneinfo/Etc/UTC")
+    [act] = by_target(plan(FakeRunner()), "time zone")
+    assert act.kind == "warn" and "no wanted zone" in act.detail

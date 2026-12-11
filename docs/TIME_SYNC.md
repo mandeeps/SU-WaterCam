@@ -303,8 +303,9 @@ give each site its own zone later.
 - **`tools/timezone_setting.py`** prints the zone, the wanted zone and the UTC
   offset; `node_inventory.py` records them too.
 - **`readiness_check.py`** reports FAIL when the zone differs from the wanted
-  zone (no wanted zone: WARN on the bench, FAIL deployed). **`install_system.py`**
-  warns. Neither changes the zone: a change shifts every armed alarm.
+  zone. With no wanted zone set (units set up before this file existed) it
+  compares with the default, America/New_York: PASS on it, WARN off it, never
+  FAIL. **`install_system.py`** warns in the same cases. Neither changes the zone: a change shifts every armed alarm.
 - **Setting it:** `field_setup.py --step timezone` (bench, unit held). Field setup's
   phase A checks it (step `timezone_check`) and asks only when the zone differs
   or none is set.

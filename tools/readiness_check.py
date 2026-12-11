@@ -670,10 +670,14 @@ def check_timezone(ctx: Context) -> List[Check]:
     from tools import timezone_setting as tz
     r = tz.report(run=ctx.run, wanted_path=node_path(tz.WANTED_FILE), localtime=node_path(tz.LOCALTIME))
     fix = "field_setup.py --step timezone (unit held; docs/TIME_SYNC.md)"
-    if r["wanted"] is None:
-        return [Check("time zone", must(ctx), tz.describe(r), fix)]
     if r["zone"] is None:
-        return [Check("time zone", must(ctx), f"the OS zone can't be read (wanted {r['wanted']})", fix)]
+        return [Check("time zone", must(ctx), f"the OS zone can't be read (wanted {r['wanted'] or 'not set'})", fix)]
+    if r["wanted"] is None:
+        # No zone recorded yet (units set up before the wanted file existed): the default is
+        # America/New_York. Only a unit off that default is worth a WARN; it never fails here.
+        if r["zone"] == tz.DEFAULT_ZONE:
+            return [Check("time zone", "pass", f"{tz.describe(r)}; the default {tz.DEFAULT_ZONE}", fix)]
+        return [Check("time zone", "warn", f"{tz.describe(r)}, and not the default {tz.DEFAULT_ZONE}", fix)]
     # A unit in the wrong zone wakes hours off the schedule the dashboard shows
     return [Check("time zone", "pass" if r["match"] else "fail", tz.describe(r), fix)]
 

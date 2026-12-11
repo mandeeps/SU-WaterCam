@@ -563,11 +563,27 @@ def test_time_zone_mismatch_fails_on_the_bench_too(unit):
     assert "--step timezone" in c.fix
 
 
-def test_no_wanted_zone_warns_on_the_bench_and_fails_deployed(unit):
+def test_no_wanted_zone_passes_on_the_new_york_default(unit):
     _, root = unit
     (root / "etc/watercam/timezone").unlink()
-    assert by_name(rc.run_checks(make(unit)), "time zone").status == "warn"
-    assert by_name(rc.run_checks(make(unit, stage="deployed")), "time zone").status == "fail"
+    c = by_name(rc.run_checks(make(unit, stage="deployed")), "time zone")
+    assert c.status == "pass" and "no wanted zone set" in c.detail and "default America/New_York" in c.detail
+
+
+def test_no_wanted_zone_off_the_default_warns_but_never_fails(unit):
+    _, root = unit
+    (root / "etc/watercam/timezone").unlink()
+    for stage in ("bench", "deployed"):
+        c = by_name(rc.run_checks(make(unit, stage=stage, timezone="Etc/UTC")), "time zone")
+        assert c.status == "warn" and "not the default America/New_York" in c.detail
+        assert "--step timezone" in c.fix
+
+
+def test_no_wanted_zone_and_an_unreadable_zone_is_not_a_pass(unit):
+    _, root = unit
+    (root / "etc/watercam/timezone").unlink()
+    c = by_name(rc.run_checks(make(unit, stage="deployed", timezone="")), "time zone")
+    assert c.status == "fail" and "not set" in c.detail
 
 
 def test_an_unreadable_zone_is_not_a_pass(unit):

@@ -519,7 +519,7 @@ class Installer:
             self.add("warn", "time zone", f"tools/timezone_setting.py unavailable: {e}")
             return
         r = tz.report(run=self.run, wanted_path=node_path(tz.WANTED_FILE), localtime=node_path(tz.LOCALTIME))
-        if r["match"]:
+        if r["match"] or (r["wanted"] is None and r["zone"] == tz.DEFAULT_ZONE):
             return
         if r["wanted"] is None:
             detail = f"zone {r['zone'] or 'unknown'}; no wanted zone set: field_setup.py --step timezone"
