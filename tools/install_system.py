@@ -328,6 +328,7 @@ class Installer:
         self.plan_bashrc()
         self.plan_tailscaled_flags()
         self.plan_cellular_mtu()
+        self.plan_timezone()
         self.plan_retired()
         self.plan_wittypi_patch()
         self.plan_units()
@@ -505,6 +506,29 @@ class Installer:
                  run=lambda: self.check(["nmcli", "connection", "modify", conn, "gsm.mtu", str(DEFAULT_CELLULAR_MTU)],
                                         f"set {conn} gsm.mtu"),
                  tags=("cellular_mtu",))
+
+    def plan_timezone(self) -> None:
+        """Report only: the installer never changes the zone. A zone change shifts every
+        armed Witty Pi alarm (they are local time), so it is done with the unit held:
+        field_setup.py --step timezone (tools/timezone_setting.py, docs/TIME_SYNC.md)."""
+        if self.repo not in sys.path:
+            sys.path.insert(0, self.repo)
+        try:
+            from tools import timezone_setting as tz
+        except Exception as e:  # noqa: BLE001
+            self.add("warn", "time zone", f"tools/timezone_setting.py unavailable: {e}")
+            return
+        r = tz.report(run=self.run, wanted_path=node_path(tz.WANTED_FILE), localtime=node_path(tz.LOCALTIME))
+        if r["match"]:
+            return
+        if r["wanted"] is None:
+            detail = f"zone {r['zone'] or 'unknown'}; no wanted zone set: field_setup.py --step timezone"
+        elif r["zone"] is None:
+            detail = f"zone unreadable (wanted {r['wanted']}); not changed"
+        else:
+            detail = (f"zone {r['zone']}, wanted {r['wanted']}: not changed here; with the unit held, "
+                      "field_setup.py --step timezone")
+        self.add("warn", "time zone", detail)
 
     def plan_retired(self) -> None:
         for path, unit in RETIRED:

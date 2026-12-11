@@ -63,3 +63,15 @@ def test_main_writes_the_file(tmp_path, monkeypatch, capsys):
     assert inv.main(["--out", str(out), "--mdot-version", "4.1.21"]) == 0
     assert json.loads(out.read_text())["components"][2]["version"] == "4.1.21"
     assert "2 library" in capsys.readouterr().out
+
+
+def test_the_device_carries_its_time_zone():
+    bom = inv.build_bom([], [], None, None, None, None, "h",
+                        zone={"zone": "America/New_York", "wanted": "America/New_York", "utc_offset_min": -300})
+    props = {p["name"]: p["value"] for p in bom["metadata"]["component"]["properties"]}
+    assert props == {"watercam:timezone": "America/New_York", "watercam:timezone_wanted": "America/New_York",
+                     "watercam:utc_offset_min": "-300"}
+    bom = inv.build_bom([], [], None, None, None, None, "h", zone={"zone": "Etc/UTC", "wanted": None,
+                                                                   "utc_offset_min": 0})
+    props = {p["name"]: p["value"] for p in bom["metadata"]["component"]["properties"]}
+    assert props == {"watercam:timezone": "Etc/UTC", "watercam:utc_offset_min": "0"}

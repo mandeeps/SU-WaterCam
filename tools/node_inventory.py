@@ -9,6 +9,7 @@ this records each unit as it actually is, at each release (docs/RELEASES.md):
 - the Python packages installed in the venv itself (the rest come from apt);
 - the SU-WaterCam release and commit (tools/node_version.py);
 - the segmentation model segformer_daemon loaded, by SHA-256;
+- the time zone, the wanted zone and the UTC offset (tools/timezone_setting.py);
 - the Witty Pi firmware revision (I2C register 12, read-only) and the mDot
   firmware, which only the bench can read (pass --mdot-version).
 
@@ -94,7 +95,8 @@ def wittypi_firmware(i2cget_output: Optional[str]) -> Optional[str]:
 def build_bom(debs: List[Dict[str, Any]], pips: List[Dict[str, Any]],
               software: Optional[Dict[str, Any]], model: Optional[Dict[str, Any]],
               wittypi_fw: Optional[str], mdot_version: Optional[str],
-              hostname: str, now: Optional[datetime.datetime] = None) -> Dict[str, Any]:
+              hostname: str, now: Optional[datetime.datetime] = None,
+              zone: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     now = now or datetime.datetime.now(datetime.timezone.utc)
     describe = software["describe"] if software else "unknown"
     components: List[Dict[str, Any]] = [
@@ -110,6 +112,14 @@ def build_bom(debs: List[Dict[str, Any]], pips: List[Dict[str, Any]],
     components.append({"type": "firmware", "name": "MultiTech mDot firmware",
                        "version": mdot_version or "unknown"})
     components += debs + pips
+    device: Dict[str, Any] = {"type": "device", "name": hostname, "version": describe}
+    props = [{"name": f"watercam:{key}", "value": str(value)}
+             for key, value in (("timezone", (zone or {}).get("zone")),
+                                ("timezone_wanted", (zone or {}).get("wanted")),
+                                ("utc_offset_min", (zone or {}).get("utc_offset_min")))
+             if value is not None]
+    if props:
+        device["properties"] = props
     return {
         "bomFormat": "CycloneDX",
         "specVersion": "1.5",
@@ -118,7 +128,7 @@ def build_bom(debs: List[Dict[str, Any]], pips: List[Dict[str, Any]],
         "metadata": {
             "timestamp": now.isoformat(timespec="seconds"),
             "tools": [{"name": "SU-WaterCam tools/node_inventory.py"}],
-            "component": {"type": "device", "name": hostname, "version": describe},
+            "component": device,
         },
         "components": components,
     }
@@ -138,7 +148,12 @@ def collect(mdot_version: Optional[str] = None) -> Dict[str, Any]:
         software, model = None, None
     fw = wittypi_firmware(_run(["/usr/sbin/i2cget", "-y", WITTYPI_I2C_BUS, WITTYPI_I2C_ADDR,
                                 WITTYPI_FW_REVISION_REG]))
-    return build_bom(debs, pips, software, model, fw, mdot_version, socket.gethostname())
+    try:
+        from tools.timezone_setting import report
+        zone = report()
+    except Exception:   # noqa: BLE001
+        zone = None
+    return build_bom(debs, pips, software, model, fw, mdot_version, socket.gethostname(), zone=zone)
 
 
 def main(argv=None) -> int:

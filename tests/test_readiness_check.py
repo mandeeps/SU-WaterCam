@@ -20,9 +20,10 @@ ATI = "MultiTech mDot\nFirmware: 4.1.5-wc2610-sw9\nLibrary: 4.1.33"
 class FakeRunner:
     def __init__(self, enabled=(), active=("lora_daemon.service", "segformer_daemon.service", "systemd-resolved"),
                  quectel="no\niot.1nce.net", throttled="0x0", storage="persistent", wittypi=None,
-                 tailscale=None, ts_prefs=None):
+                 tailscale=None, ts_prefs=None, timezone="America/New_York"):
         self.enabled, self.active, self.quectel, self.throttled = set(enabled), set(active), quectel, throttled
         self.storage = storage
+        self.timezone = timezone
         self.tailscale = tailscale if tailscale is not None else dict(TS_OK)
         self.ts_prefs = ts_prefs if ts_prefs is not None else {"RunSSH": True}
         # Witty Pi registers as a deployed unit has them (None = the read fails)
@@ -50,6 +51,8 @@ class FakeRunner:
         elif argv[0].endswith("i2cget"):
             v = self.wittypi.get(int(argv[-1]))
             out, rc_ = (f"0x{v:02x}", 0) if v is not None else ("", 1)
+        elif argv[:3] == ["timedatectl", "show", "-p"]:
+            out, rc_ = (self.timezone + "\n", 0) if self.timezone else ("", 1)
         elif argv[0] == "vcgencmd":
             out = f"throttled={self.throttled}"
         return subprocess.CompletedProcess(argv, rc_, out, "")
@@ -91,6 +94,8 @@ def unit(tmp_path, monkeypatch):
     (root / "home/pi/segformer_type_pool/type_pool_b0_dyn_meta.onnx").write_bytes(b"m")
     (root / "etc").mkdir()
     (root / "etc/resolv.conf").symlink_to("/run/systemd/resolve/stub-resolv.conf")
+    (root / "etc/watercam").mkdir()
+    (root / "etc/watercam/timezone").write_text("America/New_York\n")
     monkeypatch.setattr(rc, "ROOT", str(root))
     monkeypatch.setattr(node_version, "software_version", lambda use_cache=True: {
         "describe": "v2026.11.0", "release": (2026, 11, 0), "ahead": 0, "dirty": False, "commit": "2af2c09a"})
@@ -543,3 +548,33 @@ def test_the_wittypi_boot_mark_service_must_be_enabled(unit):
     assert by_name(rc.run_checks(make(unit)), "wittypi-boot-mark.service").status == "pass"
     off = rc.run_checks(make(unit, enabled=SERVICES - {"wittypi-boot-mark.service"}))
     assert by_name(off, "wittypi-boot-mark.service").status == "fail"
+
+
+# ── time zone: reported, never changed ──
+
+def test_time_zone_matching_the_wanted_zone_passes(unit):
+    c = by_name(rc.run_checks(make(unit, stage="deployed")), "time zone")
+    assert c.status == "pass" and "America/New_York" in c.detail
+
+
+def test_time_zone_mismatch_fails_on_the_bench_too(unit):
+    c = by_name(rc.run_checks(make(unit, timezone="Etc/UTC")), "time zone")
+    assert c.status == "fail" and "wanted zone is America/New_York" in c.detail
+    assert "--step timezone" in c.fix
+
+
+def test_no_wanted_zone_warns_on_the_bench_and_fails_deployed(unit):
+    _, root = unit
+    (root / "etc/watercam/timezone").unlink()
+    assert by_name(rc.run_checks(make(unit)), "time zone").status == "warn"
+    assert by_name(rc.run_checks(make(unit, stage="deployed")), "time zone").status == "fail"
+
+
+def test_an_unreadable_zone_is_not_a_pass(unit):
+    assert by_name(rc.run_checks(make(unit, stage="deployed", timezone="")), "time zone").status == "fail"
+
+
+def test_the_readiness_check_never_sets_the_zone(unit):
+    ctx = make(unit, timezone="Etc/UTC")
+    rc.run_checks(ctx)
+    assert not [a for a in ctx.run.calls if a[:1] == ["timedatectl"] and "show" not in a]
