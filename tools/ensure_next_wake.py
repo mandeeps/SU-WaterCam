@@ -39,7 +39,14 @@ from typing import Optional, Tuple
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import recovery_boot as rb  # noqa: E402
 
-# Time the Pi needs to be off before the alarm, or the WittyPi ignores it.
+# Arm no startup alarm closer than this. The Witty Pi (Rev 7 firmware) doesn't
+# ignore a startup alarm that comes while the Pi is still on or halting: it holds
+# it and powers the Pi on 2-3 s after the power cut (reason 8). The hold fails if
+# bit 0 of register 48 is set or the board's MCU resets meanwhile (it is kept in
+# RAM), and an alarm 2 s or more in the past never fires (docs/WITTYPI_SCHEDULING.md).
+# For those cases the margin covers the halt, the 7 s power-cut delay (register 21)
+# and RTC/system clock skew. Lowering it needs register 48 confirmed clear on every
+# unit and the MCU-reset risk accepted.
 MARGIN_S = 120
 # With no slot to arm, an armed startup further away than this is not trusted:
 # the alarm holds only a day of the month, so one left from more than a day ago
@@ -231,7 +238,7 @@ def main(argv=None) -> int:
             raise ValueError(fallback_s)
     except (TypeError, ValueError):
         fallback_s = rb.DEFAULTS["fallback_delay_minutes"] * 60
-    fallback_s = max(fallback_s, 2 * MARGIN_S)      # never too soon for the WittyPi to take
+    fallback_s = max(fallback_s, 2 * MARGIN_S)      # never closer than twice the margin
 
     for attempt in (1, 2):
         now, from_rtc = _read_clock()
