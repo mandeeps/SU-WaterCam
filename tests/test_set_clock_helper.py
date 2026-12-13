@@ -40,6 +40,7 @@ for a in "$@"; do
   if [ "$a" = -s ]; then echo "date-set $*" >> "{log}"; exit "${{DATE_SET_RC:-0}}"; fi
 done
 if [ "$*" = "+%s" ]; then echo {OLD}; exit 0; fi
+if [ -n "${{DATE_FIELD_FAIL:-}}" ] && [ "${{@: -1}}" = "$DATE_FIELD_FAIL" ]; then exit 1; fi
 exec "{real_date}" "$@"
 """)
     # Fails at register FAIL_AT the first time only (the put-back then works), or every
@@ -113,6 +114,14 @@ def test_a_failed_put_back_is_reported(helper):
     assert r.returncode == 1
     assert not any(line.startswith("date-set") for line in lines)
     assert "putting the RTC back failed too" in r.stderr
+
+
+def test_a_field_date_cannot_give_writes_nothing(helper):
+    # Without the check, i2cset would get "" as the value (which i2c-tools 4.4 accepts) and
+    # the step could report success with that RTC field wrong
+    r, lines, _ = helper(DATE_FIELD_FAIL="+%d")
+    assert r.returncode == 1, (r.returncode, r.stderr)
+    assert not any(line.startswith(("i2c ", "date-set")) for line in lines)
 
 
 def test_an_unwritable_source_file_does_not_fail_a_done_step(helper, tmp_path):

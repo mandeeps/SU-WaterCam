@@ -18,9 +18,17 @@ secs=${ts%%.*}
 # Witty Pi 4 MCU (bus 1, 0x08), registers 58-64: sec min hour date weekday month year, BCD, local time
 bcd() { echo $(( 10#$1 / 10 * 16 + 10#$1 % 10 )); }
 write_rtc() {
-  local reg=58 f
+  # All seven values first, each checked: the writes then follow each other closely (the
+  # system clock is set after them), and an empty value (a failed date) never reaches
+  # i2cset, which accepts "" as a value and can exit 0 with that field wrong
+  local reg=58 f v vals=()
   for f in %S %M %H %d %u %m %y; do
-    i2cset -y 1 0x08 $reg "$(bcd "$(date -d "@$1" +$f)")" || return 1
+    v=$(bcd "$(date -d "@$1" +$f)") || return 1
+    [[ "$v" =~ ^[0-9]+$ ]] || return 1
+    vals+=("$v")
+  done
+  for v in "${vals[@]}"; do
+    i2cset -y 1 0x08 $reg "$v" || return 1
     reg=$((reg + 1))
   done
 }
