@@ -359,7 +359,7 @@ def test_server_time_leaves_network_and_gps_time(ip):
     assert not ip
 
 
-def gps_fix(lt, monkeypatch, tmp_path, clock_from, fix_offset):
+def gps_fix(lt, monkeypatch, tmp_path, clock_from, fix_offset, rc=0, stderr=""):
     source = tmp_path / "gps-time-source"
     if clock_from:
         source.write_text(clock_from + "\n")
@@ -367,7 +367,7 @@ def gps_fix(lt, monkeypatch, tmp_path, clock_from, fix_offset):
     monkeypatch.setattr(gps_window.time, "time", lambda: T)
     ran = []
     monkeypatch.setattr(gps_window.subprocess, "run", lambda *a, **k: ran.append(a[0]) or
-                        subprocess.CompletedProcess(a, 0, "", ""))
+                        subprocess.CompletedProcess(a, rc, "", stderr))
 
     class Packet:
         time = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(T + fix_offset)) + f".{int(fix_offset * 1000) % 1000:03d}Z"
@@ -384,6 +384,31 @@ def test_the_gps_window_logs_its_offset_and_leaves_a_lora_clock_that_agrees(lt, 
 def test_the_gps_window_corrects_a_lora_clock_that_is_off(lt, monkeypatch, tmp_path):
     ran, ev = gps_fix(lt, monkeypatch, tmp_path, "lora", 5.0)
     assert ev["applied"] and ran[0][-1] == "gps"
+
+
+def test_a_failed_gps_clock_step_is_logged_with_the_helpers_message(lt, monkeypatch, tmp_path, capsys):
+    msg = "putting the RTC back failed too: check it (wittypi)\nwriting the Witty Pi RTC failed: clock not changed"
+    ran, ev = gps_fix(lt, monkeypatch, tmp_path, "lora", 5.0, rc=1, stderr=msg)
+    assert ran and not ev["applied"]
+    assert "putting the RTC back failed too" in ev["error"] and ev["error"].startswith("exit 1:")
+    assert "putting the RTC back failed too" in capsys.readouterr().out
+
+
+def test_a_gps_clock_step_that_times_out_is_logged(lt, monkeypatch, tmp_path):
+    source = tmp_path / "gps-time-source"
+    source.write_text("lora\n")
+    monkeypatch.setattr(gps_window, "TIME_SOURCE", str(source))
+    monkeypatch.setattr(gps_window.time, "time", lambda: T)
+
+    def hang(argv, **k):
+        raise subprocess.TimeoutExpired(argv, 15)
+    monkeypatch.setattr(gps_window.subprocess, "run", hang)
+
+    class Packet:
+        time = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(T + 5)) + ".000Z"
+    gps_window._set_clock_from(Packet())
+    ev = logged(lt)[-1]
+    assert not ev["applied"] and ev["error"].startswith("TimeoutExpired:")
 
 
 def test_the_gps_window_sets_the_clock_without_doas_when_root(lt, monkeypatch, tmp_path):

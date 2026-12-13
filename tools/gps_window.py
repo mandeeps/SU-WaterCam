@@ -347,7 +347,14 @@ def _set_clock_from(packet) -> None:
                         ensure_next_wake.rearm_after_step(offset)     # alarms armed on the old clock
                     except Exception as e:  # noqa: BLE001 - the shutdown hook tries again
                         print(f"⚠️ Witty Pi alarms not re-armed after the GPS step: {e}")
+            else:
+                # Kept in the event log too: "putting the RTC back failed too" means the RTC may
+                # hold a mix of old and new fields (config/watercam-set-clock)
+                detail = (r.stderr or r.stdout or "").strip()[-300:]
+                event["error"] = f"exit {r.returncode}: {detail}"
+                print(f"⚠️ clock not set from GPS (exit {r.returncode}): {detail}")
     except (OSError, subprocess.SubprocessError) as e:
+        event["error"] = f"{type(e).__name__}: {e}"     # e.g. the helper hung on the I2C bus
         print(f"⚠️ clock not set from GPS: {e}")
     finally:
         try:
