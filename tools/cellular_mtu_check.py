@@ -857,8 +857,8 @@ def run_job(job: str, unit: str, probe_factory: Callable[[Any], Probe] = SystemP
         if _remote_session_active():
             # The session's link isn't a cellular user, so the cleanup would take cellular down
             # under it: a cellular-only unit would be unreachable until the session ends
-            res["error"] = ("a remote access session is on: end it first (tools/remote_debug.py stop) "
-                            "or wait until it ends")
+            res["error"] = ("a remote access session is on: end it (tools/remote_debug.py stop, or "
+                            "End remote debug on the dashboard) or wait until it ends, then repeat")
             return 1
         claim = claim_cellular()
         if claim is None:
