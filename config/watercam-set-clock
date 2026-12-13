@@ -15,13 +15,35 @@ source=${2:-server}
 [[ "$source" =~ ^(server|gps)$ ]] || { echo "source must be server or gps" >&2; exit 2; }
 secs=${ts%%.*}
 (( secs >= 1767225600 && secs < 4102444800 )) || { echo "time out of range" >&2; exit 2; }
-date -u -s "@$ts" >/dev/null
 # Witty Pi 4 MCU (bus 1, 0x08), registers 58-64: sec min hour date weekday month year, BCD, local time
 bcd() { echo $(( 10#$1 / 10 * 16 + 10#$1 % 10 )); }
-reg=58
-for f in %S %M %H %d %u %m %y; do
-  i2cset -y 1 0x08 $reg "$(bcd "$(date -d "@$ts" +$f)")"
-  reg=$((reg + 1))
-done
-echo "$source" > /run/watercam-time-source
+write_rtc() {
+  local reg=58 f
+  for f in %S %M %H %d %u %m %y; do
+    i2cset -y 1 0x08 $reg "$(bcd "$(date -d "@$1" +$f)")" || return 1
+    reg=$((reg + 1))
+  done
+}
+# The RTC first, then the system clock. If either fails, the RTC is put back on the system
+# clock (not yet changed) and the exit is 1, so the two clocks still agree: the callers
+# re-arm the Witty Pi alarms only after a success, and the alarms were armed on the old
+# clock. Before, the system clock was set first and an I2C error part way left it moved,
+# the RTC half-written and the alarms not re-armed (v2026.12.1 review). Never exit 2 here:
+# the callers take 2 for a helper that refuses fractional seconds and try again.
+put_back() {
+  write_rtc "$(date +%s)" || echo "putting the RTC back failed too: check it (wittypi)" >&2
+}
+if ! write_rtc "$ts"; then
+  put_back
+  echo "writing the Witty Pi RTC failed: clock not changed" >&2
+  exit 1
+fi
+if ! date -u -s "@$ts" >/dev/null; then
+  put_back
+  echo "setting the system clock failed: RTC put back" >&2
+  exit 1
+fi
+# Both clocks are set: a failure from here on must not report the step as failed (the
+# callers would then not re-arm the alarms for it)
+echo "$source" > /run/watercam-time-source || echo "could not record the time source" >&2
 echo "clock and RTC set to $(date -Is)"
