@@ -123,13 +123,16 @@ def load_session(model_path: str):
 
 def load_and_preprocess(tiff_path: str, expected_h: int, expected_w: int,
                         spec: dict | None = None, bands: list | None = None,
-                        interpolation: str = "area") -> np.ndarray:
-    """`bands`: 0-based TIFF bands to read, in model order; None reads them all."""
+                        interpolation: str = "area", border_fill=None) -> np.ndarray:
+    """`bands`: 0-based TIFF bands to read, in model order; None reads them all.
+    `border_fill`: an undistort_border.BorderFill applied before resizing, or None."""
     import rasterio
 
     with rasterio.open(tiff_path) as src:
         # (bands, H, W); preprocess_bands handles float32 conversion
         img = src.read() if bands is None else src.read([b + 1 for b in bands])
+    if border_fill is not None:
+        img = border_fill.apply(img)
 
     return preprocess_bands(img, expected_h, expected_w, spec=spec, interpolation=interpolation)
 
@@ -187,6 +190,23 @@ def input_geometry(input_shape, ori_h: int, ori_w: int) -> tuple[int, int, int, 
 _band_warning = [""]
 
 
+#: Fill the undistortion border of the model input (tools/undistort_border.py).
+#: --no-border-fill turns it off, e.g. from a systemd drop-in.
+BORDER_FILL = True
+
+
+def capture_border_fill(tiff_path: str, ori_w: int, ori_h: int):
+    """The capture's BorderFill, or None (disabled, not undistorted, or any failure)."""
+    if not BORDER_FILL:
+        return None
+    try:
+        from undistort_border import fill_for_capture
+        return fill_for_capture(tiff_path, (ori_w, ori_h))
+    except Exception as e:                  # noqa: BLE001 - never break inference
+        log.warning("border fill skipped: %s", e)
+        return None
+
+
 class BandUnavailable(ValueError):
     """The model reads a band this capture lacks; the RGB fallback may still run."""
 
@@ -235,6 +255,7 @@ def run_inference(session, tiff_path: str, output_path: str, rgb_only: bool = Fa
     # this mask is georeferenced downstream from IMU pose, so a distorted mask
     # distorts the georeferencing, silently and without error.
     expected_h, expected_w, pad_h, pad_w = input_geometry(input_shape, ori_h, ori_w)
+    fill = capture_border_fill(tiff_path, ori_w, ori_h)
 
     # The model states how it was normalized; anything else hands it a
     # distribution it never saw in training, silently and without error.
@@ -242,7 +263,8 @@ def run_inference(session, tiff_path: str, output_path: str, rgb_only: bool = Fa
     arr = load_and_preprocess(tiff_path, expected_h, expected_w,
                               spec=normalization_spec(session),
                               bands=bands,
-                              interpolation=resize_interpolation(session))
+                              interpolation=resize_interpolation(session),
+                              border_fill=fill)
 
     # Pad symbolic axes up to SIZE_DIVISOR so the graph's scale_factor upsample
     # is exact. Zeros are the post-Normalize mean, matching what the torch path pads with.
@@ -264,6 +286,7 @@ def run_inference(session, tiff_path: str, output_path: str, rgb_only: bool = Fa
         )[np.newaxis]
 
     pred = np.argmax(logits[0], axis=0).astype(np.uint8)
+    border = None if fill is None else ~fill.valid
 
     # What a node transmits is binary: water or not. The extra classes of the
     # four-class taxonomy (snow_ice, wet_ground) are training signal that makes
@@ -284,6 +307,9 @@ def run_inference(session, tiff_path: str, output_path: str, rgb_only: bool = Fa
         pred_vis = np.round(pred.astype(np.float32) * (255.0 / (n_classes - 1))).astype(np.uint8)
     else:
         pred_vis = pred
+    if border is not None:
+        # The filled border is mirrored image, not scene: never report water there
+        pred_vis[border] = 0
 
     Image.fromarray(pred_vis).save(output_path)
     return elapsed_ms
@@ -474,6 +500,12 @@ def parse_args():
         default="/home/pi/segformer_5band/segformer_5band_fp32.onnx",
         help="FP32 ONNX to use if INT8 model is not found",
     )
+    p.add_argument(
+        "--no-border-fill",
+        action="store_true",
+        help="Feed the model the undistortion border as black instead of filling it "
+             "(tools/undistort_border.py)",
+    )
     return p.parse_args()
 
 
@@ -543,6 +575,9 @@ def load_first_usable(candidates: list):
 
 def main():
     args = parse_args()
+    global BORDER_FILL
+    BORDER_FILL = not args.no_border_fill
+    log.info("undistortion border fill: %s", "on" if BORDER_FILL else "off (--no-border-fill)")
 
     candidates = [args.model]
     if args.fallback_fp32 and args.fallback_fp32 != args.model:
