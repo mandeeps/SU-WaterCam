@@ -25,8 +25,9 @@ What it does, and only when something differs from the repo:
 - sets gpsd DEVICES="" (quectel-gnss.service hands gpsd the port);
 - adds --no-logs-no-support to tailscaled's FLAGS: its log uploads cost ~23 KB of a
   cellular wake (docs/CELLULAR_DATA.md); from the next boot, Tailscale isn't restarted;
-- sets the cellular profile's gsm.mtu to 1420 while it is automatic (0), never over a
-  value already set: the stored profile only, used from the next bring-up (#377);
+- sets the cellular profile's gsm.mtu to 1420 while it is automatic (0), and lowers a set
+  value above 1460 to 1460 (unless --keep-cellular-mtu); any other set value is left alone.
+  The stored profile only, used from the next bring-up (#377);
 - removes units and drop-ins that releases have retired;
 - applies the Witty Pi daemon patch (tools/wittypi_patch.py);
 - enables the infrastructure units and reloads systemd; restarts lora_daemon and
@@ -469,8 +470,9 @@ class Installer:
         return name if isinstance(name, str) and name.strip() else "Quectel"
 
     def plan_cellular_mtu(self) -> None:
-        """gsm.mtu DEFAULT_CELLULAR_MTU on a profile still on automatic; a set value
-        (measured by field setup, or by hand) is never changed. Only the stored profile:
+        """gsm.mtu DEFAULT_CELLULAR_MTU on a profile still on automatic; a set value above
+        CELLULAR_MTU_CAP is lowered to it (unless --keep-cellular-mtu); any other set value
+        (measured by field setup, or by hand) is left alone. Only the stored profile:
         a link that is up keeps its MTU until the next bring-up."""
         conn = self.cellular_connection()
         target = f"NetworkManager connection {conn!r}"

@@ -7,6 +7,7 @@ import io
 import json
 import os
 import subprocess
+import time
 
 import pytest
 
@@ -431,6 +432,7 @@ def job(tmp_path, monkeypatch):
     monkeypatch.setattr(m, "STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setattr(m, "RUN_DIR", str(tmp_path / "run"))
     monkeypatch.setattr(m, "POINTER", str(tmp_path / "run" / "current"))
+    monkeypatch.setattr(m, "REMOTE_STATE", str(tmp_path / "remote_debug.json"))
     monkeypatch.setattr(m, "_root_dir", lambda path, mode=0o755: os.makedirs(path, exist_ok=True))
     d = tmp_path / "session" / "mtu_check"
     d.mkdir(parents=True)
@@ -746,6 +748,37 @@ def test_refuses_to_start_while_the_app_or_an_upload_runs_and_changes_nothing(jo
     assert not any(c[0] in ("cellular_down", "systemd-run") for c in system["calls"])
     assert system["restored"] == []                 # nothing to undo: Wi-Fi and cellular untouched
     assert "error" in _result_of()
+
+
+def test_refuses_to_start_during_a_remote_access_session_and_changes_nothing(job, system, tmp_path):
+    # The session's link isn't a cellular user: the cleanup would take cellular down under it
+    (tmp_path / "remote_debug.json").write_text(json.dumps({"active": True, "until": time.time() + 600}))
+    assert m.run_job(str(job), UNIT) == 1
+    assert ["nmcli", "device", "disconnect", "wlan0"] not in system["calls"]
+    assert not any(c[0] in ("claim", "cellular_down", "systemd-run") for c in system["calls"])
+    assert system["restored"] == []
+    assert "remote access session" in _result_of()["error"]
+
+
+@pytest.mark.parametrize("state", [{"active": True, "until": 1000.0}, {"active": False}, "{garbled", None])
+def test_an_ended_or_unreadable_session_doesnt_block_the_check(job, tmp_path, state):
+    if state is not None:
+        (tmp_path / "remote_debug.json").write_text(state if isinstance(state, str) else json.dumps(state))
+    assert m._remote_session_active() is False
+
+
+def test_restore_turns_wifi_autoconnect_back_on_before_connecting(monkeypatch):
+    # `device disconnect` turned it off; a failed connect (no known network in range) wouldn't
+    # turn it back on, and Wi-Fi would then stay off until the next boot
+    calls = []
+
+    def nm(*args, timeout=60):
+        calls.append(list(args))
+        return subprocess.CompletedProcess(args, 0, "", "")
+    monkeypatch.setattr(m, "_run", lambda argv, timeout=60: subprocess.CompletedProcess(argv, 0, "", ""))
+    m.restore("Quectel", "hotspot", nm=nm, take_down=False)
+    auto = ["device", "set", "wlan0", "autoconnect", "yes"]
+    assert auto in calls and calls.index(auto) < calls.index(["device", "connect", "wlan0"])
 
 
 def test_a_refused_job_leaves_the_running_jobs_pointer(job, system, monkeypatch):

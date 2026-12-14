@@ -110,6 +110,9 @@ POINTER = os.path.join(RUN_DIR, "current")
 UNIT_RE = re.compile(r"^field-setup-mtu-[0-9a-z-]{1,40}$")
 CELLULAR_IFACE = "wwan0"
 WIFI_IFACE = "wlan0"
+#: The remote access session's state (tools/remote_debug.py): no check while one is on, since the
+#: cleanup takes cellular down under a session that still counts on it (#430 final review)
+REMOTE_STATE = os.path.join(_REPO, "data", "remote_debug.json")
 
 # Outcomes of one size
 PASS, FAIL, UNTESTED, ERROR = "pass", "fail", "untested", "error"
@@ -763,6 +766,16 @@ def safety_timer_argv(unit: str, conn: str, setup: str, python: str, script: str
             python, script, "restore", conn, setup]
 
 
+def _remote_session_active() -> bool:
+    """A remote access session is on and not past its end (as last_downlink_check reads it)."""
+    try:
+        from tools.remote_debug import session_in_force
+        with open(REMOTE_STATE) as f:
+            return session_in_force(json.load(f))
+    except (OSError, ValueError):
+        return False
+
+
 def restore(conn: str, setup: str, nm: Callable[..., subprocess.CompletedProcess] = None,
             take_down: bool = True) -> Dict[str, Any]:
     """Cellular down (USB released) unless take_down is False (the job's own cleanup has
@@ -777,6 +790,10 @@ def restore(conn: str, setup: str, nm: Callable[..., subprocess.CompletedProcess
             out["cellular_down"] = True
         except Exception as e:  # noqa: BLE001 - reported; Wi-Fi still comes back
             out["cellular_down"] = f"failed: {e}"
+    # `device disconnect` (the job's start) also turns the device's autoconnect off, and only
+    # a connect that succeeds turns it back on: set it, so Wi-Fi rejoins by itself later if no
+    # known network is in range now (#430 final review)
+    nm("device", "set", WIFI_IFACE, "autoconnect", "yes", timeout=30)
     nm("device", "connect", WIFI_IFACE, timeout=60)
     restored = False
     for _ in range(3):
@@ -836,6 +853,12 @@ def run_job(job: str, unit: str, probe_factory: Callable[[Any], Probe] = SystemP
         time.sleep(3)                       # let the interactive session print its notice
         if _systemctl_active("ticktalk"):
             res["error"] = "the app (ticktalk) is running: put the unit on hold first"
+            return 1
+        if _remote_session_active():
+            # The session's link isn't a cellular user, so the cleanup would take cellular down
+            # under it: a cellular-only unit would be unreachable until the session ends
+            res["error"] = ("a remote access session is on: end it (tools/remote_debug.py stop, or "
+                            "End remote debug on the dashboard) or wait until it ends, then repeat")
             return 1
         claim = claim_cellular()
         if claim is None:
