@@ -192,6 +192,78 @@ def test_fill_failure_never_breaks_inference(tmp_path, monkeypatch):
     assert (cv2.imread(out, cv2.IMREAD_GRAYSCALE) == 255).all()
 
 
+def test_failure_inside_the_fill_segments_without_it(tmp_path, monkeypatch):
+    """A fill that raises while being applied (e.g. a dtype cv2.remap rejects)
+    must not fail the inference, and the mask must not be cleared either."""
+    tiff, cal = _capture(tmp_path)
+    monkeypatch.setattr(ub, "default_calibration_path", lambda: cal)
+    monkeypatch.setattr(daemon, "BORDER_FILL", True)
+
+    def boom(self, img, band_names=None):
+        raise RuntimeError("remap rejected the dtype")
+    monkeypatch.setattr(ub.BorderFill, "apply", boom)
+    _write_tiff(tiff, _undistort(_photo()))
+    out = str(tmp_path / "mask.png")
+    daemon.run_inference(_AllWater(), tiff, out)
+    assert (cv2.imread(out, cv2.IMREAD_GRAYSCALE) == 255).all()
+
+
+def test_apply_leaves_the_thermal_band_alone():
+    fill = ub.build_fill(K, D, _new_k(), (W, H), (W, H))
+    black = _undistort(_photo())
+    thermal = (np.arange(W, dtype=np.uint8)[None, :] * np.ones((H, 1), np.uint8))[None]
+    img = np.concatenate([black, thermal])
+    out = fill.apply(img, ["red", "green", "blue", "thermal"])
+    np.testing.assert_array_equal(out[3], img[3])
+    assert (out[:3, ~fill.valid] != img[:3, ~fill.valid]).any()
+    with pytest.raises(ValueError):
+        fill.apply(img, ["red", "green"])
+
+
+class _FiveBand(_AllWater):
+    def get_inputs(self):
+        return [type("I", (), {"name": "x", "shape": [1, 5, H, W]})()]
+
+    def get_modelmeta(self):
+        return type("M", (), {"custom_metadata_map": {"bands": "red,green,blue,thermal,nir"}})()
+
+
+def test_daemon_keeps_registered_thermal_in_the_border(tmp_path, monkeypatch):
+    """Thermal is registered, not undistorted: it has real values in the border."""
+    import rasterio
+    tiff, cal = _capture(tmp_path)
+    monkeypatch.setattr(ub, "default_calibration_path", lambda: cal)
+    optical = _undistort(_photo())
+    thermal = (40 + np.arange(W)[None, :] * 150 // W + np.zeros((H, 1), int)).astype(np.uint8)[None]
+    bands = np.concatenate([optical, thermal, optical[:1]])
+    with rasterio.open(tiff, "w", driver="GTiff", height=H, width=W, count=5, dtype="uint8") as dst:
+        dst.write(bands)
+        dst.update_tags(BAND_ORDER="red,green,blue,thermal,nir")
+    seen = {}
+    for flag in (False, True):
+        monkeypatch.setattr(daemon, "BORDER_FILL", flag)
+        sess = _FiveBand()
+        daemon.run_inference(sess, tiff, str(tmp_path / f"m{flag}.png"))
+        seen[flag] = sess.seen[0]
+    valid = ub.fill_for_capture(tiff, (W, H), calibration_path=cal).valid
+    np.testing.assert_array_equal(seen[True][3], seen[False][3])          # thermal untouched
+    assert not np.allclose(seen[True][0][~valid], seen[False][0][~valid])  # optical filled
+    assert not np.allclose(seen[True][4][~valid], seen[False][4][~valid])  # NIR filled
+
+
+def test_main_applies_the_no_border_fill_flag(tmp_path, monkeypatch):
+    for argv, expected in ((["--no-border-fill"], False), ([], True)):
+        monkeypatch.setattr(sys, "argv", ["segformer_daemon.py", "--model", "m.onnx", "--rgb-model", "",
+                                          "--socket", str(tmp_path / "s.sock")] + argv)
+        monkeypatch.setattr(daemon, "BORDER_FILL", not expected)
+        monkeypatch.setattr(daemon, "load_first_usable", lambda c: ("m.onnx", object()))
+        monkeypatch.setattr(daemon, "model_metadata", lambda s: {})
+        monkeypatch.setattr(daemon, "record_model", lambda *a, **k: None)
+        monkeypatch.setattr(daemon, "serve", lambda *a, **k: None)
+        daemon.main()
+        assert daemon.BORDER_FILL is expected
+
+
 def test_cli_flag_turns_fill_off(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["segformer_daemon.py", "--no-border-fill"])
     assert daemon.parse_args().no_border_fill is True

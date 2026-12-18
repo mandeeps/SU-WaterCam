@@ -36,6 +36,8 @@ METADATA_NAME = "coregistration_metadata.json"
 #: Largest difference (pixels, full-resolution frame) between the recorded
 #: undistorted camera matrix and the one rebuilt from the calibration.
 MATRIX_TOLERANCE_PX = 0.5
+#: Bands coreg_multiple does not undistort; the fill leaves them unchanged.
+NOT_UNDISTORTED = frozenset({"thermal"})
 
 
 def default_calibration_path() -> str:
@@ -60,14 +62,24 @@ class BorderFill:
         self.map_x, self.map_y, self.valid = map_x, map_y, valid
         self.clean, self.near_y, self.near_x = clean, near_y, near_x
 
-    def apply(self, img: np.ndarray) -> np.ndarray:
-        """Fill the border of a (bands, H, W) array. Clean image pixels are unchanged."""
+    def apply(self, img: np.ndarray, band_names=None) -> np.ndarray:
+        """Fill the border of a (bands, H, W) array. Clean image pixels are unchanged.
+
+        `band_names` (one per band, None where unknown): bands in NOT_UNDISTORTED
+        are left as they are. The thermal band is the Lepton frame resampled by
+        registration, not undistorted, so it holds real values in the border.
+        """
         out = img.copy()
         border = ~self.valid
         edge = self.valid & ~self.clean
         work = img.copy()
         work[:, ~self.clean] = img[:, self.near_y, self.near_x]
+        names = list(band_names) if band_names is not None else [None] * img.shape[0]
+        if len(names) != img.shape[0]:
+            raise ValueError(f"{len(names)} band names for {img.shape[0]} bands")
         for b in range(img.shape[0]):
+            if names[b] in NOT_UNDISTORTED:
+                continue
             filled = cv2.remap(work[b], self.map_x, self.map_y, cv2.INTER_LINEAR,
                                borderMode=cv2.BORDER_REFLECT)
             out[b][border] = filled[border]

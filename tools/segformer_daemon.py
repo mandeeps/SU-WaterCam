@@ -123,16 +123,22 @@ def load_session(model_path: str):
 
 def load_and_preprocess(tiff_path: str, expected_h: int, expected_w: int,
                         spec: dict | None = None, bands: list | None = None,
-                        interpolation: str = "area", border_fill=None) -> np.ndarray:
+                        interpolation: str = "area", border_fill=None,
+                        band_names: list | None = None) -> np.ndarray:
     """`bands`: 0-based TIFF bands to read, in model order; None reads them all.
-    `border_fill`: an undistort_border.BorderFill applied before resizing, or None."""
+    `border_fill`: an undistort_border.BorderFill applied before resizing, or None;
+    `band_names` are the names of the bands read, for it. A failing fill raises
+    BorderFillFailed so the caller can segment without it."""
     import rasterio
 
     with rasterio.open(tiff_path) as src:
         # (bands, H, W); preprocess_bands handles float32 conversion
         img = src.read() if bands is None else src.read([b + 1 for b in bands])
     if border_fill is not None:
-        img = border_fill.apply(img)
+        try:
+            img = border_fill.apply(img, band_names)
+        except Exception as e:              # noqa: BLE001 - caller falls back to no fill
+            raise BorderFillFailed(str(e)) from e
 
     return preprocess_bands(img, expected_h, expected_w, spec=spec, interpolation=interpolation)
 
@@ -188,6 +194,10 @@ def input_geometry(input_shape, ori_h: int, ori_w: int) -> tuple[int, int, int, 
 #: The last band-order complaint, so a per-frame check does not fill the log
 #: with the same line every wake cycle.
 _band_warning = [""]
+
+
+class BorderFillFailed(RuntimeError):
+    """The undistortion-border fill raised; segment the capture without it."""
 
 
 #: Fill the undistortion border of the model input (tools/undistort_border.py).
@@ -256,15 +266,24 @@ def run_inference(session, tiff_path: str, output_path: str, rgb_only: bool = Fa
     # distorts the georeferencing, silently and without error.
     expected_h, expected_w, pad_h, pad_w = input_geometry(input_shape, ori_h, ori_w)
     fill = capture_border_fill(tiff_path, ori_w, ori_h)
+    try:
+        order = tiff_band_order(descriptions, tiff_tags)
+        read_names = order if bands is None else [order[b] for b in bands]
+    except Exception:                       # noqa: BLE001 - names only steer the fill
+        read_names = None
 
     # The model states how it was normalized; anything else hands it a
     # distribution it never saw in training, silently and without error.
     # An RGB model reads its three bands out of the five-band TIFF by name.
-    arr = load_and_preprocess(tiff_path, expected_h, expected_w,
-                              spec=normalization_spec(session),
-                              bands=bands,
-                              interpolation=resize_interpolation(session),
-                              border_fill=fill)
+    load = dict(spec=normalization_spec(session), bands=bands,
+                interpolation=resize_interpolation(session))
+    try:
+        arr = load_and_preprocess(tiff_path, expected_h, expected_w,
+                                  border_fill=fill, band_names=read_names, **load)
+    except BorderFillFailed as e:
+        log.warning("border fill failed, segmenting without it: %s", e)
+        fill = None
+        arr = load_and_preprocess(tiff_path, expected_h, expected_w, **load)
 
     # Pad symbolic axes up to SIZE_DIVISOR so the graph's scale_factor upsample
     # is exact. Zeros are the post-Normalize mean, matching what the torch path pads with.
