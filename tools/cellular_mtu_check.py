@@ -86,6 +86,13 @@ SERVER_WAIT_S = 60
 RECONNECT_S = 30
 #: What Probe.reconnect returns
 RECONNECTED, RESTART_FAILED, NOT_RUNNING = "running", "restart failed", "not running"
+#: When no relay connection shows in `ss` (or it shows no advmss) after Tailscale is
+#: back, look this many times in all, this far apart, before calling the try untested
+#: (005, 2026-12-20: "advmss not found" on 4 of ~12 tries; no restart, no data)
+RELAY_LOOKUPS, RELAY_LOOKUP_WAIT_S = 3, 2.0
+#: Tries at setting up the confirm (the sweep gives an untested or failed size a second
+#: try too), and the time one try may take (reconnect, server wait, lookups)
+CONFIRM_SETUP_TRIES, CONFIRM_SETUP_S = 2, 120
 #: How long the job waits for the operator's confirm at the chosen size
 CONFIRM_WINDOW_S = 300
 #: Wi-Fi comes back by itself this long after the job starts (the safety timer) ...
@@ -392,6 +399,33 @@ class Probe:
     def relay_conn(self, relay: str) -> Optional[Dict[str, Any]]: raise NotImplementedError
     def transfer(self) -> Transfer: raise NotImplementedError
 
+    def relay_lookup(self) -> Optional[Dict[str, Any]]:
+        """What the last relay_conn saw (addresses and port-443 connections), or None."""
+        return None
+
+    def pause(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+
+def find_relay_conn(probe: Probe, relay: str) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """The relay connection and, when it wasn't found, what the lookups saw. Looks
+    again (RELAY_LOOKUPS in all) only while no connection with an advmss shows: a
+    connection that announced another size is a verdict, not a slow start."""
+    conn: Optional[Dict[str, Any]] = None
+    seen: List[Dict[str, Any]] = []
+    for n in range(RELAY_LOOKUPS):
+        if n:
+            probe.pause(RELAY_LOOKUP_WAIT_S)
+        conn = probe.relay_conn(relay)
+        if conn and conn.get("advmss") is not None:
+            break
+        look = probe.relay_lookup()
+        if look is not None:
+            seen.append(look)
+    if conn and conn.get("advmss") is not None:
+        return conn, ({"misses": len(seen), "lookups": seen} if seen else None)
+    return conn, {"misses": RELAY_LOOKUPS, "lookups": seen}
+
 
 def check_size(probe: Probe, size: int) -> Dict[str, Any]:
     """One try at one size: its record, with outcome PASS, FAIL (the transfer stalled
@@ -417,8 +451,10 @@ def check_size(probe: Probe, size: int) -> Dict[str, Any]:
     if not path or not path["relayed"]:
         return {**rec, "outcome": UNTESTED, "reason": "the path to the server is direct, not through a relay"
                 if path else "the server isn't in Tailscale's peer list", "direct": bool(path)}
-    conn = probe.relay_conn(path["relay"])
+    conn, lookup = find_relay_conn(probe, path["relay"])
     rec["conn"] = conn
+    if lookup:
+        rec["relay_lookup"] = lookup
     if not announced(conn, size):
         return {**rec, "outcome": UNTESTED, "reason": "Tailscale's relay connection didn't take this size",
                 "detail": f"advmss {(conn or {}).get('advmss', 'not found')}, expected "
@@ -721,9 +757,18 @@ class SystemProbe(Probe):
         try:
             derp = json.loads(_run(["tailscale", "debug", "derp-map"], timeout=20).stdout or "{}")
         except ValueError:
+            self._last_lookup = {"at": _now(), "relay": relay, "error": "the relay map couldn't be read"}
             return None
         ss = _run(["sudo", "-n", "ss", "-tin", "state", "established", "( dport = :443 )"], timeout=15).stdout
-        return relay_connection(parse_ss(ss or ""), link_addresses(self.iface), derp_addresses(derp, relay))
+        conns, local, relays = parse_ss(ss or ""), link_addresses(self.iface), derp_addresses(derp, relay)
+        # Kept for the record of a try that finds no relay connection (relay_lookup)
+        self._last_lookup = {"at": _now(), "link_addrs": local, "relay": relay, "relay_addrs": relays,
+                             "port_443": [{k: c.get(k) for k in ("local", "local_port", "remote", "advmss")}
+                                          for c in conns][:20]}
+        return relay_connection(conns, local, relays)
+
+    def relay_lookup(self) -> Optional[Dict[str, Any]]:
+        return getattr(self, "_last_lookup", None)
 
     def transfer(self) -> Transfer:
         return bulk_transfer(self.tx._session, self.tx.server_url, self.tx.device_id, self.tx._auth_headers())
@@ -908,7 +953,7 @@ def run_job(job: str, unit: str, probe_factory: Callable[[Any], Probe] = SystemP
         res["sweep"] = {"best": sw.best, "complete": sw.complete, "stop": sw.stop, "direct": sw.direct,
                         "records": sw.records}
         if sw.best and sw.complete:
-            rec = check_size_setup_only(probe, sw.best)
+            rec = check_size_setup_only(probe, sw.best, time_left=lambda: timer_end - clock())
             res["confirm_setup"] = rec
             window = min(CONFIRM_WINDOW_S, timer_end - CONFIRM_MARGIN_S - clock())
             if rec.get("outcome") != PASS:
@@ -960,9 +1005,7 @@ def run_job(job: str, unit: str, probe_factory: Callable[[Any], Probe] = SystemP
         _write_json(os.path.join(out, "result.json"), res)
 
 
-def check_size_setup_only(probe: Probe, size: int) -> Dict[str, Any]:
-    """Put the link back at the chosen size for the confirm: set it, reopen the
-    relay connection, and check it announced the size. No transfer."""
+def _setup_try(probe: Probe, size: int) -> Dict[str, Any]:
     if not probe.set_mtu(size) or probe.reconnect() != RECONNECTED:
         return {"outcome": ERROR, "reason": f"couldn't set {size}"}
     if not probe.wait_server(SERVER_WAIT_S):
@@ -970,10 +1013,37 @@ def check_size_setup_only(probe: Probe, size: int) -> Dict[str, Any]:
     if probe.default_iface() != CELLULAR_IFACE:
         return {"outcome": UNTESTED, "reason": "the default route isn't cellular"}
     path = probe.server_path()
-    conn = probe.relay_conn(path["relay"]) if path and path.get("relay") else None
+    if not path or not path.get("relay"):
+        return {"outcome": UNTESTED, "reason": "the path to the server isn't through a relay"}
+    conn, lookup = find_relay_conn(probe, path["relay"])
+    rec: Dict[str, Any] = {"conn": conn}
+    if lookup:
+        rec["relay_lookup"] = lookup
     if not announced(conn, size):
-        return {"outcome": UNTESTED, "reason": "Tailscale's relay connection didn't take the size"}
-    return {"outcome": PASS, "conn": conn}
+        return {**rec, "outcome": UNTESTED, "reason": "Tailscale's relay connection didn't take the size"}
+    return {**rec, "outcome": PASS}
+
+
+def check_size_setup_only(probe: Probe, size: int, time_left: Optional[Callable[[], float]] = None
+                          ) -> Dict[str, Any]:
+    """Put the link back at the chosen size for the confirm: set it, reopen the
+    relay connection, and check it announced the size. No transfer. An untested or
+    failed try gets a second one (as in the sweep) while time_left() still holds
+    another try and the shortest confirm; an error doesn't."""
+    tries: List[Dict[str, Any]] = []
+    for attempt in range(1, CONFIRM_SETUP_TRIES + 1):
+        if attempt > 1 and time_left is not None and \
+                time_left() < CONFIRM_SETUP_S + CONFIRM_MIN_S + CONFIRM_MARGIN_S:
+            break
+        rec = _setup_try(probe, size)
+        rec["attempt"] = attempt
+        tries.append(rec)
+        if rec["outcome"] in (PASS, ERROR):
+            break
+    out = dict(tries[-1])
+    if len(tries) > 1:
+        out["tries"] = tries[:-1]
+    return out
 
 
 def wait_confirm(folder: str, want_hash: str, window_s: float = CONFIRM_WINDOW_S,

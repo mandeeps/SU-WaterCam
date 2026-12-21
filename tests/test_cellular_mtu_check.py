@@ -23,6 +23,7 @@ class FakeProbe(m.Probe):
     def __init__(self, limit=1430, script=None, local="10.0.0.2"):
         self.limit, self.script, self.local = limit, dict(script or {}), local
         self.size, self.sets, self.reconnects = None, [], 0
+        self.pauses, self.lookups = [], 0
 
     def _next(self):
         s = self.script.get(self.size)
@@ -32,6 +33,7 @@ class FakeProbe(m.Probe):
         self.size = size
         self.sets.append(size)
         self.current = self._next()
+        self.lookups = 0
         return True
 
     def reconnect(self):
@@ -53,13 +55,23 @@ class FakeProbe(m.Probe):
         return {"relayed": not direct, "relay": "nyc", "cur_addr": "1.2.3.4:41641" if direct else ""}
 
     def relay_conn(self, relay):
+        # "noconn": no relay connection on any lookup; "late": none on the first lookup only
+        self.lookups += 1
+        if self.current == "noconn" or (self.current == "late" and self.lookups == 1):
+            return None
         adv = self.size - 52 + (1 if self.current == "advmss" else 0)
         return {"local": self.local, "remote": "199.38.181.103", "remote_port": 443, "advmss": adv, "ts": True}
+
+    def relay_lookup(self):
+        return {"lookup": self.lookups, "port_443": []}
+
+    def pause(self, seconds):
+        self.pauses.append(seconds)
 
     def transfer(self):
         if self.current == "http":
             return m.Transfer(False, "upload refused: HTTP 429", http_error=True)
-        ok = self.current == "pass" or (self.current is None and self.size <= self.limit)
+        ok = self.current == "pass" or (self.current in (None, "late") and self.size <= self.limit)
         return m.Transfer(ok, "" if ok else "download stalled")
 
 
@@ -104,6 +116,55 @@ def test_the_confirm_setup_needs_tailscale_running():
     p = FakeProbe(limit=1460, script={1430: ["slow"]})
     assert m.check_size_setup_only(p, 1430)["outcome"] == m.ERROR
     assert m.check_size_setup_only(FakeProbe(limit=1460), 1430)["outcome"] == m.PASS
+
+
+def test_a_relay_connection_that_shows_late_is_looked_for_again():
+    """005, 2026-12-20: "advmss not found" on 4 of ~12 tries; look again before calling it untested."""
+    p = FakeProbe(limit=1460, script={1400: ["late"]})
+    s = m.sweep(p)
+    rec = [r for r in s.records if r["size"] == 1400]
+    assert len(rec) == 1 and rec[0]["outcome"] == m.PASS
+    assert rec[0]["relay_lookup"]["misses"] == 1 and len(rec[0]["relay_lookup"]["lookups"]) == 1
+    assert p.pauses == [m.RELAY_LOOKUP_WAIT_S]
+    assert p.reconnects == len(s.records)            # looking again restarts nothing
+
+
+def test_no_relay_connection_after_every_lookup_is_untested_with_what_was_seen():
+    p = FakeProbe(limit=1460)
+    p.script = {1400: ["noconn"]}
+    rec = m.check_size(p, 1400)
+    assert rec["outcome"] == m.UNTESTED and "advmss not found" in rec["detail"]
+    assert rec["relay_lookup"]["misses"] == m.RELAY_LOOKUPS
+    assert len(rec["relay_lookup"]["lookups"]) == m.RELAY_LOOKUPS
+    assert p.pauses == [m.RELAY_LOOKUP_WAIT_S] * (m.RELAY_LOOKUPS - 1)
+
+
+def test_a_connection_with_another_size_is_not_looked_for_again():
+    p = FakeProbe(limit=1460, script={1400: ["advmss"]})
+    rec = m.check_size(p, 1400)
+    assert rec["outcome"] == m.UNTESTED and p.pauses == [] and "relay_lookup" not in rec
+
+
+def test_the_confirm_setup_gets_a_second_try():
+    """005, 2026-12-20: the one setup try at 1430 found no relay connection, so no confirm was offered."""
+    p = FakeProbe(limit=1460, script={1430: ["noconn"]})
+    rec = m.check_size_setup_only(p, 1430, time_left=lambda: 600)
+    assert rec["outcome"] == m.PASS and rec["attempt"] == 2
+    assert rec["tries"][0]["outcome"] == m.UNTESTED and rec["tries"][0]["relay_lookup"]["misses"] == m.RELAY_LOOKUPS
+    assert p.reconnects == 2
+    p = FakeProbe(limit=1460, script={1430: ["noconn", "noconn"]})
+    rec = m.check_size_setup_only(p, 1430, time_left=lambda: 600)
+    assert rec["outcome"] == m.UNTESTED and rec["attempt"] == 2 and p.reconnects == 2
+
+
+def test_the_confirm_setup_skips_the_second_try_without_time_for_it_or_after_an_error():
+    p = FakeProbe(limit=1460, script={1430: ["noconn"]})
+    short = m.CONFIRM_SETUP_S + m.CONFIRM_MIN_S + m.CONFIRM_MARGIN_S - 1
+    rec = m.check_size_setup_only(p, 1430, time_left=lambda: short)
+    assert rec["outcome"] == m.UNTESTED and rec["attempt"] == 1 and "tries" not in rec and p.reconnects == 1
+    p = FakeProbe(limit=1460, script={1430: ["slow"]})
+    rec = m.check_size_setup_only(p, 1430, time_left=lambda: 600)
+    assert rec["outcome"] == m.ERROR and rec["attempt"] == 1 and p.reconnects == 1
 
 
 def test_a_single_failure_gets_a_second_try():
@@ -837,6 +898,16 @@ def _full_run(job, system, monkeypatch, probe, clock=None, wait=None):
     kw = {"clock": clock} if clock else {}
     rc = m.run_job(str(job), UNIT, probe_factory=lambda tx: probe, **kw)
     return rc, got
+
+
+def test_a_full_run_offers_the_confirm_after_a_setup_try_that_missed(job, system, monkeypatch):
+    # the sweep's try at 1420 passes; the first confirm setup finds no relay connection, the second does
+    probe = FakeProbe(limit=1420, script={1420: ["pass", "noconn"]})
+    rc, got = _full_run(job, system, monkeypatch, probe)
+    res = _result_of()
+    assert rc == 0 and res["sweep"]["best"] == 1420
+    assert res["confirm_setup"]["outcome"] == m.PASS and res["confirm_setup"]["attempt"] == 2
+    assert res["confirm"]["ok"] and got["window_s"] == m.CONFIRM_WINDOW_S
 
 
 def test_a_full_run_sweeps_and_waits_for_the_confirm(job, system, monkeypatch):
