@@ -124,7 +124,7 @@ def test_model_hash_is_recorded_after_the_socket_is_serving(tmp_path, monkeypatc
     events = []
     monkeypatch.setattr(daemon, "parse_args", lambda: type("A", (), {
         "model": "m.onnx", "fallback_fp32": None, "rgb_model": "",
-        "socket": str(tmp_path / "s.sock")})())
+        "socket": str(tmp_path / "s.sock"), "no_border_fill": False})())
     monkeypatch.setattr(daemon, "load_first_usable", lambda c: ("m.onnx", object()))
     monkeypatch.setattr(daemon, "model_metadata", lambda s: {})
     done = daemon.threading.Event()
