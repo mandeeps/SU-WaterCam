@@ -147,6 +147,14 @@ def test_proc_gone_counts_a_process_reaped_mid_read_as_gone():
         assert _proc_gone(12345) is True
 
 
+def test_every_proc_poll_in_this_file_uses_proc_gone():
+    # Both stream_videos tests once had their own copy of this helper; only
+    # one got the ProcessLookupError fix at first. Keep a single reader.
+    src = Path(__file__).read_text()
+    needle = 'open(f"/proc/{pid}' + '/stat")'  # split so this line doesn't match
+    assert src.count(needle) == 1
+
+
 def _run_video_sh(tmp_path, tools, *args):
     """Run tools/video.sh with only the named stub camera tools on PATH."""
     import shutil
@@ -211,15 +219,8 @@ def test_stream_videos_stops_its_background_servers(tmp_path):
     if not pidfile.exists():
         return  # started, then stopped by the trap before it wrote its pid
     pid = int(pidfile.read_text())
-
-    def gone():
-        try:
-            with open(f"/proc/{pid}/stat") as f:
-                return f.read().rsplit(")", 1)[1].split()[0] == "Z"  # killed, not yet reaped
-        except FileNotFoundError:
-            return True
     for _ in range(30):
-        if gone():
+        if _proc_gone(pid):
             return
         time.sleep(0.1)
     os.kill(pid, signal.SIGKILL)
