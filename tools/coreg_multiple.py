@@ -107,6 +107,14 @@ class CoregistrationConfig:
     BAND_ORDER = ("red", "green", "blue", "thermal", "nir")
     LEGACY_BAND_ORDER = ("blue", "green", "red", "thermal", "nir")
 
+    #: Lossless compression for both five-band TIFFs (issue #439). Deflate with
+    #: horizontal predictor 2 measured 53.7% of the uncompressed size for
+    #: final_5_band.tiff and 53.8% of the plain-LZW size for
+    #: color_preserved_5_band.tiff on archived captures. Plain LZW made
+    #: final_5_band larger (104%). Every reader goes through rasterio/GDAL,
+    #: which decodes this.
+    TIFF_COMPRESSION = {"compress": "deflate", "predictor": 2}
+
 config = CoregistrationConfig()
 
 
@@ -780,7 +788,7 @@ def save_multiband_tiff(image_data: np.ndarray, output_path: str, transform_para
     written, so it now states its own band order.
     """
     transform = from_origin(*transform_params)
-    with rasterio.open(output_path, "w", driver="GTiff", height=image_data.shape[1], width=image_data.shape[2], count=image_data.shape[0], dtype=image_data.dtype, transform=transform) as dst:
+    with rasterio.open(output_path, "w", driver="GTiff", height=image_data.shape[1], width=image_data.shape[2], count=image_data.shape[0], dtype=image_data.dtype, transform=transform, **config.TIFF_COMPRESSION) as dst:
         dst.write(image_data)
         if image_data.shape[0] == len(config.LEGACY_BAND_ORDER):
             for i, name in enumerate(config.LEGACY_BAND_ORDER, 1):
@@ -805,7 +813,7 @@ def save_color_preserved_tiff(rgb_data: np.ndarray, thermal_data: np.ndarray, ni
     # R,G,B — the "color preserved" in the name. Must stay in step with
     # config.BAND_ORDER.
     stacked_data = np.stack([rgb_uint8[:, :, 2], rgb_uint8[:, :, 1], rgb_uint8[:, :, 0], thermal_uint8, nir_uint8], axis=0)
-    with rasterio.open(output_path, "w", driver="GTiff", height=stacked_data.shape[1], width=stacked_data.shape[2], count=stacked_data.shape[0], dtype=stacked_data.dtype, transform=transform, photometric="rgb", compress="lzw") as dst:
+    with rasterio.open(output_path, "w", driver="GTiff", height=stacked_data.shape[1], width=stacked_data.shape[2], count=stacked_data.shape[0], dtype=stacked_data.dtype, transform=transform, photometric="rgb", **config.TIFF_COMPRESSION) as dst:
         dst.write(stacked_data)
         for i, name in enumerate(config.BAND_ORDER, 1):
             dst.set_band_description(i, _BAND_DESCRIPTIONS[name])
