@@ -16,7 +16,8 @@ How (decided 2026-12-09; documentation CELLULAR_MTU.md):
 2. The sweep: for each size in MTU_CHECK_SIZES, smallest first, set wwan0's MTU,
    restart tailscaled so the relay connection is opened again at that size (a TCP
    connection keeps the MSS it announced when it opened; `tailscale debug rebind`
-   keeps the old one), check with `ss` that it announced the size's MSS, check
+   keeps the old one), check with `ss` that it announced the size's MSS (the
+   connection to the server's relay region or this unit's home region), check
    the path to the server is relayed, then send and fetch MTU_CHECK_BYTES through
    the API (POST/GET /ip/devices/{id}/mtu-check). A size passes only if both
    transfers finish. A failing size gets one more try (a try that couldn't test
@@ -272,11 +273,24 @@ def parse_ss(text: str) -> List[Dict[str, Any]]:
     return [c for c in conns if c]
 
 
+def home_relay(status: Dict[str, Any]) -> str:
+    """This unit's own home relay region code (`tailscale status --json` Self.Relay), or ""."""
+    return str((status.get("Self") or {}).get("Relay") or "")
+
+
+def relay_regions(server_relay: str, home: str) -> List[str]:
+    """The relay regions whose connection counts: the server's, and this unit's own home
+    region. Tailscale may carry the traffic over either (005, 2026-12-20: server nyc,
+    home iad; the connection that announced the size went to iad, so a lookup of nyc
+    alone found nothing). Both are opened over the link after the restart at the size."""
+    return [r for i, r in enumerate((server_relay, home)) if r and r not in (server_relay, home)[:i]]
+
+
 def relay_connection(conns: List[Dict[str, Any]], local_addrs: List[str], relay_addrs: List[str]
                      ) -> Optional[Dict[str, Any]]:
     """The relay connection Tailscale uses over the cellular link: from one of the
     link's own addresses (ss doesn't show the interface) to one of the relay
-    region's nodes, on port 443."""
+    regions' nodes (relay_regions), on port 443."""
     for c in conns:
         if c.get("remote_port") == 443 and c.get("local") in local_addrs and c.get("remote") in relay_addrs:
             return c
@@ -759,13 +773,24 @@ class SystemProbe(Probe):
         except ValueError:
             self._last_lookup = {"at": _now(), "relay": relay, "error": "the relay map couldn't be read"}
             return None
+        try:
+            home = home_relay(_tailscale_status())
+        except ValueError:
+            home = ""
+        regions = relay_regions(relay, home)
+        by_region = {r: derp_addresses(derp, r) for r in regions}
+        relays = [a for r in regions for a in by_region[r]]
         ss = _run(["sudo", "-n", "ss", "-tin", "state", "established", "( dport = :443 )"], timeout=15).stdout
-        conns, local, relays = parse_ss(ss or ""), link_addresses(self.iface), derp_addresses(derp, relay)
+        conns, local = parse_ss(ss or ""), link_addresses(self.iface)
         # Kept for the record of a try that finds no relay connection (relay_lookup)
-        self._last_lookup = {"at": _now(), "link_addrs": local, "relay": relay, "relay_addrs": relays,
+        self._last_lookup = {"at": _now(), "link_addrs": local, "relay": relay, "home_relay": home,
+                             "relay_addrs": relays,
                              "port_443": [{k: c.get(k) for k in ("local", "local_port", "remote", "advmss")}
                                           for c in conns][:20]}
-        return relay_connection(conns, local, relays)
+        conn = relay_connection(conns, local, relays)
+        if conn:
+            conn = {**conn, "region": next((r for r in regions if conn.get("remote") in by_region[r]), "")}
+        return conn
 
     def relay_lookup(self) -> Optional[Dict[str, Any]]:
         return getattr(self, "_last_lookup", None)
