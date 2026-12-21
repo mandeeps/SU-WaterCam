@@ -311,6 +311,56 @@ def test_peer_path_relayed_direct_and_peer_relay():
     assert m.peer_path(STATUS, m.ip_matcher("100.7.7.7")) is None
 
 
+def test_relay_regions_are_the_servers_and_the_units_home():
+    assert m.relay_regions("nyc", "iad") == ["nyc", "iad"]
+    assert m.relay_regions("nyc", "nyc") == ["nyc"]
+    assert m.relay_regions("nyc", "") == ["nyc"]
+    assert m.home_relay({"Self": {"Relay": "iad"}}) == "iad" and m.home_relay({}) == ""
+
+
+# 005, 2026-12-20 at 1420: the server's relay is nyc, the unit's home relay is iad, and the
+# only port-443 connection from the link went to an iad node with the size's MSS
+DERP_1220 = {"Regions": {
+    "1": {"RegionCode": "nyc", "Nodes": [{"IPv4": "199.38.181.103", "IPv6": "2607:f740:f::e19"}]},
+    "27": {"RegionCode": "iad", "Nodes": [{"IPv4": "178.156.152.106"}, {"IPv4": "178.156.152.91"}]}}}
+SS_1220 = ("ESTAB 0 0 10.145.60.217:56058 178.156.152.106:443\n"
+           "\t cubic wscale:7,7 rto:204 mss:1368 pmtu:1420 rcvmss:1368 advmss:1368 cwnd:10\n")
+
+
+def _probe_with(monkeypatch, home, ss=SS_1220):
+    def fake_run(argv, timeout=60):
+        out = ""
+        if argv[:3] == ["tailscale", "debug", "derp-map"]:
+            out = json.dumps(DERP_1220)
+        elif argv[:2] == ["tailscale", "status"]:
+            out = json.dumps({"Self": {"Relay": home}, "Peer": {}})
+        elif "ss" in argv:
+            out = ss
+        elif argv[:2] == ["ip", "-o"]:
+            out = "5: wwan0    inet 10.145.60.217/30 scope global wwan0\n"
+        return subprocess.CompletedProcess(argv, 0, out, "")
+    monkeypatch.setattr(m, "_run", fake_run)
+
+    class Tx:
+        server_url = "http://server.example.ts.net:8000"
+    return m.SystemProbe(Tx())
+
+
+def test_the_relay_connection_to_the_units_home_region_counts(monkeypatch):
+    p = _probe_with(monkeypatch, home="iad")
+    conn = p.relay_conn("nyc")
+    assert conn["remote"] == "178.156.152.106" and conn["region"] == "iad" and m.announced(conn, 1420)
+    assert p.relay_lookup()["home_relay"] == "iad"
+
+
+def test_a_connection_outside_both_regions_still_doesnt_count(monkeypatch):
+    p = _probe_with(monkeypatch, home="nyc")                  # home is nyc too: iad isn't looked at
+    assert p.relay_conn("nyc") is None
+    look = p.relay_lookup()
+    assert look["home_relay"] == "nyc" and "178.156.152.106" not in look["relay_addrs"]
+    assert look["port_443"][0]["remote"] == "178.156.152.106"
+
+
 def test_derp_addresses_of_one_region():
     derp = {"Regions": {"1": {"RegionCode": "nyc", "Nodes": [
         {"IPv4": "199.38.181.103", "IPv6": "2607:f740::1"}, {"STUNOnly": True, "IPv4": "1.1.1.1"},
