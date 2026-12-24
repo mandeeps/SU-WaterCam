@@ -58,7 +58,7 @@ MARGIN_S = 120
 # the alarm holds only a day of the month, so one left from more than a day ago
 # reads as next month (armed_startup), and keeping it would sleep a month.
 KEEP_ARMED_MAX_S = 24 * 3600
-# Guaranteed wake (G, Witty Pi register 49; PLAN_PER_SHUTDOWN_G, user decisions 2026-12-23).
+# Guaranteed wake (G, Witty Pi register 49; docs/WITTYPI_SCHEDULING.md section 4).
 # The firmware counts its ~1 s watchdog ticks while the Pi is off and powers it on after
 # the register's hours (bit 7 would mean days; never used here).
 FIRMWARE_REG = 12
@@ -194,19 +194,25 @@ def _arm_and_check(wake: float, margin_s: float = MARGIN_S, keep_shutdown: bool 
     return None
 
 
+def guaranteed_wake_cap(watchdog_h: int) -> int:
+    """The largest G that still fires G_MARGIN_S before the mDot watchdog (`watchdog_h`;
+    0 = none) with the timer G_SLOW slow; at least 1 (0 would switch G off), so with a
+    watchdog of 1-2 h the order can't hold (both only power the Pi on); at most G_MAX_H."""
+    cap = G_MAX_H
+    if watchdog_h > 0:
+        cap = math.floor(round((watchdog_h * 3600 - G_MARGIN_S) / (1 + G_SLOW) / 3600, 6))
+    return max(1, min(cap, G_MAX_H))
+
+
 def guaranteed_wake_hours(gap_s: float, watchdog_h: int) -> Tuple[int, bool]:
     """(G hours, capped) for an off period of `gap_s` until the armed startup.
 
     G must fire after the startup alarm even with the timer G_FAST fast, plus G_MARGIN_S:
     ceil((gap + margin) / (1 - G_FAST)) hours. It must also fire before the mDot watchdog
-    (`watchdog_h`; 0 = none) even with the timer G_SLOW slow, by G_MARGIN_S. When both don't
-    fit, the watchdog's limit wins (`capped`): G may then come before the alarm, an extra
-    wake rather than a lost one. Always 1..G_MAX_H."""
+    (guaranteed_wake_cap). When both don't fit, the cap wins (`capped`): G may then come
+    before the alarm, an extra wake rather than a lost one. Always 1..G_MAX_H."""
     need = math.ceil(round((max(gap_s, 0.0) + G_MARGIN_S) / (1 - G_FAST) / 3600, 6))
-    cap = G_MAX_H
-    if watchdog_h > 0:
-        cap = math.floor(round((watchdog_h * 3600 - G_MARGIN_S) / (1 + G_SLOW) / 3600, 6))
-    cap = max(1, min(cap, G_MAX_H))
+    cap = guaranteed_wake_cap(watchdog_h)
     return max(1, min(need, cap)), need > cap
 
 
@@ -227,32 +233,43 @@ def mdot_watchdog_hours() -> int:
     return value
 
 
+def _log_g(message: str, now: float, dry_run: bool) -> None:
+    print(message)
+    if dry_run:
+        return
+    try:
+        rb.log_to_wittypi(message, now)
+    except OSError as e:
+        print(f"Could not log it ({e})")
+
+
 def set_guaranteed_wake(gap_s: float, now: float, dry_run: bool = False) -> None:
-    """Set register 49 for an off period of `gap_s`. Never raises: the shutdown goes on."""
+    """Set register 49 for an off period of `gap_s`. Never raises: the shutdown goes on.
+
+    Every shutdown logs one `Guaranteed wake: ...` line to wittyPi.log (none in a dry run),
+    so a missing line shows a shutdown that skipped this check. A value already in
+    [G, G + 1 h] and under the cap is kept: hourly wakes of varying length would otherwise
+    flip it between 2 and 3 h at every shutdown, and each change is an EEPROM write."""
     watchdog_h = mdot_watchdog_hours()
     hours, capped = guaranteed_wake_hours(gap_s, watchdog_h)
+    cap = guaranteed_wake_cap(watchdog_h)
     w_text = f"mDot watchdog {watchdog_h} h" if watchdog_h else "no mDot watchdog"
     why = f"startup in {gap_s / 3600:.2f} h, {w_text}"
     if capped:
-        if hours * 3600 * (1 - G_FAST) < gap_s:
+        if cap == G_MAX_H:
+            why += f"; {G_MAX_H} h is the register's limit"
+        elif hours * 3600 * (1 - G_FAST) < gap_s:
             why += "; capped below the watchdog, so it may come before the startup"
         else:
             why += "; capped below the watchdog, under an hour after the startup if the timer runs fast"
     try:
         firmware = rb.i2c_get(FIRMWARE_REG)
         if firmware != FIRMWARE_REV7:
-            print(f"Witty Pi firmware {firmware:#04x} has no guaranteed wake; left alone")
+            _log_g(f"Guaranteed wake: left alone, firmware {firmware:#04x} is not Rev 7.", now, dry_run)
             return
         current = rb.i2c_get(GUARANTEED_WAKE_REG)
-        if current == hours:
-            # Logged anyway: a missing line shows a shutdown that skipped this check
-            message = f"Guaranteed wake: {hours} h, unchanged ({why})."
-            print(message)
-            if not dry_run:
-                try:
-                    rb.log_to_wittypi(message, now)
-                except OSError as e:
-                    print(f"Could not log it ({e})")
+        if hours <= current <= min(hours + 1, cap):
+            _log_g(f"Guaranteed wake: {current} h kept (needs {hours} h; {why}).", now, dry_run)
             return
         if dry_run:
             print(f"Would set the guaranteed wake {current:#04x} -> {hours} h ({why})")
@@ -264,19 +281,12 @@ def set_guaranteed_wake(gap_s: float, now: float, dry_run: bool = False) -> None
                 break
             print(f"Guaranteed wake reads back {back:#04x}, not {hours}" + ("; retrying" if attempt == 1 else ""))
         else:
-            message = f"Guaranteed wake: FAILED to set {hours} h (reads {back:#04x}; {why})."
-            print(message)
-            rb.log_to_wittypi(message, now)
+            _log_g(f"Guaranteed wake: FAILED to set {hours} h (reads {back:#04x}; {why}).", now, dry_run)
             return
     except (OSError, subprocess.SubprocessError, ValueError) as e:
-        print(f"Can't set the guaranteed wake ({e})")
+        _log_g(f"Guaranteed wake: can't set it ({e}).", now, dry_run)
         return
-    message = f"Guaranteed wake: {hours} h, was {current:#04x} ({why})."
-    print(message)
-    try:
-        rb.log_to_wittypi(message, now)
-    except OSError as e:
-        print(f"Could not log it ({e})")
+    _log_g(f"Guaranteed wake: {hours} h, was {current:#04x} ({why}).", now, dry_run)
 
 
 def _is_slot(t: float, schedule_text: Optional[str]) -> bool:
@@ -323,13 +333,21 @@ def main(argv=None) -> int:
                    help="mid-wake (after a clock step): leave this slot's shutdown alarm armed")
     args = p.parse_args(argv)
 
+    try:
+        fallback_s = float(rb.load_settings()["fallback_delay_minutes"]) * 60
+        if not math.isfinite(fallback_s):
+            raise ValueError(fallback_s)
+    except (TypeError, ValueError, AttributeError, KeyError):   # a malformed runtime_config
+        fallback_s = rb.DEFAULTS["fallback_delay_minutes"] * 60
+    fallback_s = max(fallback_s, 2 * MARGIN_S)      # never closer than twice the margin
+
     if os.path.exists(rb.RECOVERY_MARK):
         print("Recovery boot armed this shutdown's wake; leaving it")
         if not args.keep_shutdown_alarm:
             now, _ = _read_clock()
             armed = _read_armed(now)
             if armed is None or armed <= now:
-                armed = now + rb.DEFAULTS["fallback_delay_minutes"] * 60
+                armed = now + fallback_s     # unreadable: what recovery_boot arms without a slot
             set_guaranteed_wake(armed - now, now, args.dry_run)
         return 0
     try:
@@ -343,13 +361,6 @@ def main(argv=None) -> int:
             return 0
         print("No schedule.wpi")
         schedule_text = None
-    try:
-        fallback_s = float(rb.load_settings()["fallback_delay_minutes"]) * 60
-        if not math.isfinite(fallback_s):
-            raise ValueError(fallback_s)
-    except (TypeError, ValueError):
-        fallback_s = rb.DEFAULTS["fallback_delay_minutes"] * 60
-    fallback_s = max(fallback_s, 2 * MARGIN_S)      # never closer than twice the margin
 
     for attempt in (1, 2):
         now, from_rtc = _read_clock()

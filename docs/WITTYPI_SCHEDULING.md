@@ -139,10 +139,14 @@ then shows two boots for that wake.
   hours come from `wake_backstops.mdot_watchdog_h` in `runtime_config.json`,
   20 (the mDot default) when unset, 0 for no watchdog. Hourly daytime slots
   give 2-3 h; a 16:00 to 08:00 night gives 18 h with the watchdog at 20 h (it
-  would need 19 h, so it is capped). It logs `Guaranteed wake: N h, …` at every
-  shutdown; a write that doesn't read back is retried once. A recovery boot's
-  wake gets one too. It is left alone on a held unit without `schedule.wpi`,
-  on older firmware, and in the mid-wake re-arm after a clock step.
+  would need 19 h, so it is capped). A value already up to an hour over what is
+  needed (and under the cap) is kept, so hourly wakes of varying length don't
+  rewrite it (an EEPROM write) at every shutdown. It logs one `Guaranteed wake: …`
+  line at every shutdown, also when it keeps the value, can't read the register
+  or finds older firmware; a write that doesn't read back is retried once. A
+  recovery boot's wake gets one too. It is left alone on a held unit without
+  `schedule.wpi` (pre-deployment mode sets it to 0 by hand: FIELD_DEPLOYMENT_GUIDE)
+  and in the mid-wake re-arm after a clock step.
 - Example: a cycle started by the button at 14:56 got shutdown 14:59 and startup
   15:00 from `runScript.sh`. The Pi halted at 14:58, under 2 minutes before
   15:00, so `ensure_next_wake` moved the startup to the 15:15 slot (two
@@ -167,7 +171,8 @@ then shows two boots for that wake.
 1. **No alarm armed while the Witty Pi has power** ("stranded"). A boot dies
    (brownout, cable) after the old alarm fired and before `runScript.sh` or
    `ensure_next_wake` armed the next one. Default ON acts only when the ATtiny
-   restarts, so nothing starts the Pi until the button, a power cycle, or the
+   restarts, so nothing starts the Pi until the guaranteed wake (register 49,
+   set at the previous shutdown; section 4), the button, a power cycle, or the
    mDot watchdog (mDot-AT-firmware `AT+WDOG`, 20 h) presses the switch.
 2. An alarm set in the past, or one that passes while the ATtiny is resetting,
    is never fired.

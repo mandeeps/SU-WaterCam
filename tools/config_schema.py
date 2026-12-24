@@ -179,6 +179,11 @@ SETTINGS: List[Setting] = [
     S("fallback_delay_minutes", 120, "Recovery wake when no schedule slot fits", section="recovery_boot", settable=False, readers=("recovery_boot",), in_template=True),
     S("scheduled_wake_window_minutes", 20, "A schedule slot this close is used instead", section="recovery_boot", settable=False, readers=("recovery_boot",), in_template=True),
 
+    # --- runtime_config.json, wake_backstops section: tools/ensure_next_wake.py (docs/WITTYPI_SCHEDULING.md section 4) ---
+    S("mdot_watchdog_h", 20, "The mDot's Pi watchdog hours (AT+WDOG; 0 = off); the Witty Pi guaranteed wake is kept "
+      "an hour under it. Not read from the mDot: keep it equal to the mDot's value", section="wake_backstops",
+      settable=False, readers=("ensure_next_wake",)),
+
     # --- runtime_config.json, lora_queue section: the Pi-side LoRa queue (tools/lora_store_forward.py) ---
     # Read through get_config_value('lora_sf_*'); an old lora_config.json's values
     # are used when the section is missing (tools/lora_handler_concurrent.lookup_setting)

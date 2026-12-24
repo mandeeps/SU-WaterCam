@@ -92,6 +92,14 @@ Described in WITTYPI_SCHEDULING "Recovery boot".
 | `fallback_delay_minutes` | 120 | Not described |
 | `scheduled_wake_window_minutes` | 20 | |
 
+## `wake_backstops` section (`runtime_config.json`)
+
+Read by `tools/ensure_next_wake.py` at every shutdown (WITTYPI_SCHEDULING section 4). Not in the template; missing means the default.
+
+| Key | Default | Notes |
+|---|---|---|
+| `mdot_watchdog_h` | 20 | The mDot's Pi watchdog hours (`AT+WDOG`, the mDot firmware default is 20; 0 = off, no cap). The Witty Pi guaranteed wake is kept at least an hour under it. The node doesn't read it from the mDot, so set it whenever the mDot's value changes (setup or the `1B 9B HH` downlink). A value that isn't a whole number 0-168 counts as 20. |
+
 ## `lora_queue` section (`runtime_config.json`)
 
 The Pi-side LoRa queue (`tools/lora_store_forward.py`): frames the handler couldn't send, or sent while the mDot wasn't joined, are kept on disk and sent later. Callers still ask for `lora_sf_*` (`get_config_value`); `tools/lora_handler_concurrent.lookup_setting` maps those to this section.
