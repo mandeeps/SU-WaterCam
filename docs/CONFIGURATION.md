@@ -98,7 +98,7 @@ Read by `tools/ensure_next_wake.py` at every shutdown (WITTYPI_SCHEDULING sectio
 
 | Key | Default | Notes |
 |---|---|---|
-| `mdot_watchdog_h` | 20 | The mDot's Pi watchdog hours (`AT+WDOG`, the mDot firmware default is 20; 0 = off, no cap). The Witty Pi guaranteed wake is kept at least an hour under it. The node doesn't read it from the mDot, so set it whenever the mDot's value changes (setup or the `1B 9B HH` downlink). A value that isn't a whole number 0-168 counts as 20. |
+| `mdot_watchdog_h` | 20 | The mDot's Pi watchdog hours (`AT+WDOG`, the mDot firmware default is 20; 0 = off, no cap). The Witty Pi guaranteed wake is kept at least an hour under it. The node doesn't read it from the mDot, so set it whenever the mDot's value changes (setup or the `1B 9B HH` downlink). A value that isn't a JSON integer 0-168 (`18.0` included) counts as 20. |
 
 ## `lora_queue` section (`runtime_config.json`)
 

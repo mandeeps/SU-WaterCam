@@ -13,6 +13,7 @@ import tools.ensure_next_wake as nw
 # The module ensure_next_wake imported (as plain `recovery_boot`), so patches reach it.
 rb = nw.rb
 REAL_RTC_NOW = rb.rtc_now     # the node fixture stubs it
+REAL_LOAD_SETTINGS = rb.load_settings
 
 
 @pytest.fixture(autouse=True)
@@ -570,12 +571,22 @@ def test_main_sets_the_guaranteed_wake_from_a_recovery_wake(node):
 
 
 def test_main_recovery_wake_unreadable_uses_the_configured_fallback(node, monkeypatch):
-    # GLM review: not the 120 min default when the unit's setting differs
+    # GLM review: not the 120 min default when the unit's setting differs (no schedule: fixed delay)
     (node["dir"] / "recovery-mark").write_text("")
+    (node["dir"] / "schedule.wpi").unlink()
     node["regs"] = [0, 0, 0, 0]
     monkeypatch.setattr(rb, "load_settings", lambda: dict(rb.DEFAULTS, fallback_delay_minutes=240))
     assert nw.main([]) == 0
     assert node["set"] == [(nw.GUARANTEED_WAKE_REG, 6)]     # (4 + 1) / 0.92 -> 6, not 4
+
+
+def test_main_recovery_wake_unreadable_estimates_the_slot_recovery_boot_picks(node):
+    # Opus review: with a schedule, recovery_boot arms the first slot min_delay (120 min) away:
+    # from 15:40 that is not 17:00 but 09:00 tomorrow (17.3 h), not now + the 2 h fallback
+    (node["dir"] / "recovery-mark").write_text("")
+    node["regs"] = [0, 0, 0, 0]
+    assert nw.main([]) == 0
+    assert node["set"] == [(nw.GUARANTEED_WAKE_REG, 18)]    # capped; a 2 h guess would have given 4
 
 
 def test_main_recovery_dry_run_writes_nothing(node):
@@ -584,12 +595,17 @@ def test_main_recovery_dry_run_writes_nothing(node):
     assert node["set"] == [] and (node["dir"] / "wittyPi.log").read_text() == ""
 
 
-def test_main_survives_a_malformed_runtime_config(node, monkeypatch):
-    def load_settings():
-        raise AttributeError("'list' object has no attribute 'get'")
-    monkeypatch.setattr(rb, "load_settings", load_settings)
-    (node["dir"] / "recovery-mark").write_text("")
+@pytest.mark.parametrize("recovery", [False, True])
+def test_main_survives_a_malformed_runtime_config(node, monkeypatch, recovery):
+    # Opus review: a top-level list made load_settings raise AttributeError out of main()
+    # (the normal path, before 53b5e1b), so no wake was armed
+    (node["dir"] / "runtime_config.json").write_text("[1, 2]")
+    if recovery:
+        (node["dir"] / "recovery-mark").write_text("")
+    monkeypatch.setattr(rb, "load_settings", lambda: REAL_LOAD_SETTINGS(rb.RUNTIME_CONFIG))
     assert nw.main([]) == 0
+    if not recovery:
+        assert [stamp(w) for w in node["armed"]] == ["2026-10-12 17:00:00"]
 
 
 def test_main_leaves_a_parked_units_guaranteed_wake_alone(node):

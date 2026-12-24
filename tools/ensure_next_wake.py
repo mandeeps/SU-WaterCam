@@ -269,7 +269,7 @@ def set_guaranteed_wake(gap_s: float, now: float, dry_run: bool = False) -> None
             return
         current = rb.i2c_get(GUARANTEED_WAKE_REG)
         if hours <= current <= min(hours + 1, cap):
-            _log_g(f"Guaranteed wake: {current} h kept (needs {hours} h; {why}).", now, dry_run)
+            _log_g(f"Guaranteed wake: {current} h kept (target {hours} h; {why}).", now, dry_run)
             return
         if dry_run:
             print(f"Would set the guaranteed wake {current:#04x} -> {hours} h ({why})")
@@ -326,6 +326,24 @@ def rearm_after_step(offset: float) -> None:
     main(["--keep-shutdown-alarm"])
 
 
+def _recovery_wake_estimate(now: float, fallback_s: float) -> float:
+    """The recovery wake when ALARM1 can't be read: what recovery_boot.choose_wake picks (the
+    first slot min_delay_minutes away, else the fallback delay). Counted from now, not from
+    the boot, so it is never earlier than the real one: G then still comes after it."""
+    try:
+        with open(os.path.join(rb.WITTYPI_DIR, "schedule.wpi")) as f:
+            schedule_text = f.read()
+    except OSError:
+        schedule_text = None
+    try:
+        wake, _ = rb.choose_wake(now, rb.load_settings(), schedule_text)
+        if math.isfinite(wake) and wake > now:
+            return wake
+    except (TypeError, ValueError, AttributeError, KeyError):
+        pass
+    return now + fallback_s
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0])
     p.add_argument("--dry-run", action="store_true", help="report the decision, change nothing")
@@ -347,7 +365,7 @@ def main(argv=None) -> int:
             now, _ = _read_clock()
             armed = _read_armed(now)
             if armed is None or armed <= now:
-                armed = now + fallback_s     # unreadable: what recovery_boot arms without a slot
+                armed = _recovery_wake_estimate(now, fallback_s)
             set_guaranteed_wake(armed - now, now, args.dry_run)
         return 0
     try:
