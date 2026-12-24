@@ -602,6 +602,22 @@ def test_main_recovery_estimate_is_not_before_min_delay_past_the_schedule_end(no
     assert node["set"] == [(nw.GUARANTEED_WAKE_REG, 6)]     # (4 + 1) / 0.92 -> 6, not 4
 
 
+@pytest.mark.parametrize("bad", ['"abc"', "null", "NaN", "Infinity", "9" * 400])
+def test_main_recovery_estimate_ignores_a_bad_fallback_setting(node, monkeypatch, bad):
+    # Opus review of fb3c85a: recovery_boot doesn't read the fallback when it finds a slot
+    # (17:00, armed at 13:00), so a bad one must not pull the estimate back to now + 2 h
+    (node["dir"] / "schedule.wpi").write_text(BENCH_WPI.replace("END   2035-01-01 23:59:59",
+                                                                 "END   2026-10-12 17:10:00"))
+    (node["dir"] / "runtime_config.json").write_text(
+        '{"recovery_boot": {"min_delay_minutes": 240, "fallback_delay_minutes": %s}}' % bad)
+    (node["dir"] / "recovery-mark").write_text("")
+    node["now"] = ts("2026-10-12 13:00:20")
+    node["regs"] = [0, 0, 0, 0]
+    monkeypatch.setattr(rb, "load_settings", lambda: REAL_LOAD_SETTINGS(rb.RUNTIME_CONFIG))
+    assert nw.main([]) == 0
+    assert node["set"] == [(nw.GUARANTEED_WAKE_REG, 6)]     # from now + 4 h, not now + 2 h
+
+
 @pytest.mark.parametrize("key", ["fallback_delay_minutes", "min_delay_minutes"])
 @pytest.mark.parametrize("recovery", [False, True])
 def test_main_survives_a_huge_delay_setting(node, monkeypatch, key, recovery):

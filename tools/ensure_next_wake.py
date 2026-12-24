@@ -327,27 +327,28 @@ def rearm_after_step(offset: float) -> None:
 
 
 def _recovery_wake_estimate(now: float, fallback_s: float) -> float:
-    """The recovery wake when ALARM1 can't be read: what recovery_boot.choose_wake picks (the
-    first slot min_delay_minutes away, else the fallback delay). Counted from now, not from
-    the boot, so it is never earlier than the real one: G then still comes after it."""
+    """The recovery wake when ALARM1 can't be read, as recovery_boot.choose_wake picks it (the
+    first slot min_delay_minutes away, else the fallback delay), but never earlier than it:
+    G set from it must come after the real alarm. Counted from now, not from the boot, so a
+    slot is no earlier; with no slot left from now (the schedule's END passed since the boot)
+    now + max(fallback, min_delay) is later than any slot the boot could have armed. Uses
+    main's checked `fallback_s`: recovery_boot doesn't read the fallback when it finds a slot."""
+    try:
+        min_delay_s = float(rb.load_settings()["min_delay_minutes"]) * 60
+    except (TypeError, ValueError, AttributeError, KeyError, OverflowError):
+        min_delay_s = rb.DEFAULTS["min_delay_minutes"] * 60
+    if not math.isfinite(min_delay_s):
+        min_delay_s = rb.DEFAULTS["min_delay_minutes"] * 60
+    min_delay_s = max(min_delay_s, 0.0)
     try:
         with open(os.path.join(rb.WITTYPI_DIR, "schedule.wpi")) as f:
-            schedule_text = f.read()
-    except OSError:
-        schedule_text = None
-    try:
-        settings = rb.load_settings()
-        wake, why = rb.choose_wake(now, settings, schedule_text)
-        if why != "next schedule.wpi slot":
-            # No slot left from now (one may have been left at the boot, before the
-            # schedule's END): not before min_delay either
-            wake = now + max(float(settings["fallback_delay_minutes"]),
-                             float(settings["min_delay_minutes"])) * 60
-        if math.isfinite(wake) and wake > now:
-            return wake
-    except (TypeError, ValueError, AttributeError, KeyError, OverflowError):
-        pass
-    return now + fallback_s
+            schedule = rb.parse_schedule(f.read())
+        slot = rb.next_on_start(schedule, now + min_delay_s) if schedule else None
+    except (OSError, TypeError, ValueError, OverflowError):
+        slot = None
+    if slot is not None and slot > now:
+        return slot
+    return now + max(fallback_s, min_delay_s)
 
 
 def main(argv=None) -> int:
