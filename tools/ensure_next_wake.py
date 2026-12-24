@@ -211,6 +211,8 @@ def guaranteed_wake_hours(gap_s: float, watchdog_h: int) -> Tuple[int, bool]:
     ceil((gap + margin) / (1 - G_FAST)) hours. It must also fire before the mDot watchdog
     (guaranteed_wake_cap). When both don't fit, the cap wins (`capped`): G may then come
     before the alarm, an extra wake rather than a lost one. Always 1..G_MAX_H."""
+    if not math.isfinite(gap_s) or gap_s > 2 * G_MAX_H * 3600:
+        gap_s = 2 * G_MAX_H * 3600          # past the register's limit anyway (and no overflow)
     need = math.ceil(round((max(gap_s, 0.0) + G_MARGIN_S) / (1 - G_FAST) / 3600, 6))
     cap = guaranteed_wake_cap(watchdog_h)
     return max(1, min(need, cap)), need > cap

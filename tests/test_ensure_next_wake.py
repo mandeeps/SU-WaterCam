@@ -397,6 +397,13 @@ def test_guaranteed_wake_hours(gap_h, watchdog_h, hours, capped):
     assert nw.guaranteed_wake_hours(gap_h * 3600, watchdog_h) == (hours, capped)
 
 
+@pytest.mark.parametrize("gap_s", [1.7e308, float("inf"), float("nan")])
+def test_guaranteed_wake_hours_of_an_absurd_gap(gap_s):
+    # Opus review of 9cb38d3: a ~3e306 min_delay made math.ceil raise OverflowError
+    assert nw.guaranteed_wake_hours(gap_s, 0) == (127, True)
+    assert nw.guaranteed_wake_hours(gap_s, 20) == (18, True)
+
+
 @pytest.mark.parametrize("watchdog_h", [0, 3, 12, 20, 22, 24, 48, 168])
 def test_guaranteed_wake_comes_after_the_startup_and_before_the_watchdog(watchdog_h):
     for gap_h in (x / 4 for x in range(0, 800)):
