@@ -327,28 +327,28 @@ def rearm_after_step(offset: float) -> None:
 
 
 def _recovery_wake_estimate(now: float, fallback_s: float) -> float:
-    """The recovery wake when ALARM1 can't be read, as recovery_boot.choose_wake picks it (the
-    first slot min_delay_minutes away, else the fallback delay), but never earlier than it:
-    G set from it must come after the real alarm. Counted from now, not from the boot, so a
-    slot is no earlier; with no slot left from now (the schedule's END passed since the boot)
-    now + max(fallback, min_delay) is later than any slot the boot could have armed. Uses
-    main's checked `fallback_s`: recovery_boot doesn't read the fallback when it finds a slot."""
+    """An upper bound of the recovery wake when ALARM1 can't be read: G set from it must come
+    after the real alarm, and later is acceptable. recovery_boot.choose_wake armed either the
+    first slot min_delay_minutes from the boot or boot + fallback_delay_minutes. Here: the
+    first slot min_delay from now (no earlier than the boot's, as now is later), and never
+    before now + main's checked `fallback_s` (>= the raw fallback; a bad raw one stops
+    recovery_boot before it leaves the mark) or now + min_delay (the schedule's END may have
+    passed since the boot). A min_delay that isn't a finite number made the boot skip the
+    slot lookup, so this skips it too."""
     try:
         min_delay_s = float(rb.load_settings()["min_delay_minutes"]) * 60
     except (TypeError, ValueError, AttributeError, KeyError, OverflowError):
-        min_delay_s = rb.DEFAULTS["min_delay_minutes"] * 60
-    if not math.isfinite(min_delay_s):
-        min_delay_s = rb.DEFAULTS["min_delay_minutes"] * 60
-    min_delay_s = max(min_delay_s, 0.0)
-    try:
-        with open(os.path.join(rb.WITTYPI_DIR, "schedule.wpi")) as f:
-            schedule = rb.parse_schedule(f.read())
-        slot = rb.next_on_start(schedule, now + min_delay_s) if schedule else None
-    except (OSError, TypeError, ValueError, OverflowError):
-        slot = None
-    if slot is not None and slot > now:
-        return slot
-    return now + max(fallback_s, min_delay_s)
+        min_delay_s = math.nan
+    slot = None
+    if math.isfinite(min_delay_s):
+        try:
+            with open(os.path.join(rb.WITTYPI_DIR, "schedule.wpi")) as f:
+                schedule = rb.parse_schedule(f.read())
+            slot = rb.next_on_start(schedule, now + max(min_delay_s, 0.0)) if schedule else None
+        except (OSError, TypeError, ValueError, OverflowError):
+            slot = None
+    bound = max(fallback_s, min_delay_s if math.isfinite(min_delay_s) else 0.0)
+    return max(slot if slot is not None else now, now + bound)
 
 
 def main(argv=None) -> int:

@@ -618,6 +618,28 @@ def test_main_recovery_estimate_ignores_a_bad_fallback_setting(node, monkeypatch
     assert node["set"] == [(nw.GUARANTEED_WAKE_REG, 6)]     # from now + 4 h, not now + 2 h
 
 
+@pytest.mark.parametrize("end", ["2035-01-01 23:59:59", "2026-10-12 17:10:00", "2026-10-12 13:30:00"])
+@pytest.mark.parametrize("fallback", [1, 120, 600, True])
+@pytest.mark.parametrize("min_delay", [0, 1, 120, 240, -60, True, float("nan"), float("inf"), float("-inf")])
+def test_recovery_estimate_is_never_before_what_the_boot_armed(tmp_path, monkeypatch, end, fallback, min_delay):
+    # Opus reviews of fb3c85a/689d5ae: compare with recovery_boot.choose_wake at the boot
+    # (13:00:00), the estimate at the shutdown 20 s later, for settings the boot accepts
+    text = BENCH_WPI.replace("END   2035-01-01 23:59:59", "END   " + end)
+    (tmp_path / "schedule.wpi").write_text(text)
+    settings = dict(rb.DEFAULTS, min_delay_minutes=min_delay, fallback_delay_minutes=fallback)
+    monkeypatch.setattr(rb, "WITTYPI_DIR", str(tmp_path))
+    monkeypatch.setattr(rb, "load_settings", lambda: settings)
+    boot = ts("2026-10-12 13:00:00")
+    try:
+        armed, _ = rb.choose_wake(boot, settings, text)
+    except (TypeError, ValueError, OverflowError):
+        pytest.skip("the boot stops before it leaves the recovery mark")
+    if not armed > boot:
+        pytest.skip("the boot arms a past time (pre-existing, recovery_boot)")
+    fallback_s = max(float(fallback) * 60, 2 * nw.MARGIN_S)     # as main() checks it
+    assert nw._recovery_wake_estimate(boot + 20, fallback_s) >= armed
+
+
 @pytest.mark.parametrize("key", ["fallback_delay_minutes", "min_delay_minutes"])
 @pytest.mark.parametrize("recovery", [False, True])
 def test_main_survives_a_huge_delay_setting(node, monkeypatch, key, recovery):
