@@ -128,6 +128,21 @@ then shows two boots for that wake.
 - Both log `Schedule next startup at:  …` with **two spaces**, so the log shows
   which program armed a wake. `ensure_next_wake` writes a `Shutdown check: …`
   line just before it.
+- Then `ensure_next_wake` sets the guaranteed wake (register 49, firmware Rev 7
+  only; register 12 reads 0x07) for this off period, as a backstop if the
+  startup alarm is lost. The firmware counts it in whole hours from the power
+  cut, so it is set from the time left until the armed startup:
+  (time left + 1 h) / 0.92, rounded up, which still comes after the alarm if
+  the timer runs 8 % fast (one unit measured 7 % fast indoors). It is kept low
+  enough to come at least an hour before the mDot's Pi watchdog even if the
+  timer runs 3 % slow (another measured 1.4 % slow at 5-13 °C): the watchdog
+  hours come from `wake_backstops.mdot_watchdog_h` in `runtime_config.json`,
+  20 (the mDot default) when unset, 0 for no watchdog. Hourly daytime slots
+  give 2-3 h; a 16:00 to 08:00 night gives 18 h with the watchdog at 20 h (it
+  would need 19 h, so it is capped). It logs `Guaranteed wake: N h, …` at every
+  shutdown; a write that doesn't read back is retried once. A recovery boot's
+  wake gets one too. It is left alone on a held unit without `schedule.wpi`,
+  on older firmware, and in the mid-wake re-arm after a clock step.
 - Example: a cycle started by the button at 14:56 got shutdown 14:59 and startup
   15:00 from `runScript.sh`. The Pi halted at 14:58, under 2 minutes before
   15:00, so `ensure_next_wake` moved the startup to the 15:15 slot (two

@@ -25,6 +25,12 @@ RTC can't be read. Every alarm it arms is read back and checked to lie in the
 future by the RTC's own clock; a failed arm or check is retried once.
 Exception: a held unit with no schedule.wpi (pre-deployment mode, parked for
 storage) is left alone, so nothing wakes it in its box.
+
+Then it sets the Witty Pi's guaranteed wake (register 49, firmware Rev 7) for
+this off period: the backstop that powers the Pi on if the startup alarm is
+lost (an RTC that loses a day, a failed arm). It counts whole hours from the
+power cut, so it is set relative to the armed startup and stays right when the
+RTC's date is off. See guaranteed_wake_hours() and docs/WITTYPI_SCHEDULING.md.
 """
 
 import argparse
@@ -52,6 +58,20 @@ MARGIN_S = 120
 # the alarm holds only a day of the month, so one left from more than a day ago
 # reads as next month (armed_startup), and keeping it would sleep a month.
 KEEP_ARMED_MAX_S = 24 * 3600
+# Guaranteed wake (G, Witty Pi register 49; PLAN_PER_SHUTDOWN_G, user decisions 2026-12-23).
+# The firmware counts its ~1 s watchdog ticks while the Pi is off and powers it on after
+# the register's hours (bit 7 would mean days; never used here).
+FIRMWARE_REG = 12
+FIRMWARE_REV7 = 0x07              # the first firmware with register 49
+GUARANTEED_WAKE_REG = 49
+G_FAST = 0.08                     # the timer ran ~7 % fast on 005 indoors: G must still come after the alarm
+G_SLOW = 0.03                     # ~1.4 % slow at 5-13 C on 007: G must still come before the mDot watchdog
+G_MARGIN_S = 3600                 # after the armed startup, and before the mDot watchdog
+G_MAX_H = 127                     # register 49 bits 0-6
+# The mDot's Pi watchdog (W, AT+WDOG hours) is the last backstop, so G stays under it.
+# runtime_config wake_backstops.mdot_watchdog_h; 20 h is the mDot firmware default; 0 = none.
+MDOT_WATCHDOG_DEFAULT_H = 20
+MDOT_WATCHDOG_MAX_H = 168         # AT+WDOG's range
 # Bench hold (as tools/max_awake.HOLD_FLAG; hold_awake in runtime_config replaces it)
 HOLD_FLAG = "/etc/watercam/hold-awake"
 
@@ -174,6 +194,91 @@ def _arm_and_check(wake: float, margin_s: float = MARGIN_S, keep_shutdown: bool 
     return None
 
 
+def guaranteed_wake_hours(gap_s: float, watchdog_h: int) -> Tuple[int, bool]:
+    """(G hours, capped) for an off period of `gap_s` until the armed startup.
+
+    G must fire after the startup alarm even with the timer G_FAST fast, plus G_MARGIN_S:
+    ceil((gap + margin) / (1 - G_FAST)) hours. It must also fire before the mDot watchdog
+    (`watchdog_h`; 0 = none) even with the timer G_SLOW slow, by G_MARGIN_S. When both don't
+    fit, the watchdog's limit wins (`capped`): G may then come before the alarm, an extra
+    wake rather than a lost one. Always 1..G_MAX_H."""
+    need = math.ceil(round((max(gap_s, 0.0) + G_MARGIN_S) / (1 - G_FAST) / 3600, 6))
+    cap = G_MAX_H
+    if watchdog_h > 0:
+        cap = math.floor(round((watchdog_h * 3600 - G_MARGIN_S) / (1 + G_SLOW) / 3600, 6))
+    cap = max(1, min(cap, G_MAX_H))
+    return max(1, min(need, cap)), need > cap
+
+
+def mdot_watchdog_hours() -> int:
+    """W from runtime_config (wake_backstops.mdot_watchdog_h), else the mDot default."""
+    try:
+        import json
+        with open(rb.RUNTIME_CONFIG) as f:
+            value = json.load(f).get("wake_backstops", {}).get("mdot_watchdog_h")
+    except (OSError, ValueError, AttributeError):
+        return MDOT_WATCHDOG_DEFAULT_H
+    if value is None:
+        return MDOT_WATCHDOG_DEFAULT_H
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MDOT_WATCHDOG_MAX_H:
+        print(f"wake_backstops.mdot_watchdog_h {value!r} is not 0-{MDOT_WATCHDOG_MAX_H}; "
+              f"taking {MDOT_WATCHDOG_DEFAULT_H} h")
+        return MDOT_WATCHDOG_DEFAULT_H
+    return value
+
+
+def set_guaranteed_wake(gap_s: float, now: float, dry_run: bool = False) -> None:
+    """Set register 49 for an off period of `gap_s`. Never raises: the shutdown goes on."""
+    watchdog_h = mdot_watchdog_hours()
+    hours, capped = guaranteed_wake_hours(gap_s, watchdog_h)
+    w_text = f"mDot watchdog {watchdog_h} h" if watchdog_h else "no mDot watchdog"
+    why = f"startup in {gap_s / 3600:.2f} h, {w_text}"
+    if capped:
+        if hours * 3600 * (1 - G_FAST) < gap_s:
+            why += "; capped below the watchdog, so it may come before the startup"
+        else:
+            why += "; capped below the watchdog, under an hour after the startup if the timer runs fast"
+    try:
+        firmware = rb.i2c_get(FIRMWARE_REG)
+        if firmware != FIRMWARE_REV7:
+            print(f"Witty Pi firmware {firmware:#04x} has no guaranteed wake; left alone")
+            return
+        current = rb.i2c_get(GUARANTEED_WAKE_REG)
+        if current == hours:
+            # Logged anyway: a missing line shows a shutdown that skipped this check
+            message = f"Guaranteed wake: {hours} h, unchanged ({why})."
+            print(message)
+            if not dry_run:
+                try:
+                    rb.log_to_wittypi(message, now)
+                except OSError as e:
+                    print(f"Could not log it ({e})")
+            return
+        if dry_run:
+            print(f"Would set the guaranteed wake {current:#04x} -> {hours} h ({why})")
+            return
+        for attempt in (1, 2):
+            rb.i2c_set(GUARANTEED_WAKE_REG, hours)
+            back = rb.i2c_get(GUARANTEED_WAKE_REG)
+            if back == hours:
+                break
+            print(f"Guaranteed wake reads back {back:#04x}, not {hours}" + ("; retrying" if attempt == 1 else ""))
+        else:
+            message = f"Guaranteed wake: FAILED to set {hours} h (reads {back:#04x}; {why})."
+            print(message)
+            rb.log_to_wittypi(message, now)
+            return
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        print(f"Can't set the guaranteed wake ({e})")
+        return
+    message = f"Guaranteed wake: {hours} h, was {current:#04x} ({why})."
+    print(message)
+    try:
+        rb.log_to_wittypi(message, now)
+    except OSError as e:
+        print(f"Could not log it ({e})")
+
+
 def _is_slot(t: float, schedule_text: Optional[str]) -> bool:
     """`t` is one of schedule.wpi's slot starts. Slots and alarms are whole seconds, so 2 s is
     enough; a wider match would take an emergency wake armed near a slot for the slot."""
@@ -220,6 +325,12 @@ def main(argv=None) -> int:
 
     if os.path.exists(rb.RECOVERY_MARK):
         print("Recovery boot armed this shutdown's wake; leaving it")
+        if not args.keep_shutdown_alarm:
+            now, _ = _read_clock()
+            armed = _read_armed(now)
+            if armed is None or armed <= now:
+                armed = now + rb.DEFAULTS["fallback_delay_minutes"] * 60
+            set_guaranteed_wake(armed - now, now, args.dry_run)
         return 0
     try:
         with open(os.path.join(rb.WITTYPI_DIR, "schedule.wpi")) as f:
@@ -250,6 +361,9 @@ def main(argv=None) -> int:
             wake, why = _fallback(now, armed, fallback_s, MARGIN_S, "the RTC can't be read")
         print(why)
         if wake is None or args.dry_run:
+            target = wake if wake is not None else armed
+            if target is not None and not args.keep_shutdown_alarm:
+                set_guaranteed_wake(target - now, now, args.dry_run)
             return 0
         problem = _arm_and_check(wake, keep_shutdown=args.keep_shutdown_alarm)
         if problem is None:
@@ -260,6 +374,9 @@ def main(argv=None) -> int:
             rb.log_to_wittypi(f"Shutdown check: {why}; FAILED: {problem}.", now)
         except OSError:
             pass
+        if not args.keep_shutdown_alarm:
+            # The alarm may be missing: G is then the wake
+            set_guaranteed_wake(wake - now, now)
         return 1
     wake_text = f"{datetime.fromtimestamp(wake):%Y-%m-%d %H:%M:%S}"
     try:
@@ -269,6 +386,8 @@ def main(argv=None) -> int:
         rb.log_to_wittypi(f"Schedule next startup at:  {wake_text}", now)
     except OSError as e:
         print(f"Armed {wake_text}, but could not log it ({e})")
+    if not args.keep_shutdown_alarm:
+        set_guaranteed_wake(wake - now, now)
     return 0
 
 
