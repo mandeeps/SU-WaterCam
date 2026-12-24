@@ -336,10 +336,16 @@ def _recovery_wake_estimate(now: float, fallback_s: float) -> float:
     except OSError:
         schedule_text = None
     try:
-        wake, _ = rb.choose_wake(now, rb.load_settings(), schedule_text)
+        settings = rb.load_settings()
+        wake, why = rb.choose_wake(now, settings, schedule_text)
+        if why != "next schedule.wpi slot":
+            # No slot left from now (one may have been left at the boot, before the
+            # schedule's END): not before min_delay either
+            wake = now + max(float(settings["fallback_delay_minutes"]),
+                             float(settings["min_delay_minutes"])) * 60
         if math.isfinite(wake) and wake > now:
             return wake
-    except (TypeError, ValueError, AttributeError, KeyError):
+    except (TypeError, ValueError, AttributeError, KeyError, OverflowError):
         pass
     return now + fallback_s
 
@@ -355,7 +361,7 @@ def main(argv=None) -> int:
         fallback_s = float(rb.load_settings()["fallback_delay_minutes"]) * 60
         if not math.isfinite(fallback_s):
             raise ValueError(fallback_s)
-    except (TypeError, ValueError, AttributeError, KeyError):   # a malformed runtime_config
+    except (TypeError, ValueError, AttributeError, KeyError, OverflowError):   # a malformed runtime_config
         fallback_s = rb.DEFAULTS["fallback_delay_minutes"] * 60
     fallback_s = max(fallback_s, 2 * MARGIN_S)      # never closer than twice the margin
 

@@ -589,6 +589,32 @@ def test_main_recovery_wake_unreadable_estimates_the_slot_recovery_boot_picks(no
     assert node["set"] == [(nw.GUARANTEED_WAKE_REG, 18)]    # capped; a 2 h guess would have given 4
 
 
+def test_main_recovery_estimate_is_not_before_min_delay_past_the_schedule_end(node, monkeypatch):
+    # Opus review: END between the boot (slot 17:00 armed, 4 h min delay) and the shutdown:
+    # from now there is no slot, and now + a 2 h fallback would come before 17:00
+    (node["dir"] / "schedule.wpi").write_text(BENCH_WPI.replace("END   2035-01-01 23:59:59",
+                                                                 "END   2026-10-12 17:10:00"))
+    (node["dir"] / "recovery-mark").write_text("")
+    node["now"] = ts("2026-10-12 13:00:20")
+    node["regs"] = [0, 0, 0, 0]
+    monkeypatch.setattr(rb, "load_settings", lambda: dict(rb.DEFAULTS, min_delay_minutes=240))
+    assert nw.main([]) == 0
+    assert node["set"] == [(nw.GUARANTEED_WAKE_REG, 6)]     # (4 + 1) / 0.92 -> 6, not 4
+
+
+@pytest.mark.parametrize("key", ["fallback_delay_minutes", "min_delay_minutes"])
+@pytest.mark.parametrize("recovery", [False, True])
+def test_main_survives_a_huge_delay_setting(node, monkeypatch, key, recovery):
+    # Opus review: JSON allows a 400-digit integer; float() of it raises OverflowError
+    (node["dir"] / "runtime_config.json").write_text('{"recovery_boot": {"%s": %s}}' % (key, "9" * 400))
+    if recovery:
+        (node["dir"] / "recovery-mark").write_text("")
+        node["regs"] = [0, 0, 0, 0]
+    monkeypatch.setattr(rb, "load_settings", lambda: REAL_LOAD_SETTINGS(rb.RUNTIME_CONFIG))
+    assert nw.main([]) == 0
+    assert node["set"]                                # G still set
+
+
 def test_main_recovery_dry_run_writes_nothing(node):
     (node["dir"] / "recovery-mark").write_text("")
     assert nw.main(["--dry-run"]) == 0
@@ -602,6 +628,7 @@ def test_main_survives_a_malformed_runtime_config(node, monkeypatch, recovery):
     (node["dir"] / "runtime_config.json").write_text("[1, 2]")
     if recovery:
         (node["dir"] / "recovery-mark").write_text("")
+        node["regs"] = [0, 0, 0, 0]                   # unreadable alarm: the estimate runs too
     monkeypatch.setattr(rb, "load_settings", lambda: REAL_LOAD_SETTINGS(rb.RUNTIME_CONFIG))
     assert nw.main([]) == 0
     if not recovery:
