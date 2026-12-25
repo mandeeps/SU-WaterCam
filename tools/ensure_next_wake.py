@@ -335,10 +335,10 @@ def _recovery_wake_estimate(now: float, fallback_s: float) -> float:
     first slot min_delay from now (no earlier than the boot's, as now is later), and never
     before now + main's checked `fallback_s` (>= the raw fallback; a bad raw one stops
     recovery_boot before it leaves the mark) or now + min_delay (the schedule's END may have
-    passed since the boot). A min_delay that isn't a finite number made the boot skip the
-    slot lookup, so this skips it too."""
+    passed since the boot). The boot never looks closer than rb.MIN_LEAD_S (#445), so
+    neither does this. A min_delay that isn't a finite number skips the slot lookup."""
     try:
-        min_delay_s = float(rb.load_settings()["min_delay_minutes"]) * 60
+        min_delay_s = max(float(rb.load_settings()["min_delay_minutes"]) * 60, rb.MIN_LEAD_S)
     except (TypeError, ValueError, AttributeError, KeyError, OverflowError):
         min_delay_s = math.nan
     slot = None

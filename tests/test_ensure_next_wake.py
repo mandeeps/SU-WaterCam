@@ -628,22 +628,21 @@ def test_main_recovery_estimate_ignores_a_bad_fallback_setting(node, monkeypatch
 @pytest.mark.parametrize("end", ["2035-01-01 23:59:59", "2026-10-12 17:10:00", "2026-10-12 13:30:00"])
 @pytest.mark.parametrize("fallback", [1, 120, 600, True])
 @pytest.mark.parametrize("min_delay", [0, 1, 120, 240, -60, True, float("nan"), float("inf"), float("-inf")])
-def test_recovery_estimate_is_never_before_what_the_boot_armed(tmp_path, monkeypatch, end, fallback, min_delay):
+@pytest.mark.parametrize("boot_at", ["13:00:00", "12:58:00"])     # 12:58: the 13:00 slot is under 4 min
+def test_recovery_estimate_is_never_before_what_the_boot_armed(tmp_path, monkeypatch, end, fallback, min_delay, boot_at):
     # Opus reviews of fb3c85a/689d5ae: compare with recovery_boot.choose_wake at the boot
-    # (13:00:00), the estimate at the shutdown 20 s later, for settings the boot accepts
+    # (boot_at), the estimate at the shutdown 20 s later. Both read the settings through
+    # rb.checked_settings, as rb.load_settings does (#445)
     text = BENCH_WPI.replace("END   2035-01-01 23:59:59", "END   " + end)
     (tmp_path / "schedule.wpi").write_text(text)
-    settings = dict(rb.DEFAULTS, min_delay_minutes=min_delay, fallback_delay_minutes=fallback)
+    raw = dict(rb.DEFAULTS, min_delay_minutes=min_delay, fallback_delay_minutes=fallback)
+    settings = rb.checked_settings(raw)
     monkeypatch.setattr(rb, "WITTYPI_DIR", str(tmp_path))
     monkeypatch.setattr(rb, "load_settings", lambda: settings)
-    boot = ts("2026-10-12 13:00:00")
-    try:
-        armed, _ = rb.choose_wake(boot, settings, text)
-    except (TypeError, ValueError, OverflowError):
-        pytest.skip("the boot stops before it leaves the recovery mark")
-    if not armed > boot:
-        pytest.skip("the boot arms a past time (pre-existing, recovery_boot)")
-    fallback_s = max(float(fallback) * 60, 2 * nw.MARGIN_S)     # as main() checks it
+    boot = ts("2026-10-12 " + boot_at)
+    armed, _ = rb.choose_wake(boot, raw, text)
+    assert armed >= boot + rb.MIN_LEAD_S
+    fallback_s = max(float(settings["fallback_delay_minutes"]) * 60, 2 * nw.MARGIN_S)
     assert nw._recovery_wake_estimate(boot + 20, fallback_s) >= armed
 
 
