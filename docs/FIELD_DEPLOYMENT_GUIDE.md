@@ -1292,8 +1292,11 @@ for the site:
       [ -f ~/wittypi/schedule.wpi ] && mv ~/wittypi/schedule.wpi ~/wittypi/schedule.wpi.deploy
       (export PATH=$PATH:/usr/sbin; cd ~/wittypi && . ./utilities.sh && clear_startup_time && clear_shutdown_time \
         && echo "startup $(get_startup_time) shutdown $(get_shutdown_time)")   # both 00 00:00:00
+      /usr/sbin/i2cset -y 1 0x08 49 0 && /usr/sbin/i2cget -y 1 0x08 49   # guaranteed wake off: 0x00
       ```
-      With no `schedule.wpi` and no alarms, nothing wakes the unit in storage and
+      With no `schedule.wpi`, no alarms and the guaranteed wake off (the shutdown
+      leaves it as it is on a held unit; the first shutdown after `finish` sets it
+      again), nothing on the Witty Pi wakes the unit in storage and
       nothing cuts it off during setup (the Witty Pi software arms a shutdown at
       the end of the current ON slot when it boots with a schedule). The schedule
       comes back from the dashboard at field_setup's `finish`. If none was saved there,
@@ -1303,6 +1306,10 @@ for the site:
       `start` step keeps the hold, and `finish` removes it, enables both services
       and applies the Witty Pi settings. `readiness_check.py` (bench stage) reports
       this state as info. Shut down without another test cycle.
+      Do this step shortly before deployment (the evening before, say): the
+      mDot's Pi watchdog stays on (`AT+WDOG`, 20 h by default), so a unit left
+      longer than that with its battery connected is powered on by the watchdog,
+      and the hold then keeps it up until the battery is flat.
 
 ## Phase 2: Field Installation
 

@@ -13,6 +13,7 @@ import tools.ensure_next_wake as nw
 # The module ensure_next_wake imported (as plain `recovery_boot`), so patches reach it.
 rb = nw.rb
 REAL_RTC_NOW = rb.rtc_now     # the node fixture stubs it
+REAL_LOAD_SETTINGS = rb.load_settings
 
 
 @pytest.fixture(autouse=True)
@@ -177,7 +178,20 @@ def node(tmp_path, monkeypatch):
     monkeypatch.setattr(rb, "WITTYPI_DIR", str(tmp_path))
     monkeypatch.setattr(rb, "RECOVERY_MARK", str(tmp_path / "recovery-mark"))
     monkeypatch.setattr(rb, "rtc_now", lambda: state["now"])
-    monkeypatch.setattr(rb, "i2c_get", lambda reg: state["regs"][rb.ALARM1_REGS.index(reg)])
+    # Other Witty Pi registers: firmware Rev 7, guaranteed wake 19 h (as set by hand on 006-011)
+    state["wp"] = {nw.FIRMWARE_REG: 0x07, nw.GUARANTEED_WAKE_REG: 19}
+    state["set"] = []
+
+    def i2c_get(reg):
+        if reg in rb.ALARM1_REGS:
+            return state["regs"][rb.ALARM1_REGS.index(reg)]
+        return state["wp"][reg]
+
+    def i2c_set(reg, value):
+        state["set"].append((reg, value))
+        state["wp"][reg] = value
+    monkeypatch.setattr(rb, "i2c_get", i2c_get)
+    monkeypatch.setattr(rb, "i2c_set", i2c_set)
 
     def arm(wake):
         state["armed"].append(wake)
@@ -365,3 +379,327 @@ def test_main_with_an_rtc_reset_to_2000_arms_by_the_system_clock(node, monkeypat
     node["regs"] = [0, 0, 0, 0]
     assert nw.main([]) == 0
     assert node["armed"] == [ts("2026-10-12 17:40:00")]
+
+
+# ── guaranteed wake (register 49) per shutdown ─────────────────────────────
+@pytest.mark.parametrize("gap_h, watchdog_h, hours, capped", [
+    (50 / 60, 20, 2, False),     # hourly daytime slots
+    (2, 20, 4, False),           # the 120 min fallback wake
+    (14, 20, 17, False),         # (14 h + 1 h) / 0.92 = 16.3 -> 17, under the 18 h cap
+    (15.97, 20, 18, True),       # 16:00 -> 08:00 needs 19 h; W 20 h caps it at 18 (user 2026-12-23)
+    (15.97, 22, 19, False),      # W 22 h (#426) leaves room for 19 h
+    (15.97, 0, 19, False),       # no mDot watchdog: no cap
+    (0, 20, 2, False),           # an armed startup right now still gets the margin
+    (500, 0, 127, True),         # the register's limit
+    (15.97, 1, 1, True),         # never 0 (0 would switch it off)
+])
+def test_guaranteed_wake_hours(gap_h, watchdog_h, hours, capped):
+    assert nw.guaranteed_wake_hours(gap_h * 3600, watchdog_h) == (hours, capped)
+
+
+@pytest.mark.parametrize("gap_s", [1.7e308, float("inf"), float("nan")])
+def test_guaranteed_wake_hours_of_an_absurd_gap(gap_s):
+    # Opus review of 9cb38d3: a ~3e306 min_delay made math.ceil raise OverflowError
+    assert nw.guaranteed_wake_hours(gap_s, 0) == (127, True)
+    assert nw.guaranteed_wake_hours(gap_s, 20) == (18, True)
+
+
+@pytest.mark.parametrize("watchdog_h", [0, 3, 12, 20, 22, 24, 48, 168])
+def test_guaranteed_wake_comes_after_the_startup_and_before_the_watchdog(watchdog_h):
+    for gap_h in (x / 4 for x in range(0, 800)):
+        hours, capped = nw.guaranteed_wake_hours(gap_h * 3600, watchdog_h)
+        assert 1 <= hours <= nw.G_MAX_H
+        if not capped:
+            assert hours * (1 - nw.G_FAST) >= gap_h + 1      # fast timer: still an hour after the alarm
+        if watchdog_h:
+            assert hours * (1 + nw.G_SLOW) <= watchdog_h - 1 # slow timer: still an hour before W
+
+
+def test_no_watchdog_names_the_register_limit(node):
+    (node["dir"] / "runtime_config.json").write_text(
+        '{"hold_awake": false, "wake_backstops": {"mdot_watchdog_h": 0}}')
+    nw.set_guaranteed_wake(200 * 3600, node["now"])  # more than the register holds
+    assert node["set"] == [(nw.GUARANTEED_WAKE_REG, 127)]
+    assert "127 h is the register's limit" in g_log(node)[0]
+
+
+def g_log(node):
+    return [l for l in (node["dir"] / "wittyPi.log").read_text().splitlines() if "Guaranteed wake" in l]
+
+
+def test_main_sets_the_guaranteed_wake_from_the_armed_startup(node):
+    # 15:40, arms 17:00: 1.33 h -> (1.33 + 1) / 0.92 = 2.5 -> 3 h
+    assert nw.main([]) == 0
+    assert node["set"] == [(nw.GUARANTEED_WAKE_REG, 3)]
+    assert "Guaranteed wake: 3 h, was 0x13" in g_log(node)[0]
+
+
+def test_main_sets_the_overnight_guaranteed_wake_capped_by_the_watchdog(node):
+    # Last slot of the day: shutdown 17:15, next startup 09:00 (15.75 h) -> needs 19 h, cap 18 h
+    node["now"] = ts("2026-10-12 17:15:00")
+    assert nw.main([]) == 0
+    assert node["armed"] == []                        # 09:00 was already armed
+    assert node["set"] == [(nw.GUARANTEED_WAKE_REG, 18)]
+    assert "capped below the watchdog" in g_log(node)[0]
+
+
+def test_main_takes_the_watchdog_from_runtime_config(node):
+    node["now"] = ts("2026-10-12 17:15:00")
+    (node["dir"] / "runtime_config.json").write_text(
+        '{"hold_awake": false, "wake_backstops": {"mdot_watchdog_h": 22}}')
+    node["wp"][nw.GUARANTEED_WAKE_REG] = 2            # the daytime value
+    assert nw.main([]) == 0
+    assert node["set"] == [(nw.GUARANTEED_WAKE_REG, 19)]
+
+
+@pytest.mark.parametrize("bad", ['"20"', "true", "-1", "169", "20.5", "null"])
+def test_a_bad_watchdog_setting_falls_back_to_the_mdot_default(node, bad):
+    (node["dir"] / "runtime_config.json").write_text(
+        '{"hold_awake": false, "wake_backstops": {"mdot_watchdog_h": %s}}' % bad)
+    assert nw.mdot_watchdog_hours() == nw.MDOT_WATCHDOG_DEFAULT_H
+
+
+def test_main_sets_the_guaranteed_wake_when_the_startup_is_left_alone(node):
+    node["regs"] = regs("2026-10-12 17:00:00")       # already the next slot
+    assert nw.main([]) == 0
+    assert node["armed"] == []
+    assert node["set"] == [(nw.GUARANTEED_WAKE_REG, 3)]
+
+
+def test_main_writes_the_guaranteed_wake_only_when_it_changes(node):
+    node["wp"][nw.GUARANTEED_WAKE_REG] = 3
+    assert nw.main([]) == 0
+    assert node["set"] == []
+    assert "3 h kept" in g_log(node)[0]               # still logged: a missing line means a skipped check
+
+
+@pytest.mark.parametrize("current, written", [
+    (4, []),          # needs 3: up to an hour more is kept (no 2 <-> 3 h flip-flop on hourly wakes)
+    (5, [3]),         # more than an hour over: lowered
+    (2, [3]),         # too short: always raised
+    (0x83, [3]),      # 3 days (bit 7): rewritten
+])
+def test_main_keeps_a_guaranteed_wake_up_to_an_hour_over(node, current, written):
+    node["wp"][nw.GUARANTEED_WAKE_REG] = current
+    assert nw.main([]) == 0
+    assert [v for _, v in node["set"]] == written
+
+
+def test_main_keeps_no_extra_hour_above_the_watchdog_cap(node):
+    # Overnight: needs 19, cap 18 (W 20); a 19 left from before (set by hand) must come down
+    node["now"] = ts("2026-10-12 17:15:00")
+    assert node["wp"][nw.GUARANTEED_WAKE_REG] == 19
+    assert nw.main([]) == 0
+    assert node["set"] == [(nw.GUARANTEED_WAKE_REG, 18)]
+
+
+def test_main_leaves_the_guaranteed_wake_on_older_firmware(node):
+    node["wp"][nw.FIRMWARE_REG] = 0x06
+    assert nw.main([]) == 0
+    assert node["set"] == []
+    assert "not Rev 7" in g_log(node)[0]
+
+
+def test_main_retries_a_guaranteed_wake_that_does_not_read_back(node, monkeypatch):
+    writes = []
+
+    def i2c_set(reg, value):
+        writes.append(value)
+        node["wp"][reg] = value if len(writes) > 1 else 0   # the first write is lost
+    monkeypatch.setattr(rb, "i2c_set", i2c_set)
+    assert nw.main([]) == 0
+    assert writes == [3, 3]
+    assert node["wp"][nw.GUARANTEED_WAKE_REG] == 3
+
+
+def test_main_logs_a_guaranteed_wake_that_never_reads_back(node, monkeypatch):
+    monkeypatch.setattr(rb, "i2c_set", lambda reg, value: None)
+    assert nw.main([]) == 0                            # the startup alarm is what the exit code reports
+    assert "FAILED to set 3 h" in g_log(node)[0]
+
+
+def test_main_shuts_down_normally_when_the_guaranteed_wake_cannot_be_read(node, monkeypatch):
+    get = rb.i2c_get
+
+    def i2c_get(reg):
+        if reg in (nw.FIRMWARE_REG, nw.GUARANTEED_WAKE_REG):
+            raise OSError("i2c error")
+        return get(reg)
+    monkeypatch.setattr(rb, "i2c_get", i2c_get)
+    assert nw.main([]) == 0
+    assert [stamp(w) for w in node["armed"]] == ["2026-10-12 17:00:00"]
+    assert "can't set it" in g_log(node)[0]
+
+
+def test_main_shuts_down_normally_when_the_guaranteed_wake_write_fails(node, monkeypatch):
+    def i2c_set(reg, value):
+        raise OSError("i2c error")
+    monkeypatch.setattr(rb, "i2c_set", i2c_set)
+    assert nw.main([]) == 0
+    assert "can't set it" in g_log(node)[0]
+
+
+def test_main_shuts_down_normally_when_the_guaranteed_wake_log_fails(node, monkeypatch):
+    log = rb.log_to_wittypi
+
+    def log_to_wittypi(message, now):
+        if "Guaranteed wake" in message:
+            raise OSError("disk full")
+        log(message, now)
+    monkeypatch.setattr(rb, "log_to_wittypi", log_to_wittypi)
+    assert nw.main([]) == 0
+    assert node["set"] == [(nw.GUARANTEED_WAKE_REG, 3)]
+
+
+def test_main_dry_run_reports_the_guaranteed_wake_but_writes_nothing(node, capsys):
+    assert nw.main(["--dry-run"]) == 0
+    assert node["set"] == []
+    assert "Would set the guaranteed wake 0x13 -> 3 h" in capsys.readouterr().out
+    assert (node["dir"] / "wittyPi.log").read_text() == ""
+
+
+def test_main_mid_wake_leaves_the_guaranteed_wake_alone(node, monkeypatch):
+    # After a clock step (rearm_after_step): G counts only while off, the shutdown sets it
+    node["regs"] = regs("2026-10-12 17:00:00")       # the next slot is armed
+    assert nw.main(["--keep-shutdown-alarm"]) == 0
+    node["regs"] = [0, 0, 0, 0]                       # and when it has to arm one
+    monkeypatch.setattr(rb, "arm_startup", lambda wake, clear_shutdown=True: node.update(regs=regs(stamp(wake))))
+    assert nw.main(["--keep-shutdown-alarm"]) == 0
+    assert node["regs"] == regs("2026-10-12 17:00:00")
+    assert node["set"] == []
+
+
+def test_main_sets_the_guaranteed_wake_from_a_recovery_wake(node):
+    (node["dir"] / "recovery-mark").write_text("")
+    node["regs"] = regs("2026-10-12 19:40:00")       # recovery_boot armed now + 4 h
+    assert nw.main([]) == 0
+    assert node["armed"] == []
+    assert node["set"] == [(nw.GUARANTEED_WAKE_REG, 6)]     # (4 + 1) / 0.92 = 5.4 -> 6
+
+
+def test_main_recovery_wake_unreadable_uses_the_configured_fallback(node, monkeypatch):
+    # GLM review: not the 120 min default when the unit's setting differs (no schedule: fixed delay)
+    (node["dir"] / "recovery-mark").write_text("")
+    (node["dir"] / "schedule.wpi").unlink()
+    node["regs"] = [0, 0, 0, 0]
+    monkeypatch.setattr(rb, "load_settings", lambda: dict(rb.DEFAULTS, fallback_delay_minutes=240))
+    assert nw.main([]) == 0
+    assert node["set"] == [(nw.GUARANTEED_WAKE_REG, 6)]     # (4 + 1) / 0.92 -> 6, not 4
+
+
+def test_main_recovery_wake_unreadable_estimates_the_slot_recovery_boot_picks(node):
+    # Opus review: with a schedule, recovery_boot arms the first slot min_delay (120 min) away:
+    # from 15:40 that is not 17:00 but 09:00 tomorrow (17.3 h), not now + the 2 h fallback
+    (node["dir"] / "recovery-mark").write_text("")
+    node["regs"] = [0, 0, 0, 0]
+    assert nw.main([]) == 0
+    assert node["set"] == [(nw.GUARANTEED_WAKE_REG, 18)]    # capped; a 2 h guess would have given 4
+
+
+def test_main_recovery_estimate_is_not_before_min_delay_past_the_schedule_end(node, monkeypatch):
+    # Opus review: END between the boot (slot 17:00 armed, 4 h min delay) and the shutdown:
+    # from now there is no slot, and now + a 2 h fallback would come before 17:00
+    (node["dir"] / "schedule.wpi").write_text(BENCH_WPI.replace("END   2035-01-01 23:59:59",
+                                                                 "END   2026-10-12 17:10:00"))
+    (node["dir"] / "recovery-mark").write_text("")
+    node["now"] = ts("2026-10-12 13:00:20")
+    node["regs"] = [0, 0, 0, 0]
+    monkeypatch.setattr(rb, "load_settings", lambda: dict(rb.DEFAULTS, min_delay_minutes=240))
+    assert nw.main([]) == 0
+    assert node["set"] == [(nw.GUARANTEED_WAKE_REG, 6)]     # (4 + 1) / 0.92 -> 6, not 4
+
+
+@pytest.mark.parametrize("bad", ['"abc"', "null", "NaN", "Infinity", "9" * 400])
+def test_main_recovery_estimate_ignores_a_bad_fallback_setting(node, monkeypatch, bad):
+    # Opus review of fb3c85a: recovery_boot doesn't read the fallback when it finds a slot
+    # (17:00, armed at 13:00), so a bad one must not pull the estimate back to now + 2 h
+    (node["dir"] / "schedule.wpi").write_text(BENCH_WPI.replace("END   2035-01-01 23:59:59",
+                                                                 "END   2026-10-12 17:10:00"))
+    (node["dir"] / "runtime_config.json").write_text(
+        '{"recovery_boot": {"min_delay_minutes": 240, "fallback_delay_minutes": %s}}' % bad)
+    (node["dir"] / "recovery-mark").write_text("")
+    node["now"] = ts("2026-10-12 13:00:20")
+    node["regs"] = [0, 0, 0, 0]
+    monkeypatch.setattr(rb, "load_settings", lambda: REAL_LOAD_SETTINGS(rb.RUNTIME_CONFIG))
+    assert nw.main([]) == 0
+    assert node["set"] == [(nw.GUARANTEED_WAKE_REG, 6)]     # from now + 4 h, not now + 2 h
+
+
+@pytest.mark.parametrize("end", ["2035-01-01 23:59:59", "2026-10-12 17:10:00", "2026-10-12 13:30:00"])
+@pytest.mark.parametrize("fallback", [1, 120, 600, True])
+@pytest.mark.parametrize("min_delay", [0, 1, 120, 240, -60, True, float("nan"), float("inf"), float("-inf")])
+def test_recovery_estimate_is_never_before_what_the_boot_armed(tmp_path, monkeypatch, end, fallback, min_delay):
+    # Opus reviews of fb3c85a/689d5ae: compare with recovery_boot.choose_wake at the boot
+    # (13:00:00), the estimate at the shutdown 20 s later, for settings the boot accepts
+    text = BENCH_WPI.replace("END   2035-01-01 23:59:59", "END   " + end)
+    (tmp_path / "schedule.wpi").write_text(text)
+    settings = dict(rb.DEFAULTS, min_delay_minutes=min_delay, fallback_delay_minutes=fallback)
+    monkeypatch.setattr(rb, "WITTYPI_DIR", str(tmp_path))
+    monkeypatch.setattr(rb, "load_settings", lambda: settings)
+    boot = ts("2026-10-12 13:00:00")
+    try:
+        armed, _ = rb.choose_wake(boot, settings, text)
+    except (TypeError, ValueError, OverflowError):
+        pytest.skip("the boot stops before it leaves the recovery mark")
+    if not armed > boot:
+        pytest.skip("the boot arms a past time (pre-existing, recovery_boot)")
+    fallback_s = max(float(fallback) * 60, 2 * nw.MARGIN_S)     # as main() checks it
+    assert nw._recovery_wake_estimate(boot + 20, fallback_s) >= armed
+
+
+@pytest.mark.parametrize("key", ["fallback_delay_minutes", "min_delay_minutes"])
+@pytest.mark.parametrize("recovery", [False, True])
+def test_main_survives_a_huge_delay_setting(node, monkeypatch, key, recovery):
+    # Opus review: JSON allows a 400-digit integer; float() of it raises OverflowError
+    (node["dir"] / "runtime_config.json").write_text('{"recovery_boot": {"%s": %s}}' % (key, "9" * 400))
+    if recovery:
+        (node["dir"] / "recovery-mark").write_text("")
+        node["regs"] = [0, 0, 0, 0]
+    monkeypatch.setattr(rb, "load_settings", lambda: REAL_LOAD_SETTINGS(rb.RUNTIME_CONFIG))
+    assert nw.main([]) == 0
+    assert node["set"]                                # G still set
+
+
+def test_main_recovery_dry_run_writes_nothing(node):
+    (node["dir"] / "recovery-mark").write_text("")
+    assert nw.main(["--dry-run"]) == 0
+    assert node["set"] == [] and (node["dir"] / "wittyPi.log").read_text() == ""
+
+
+@pytest.mark.parametrize("recovery", [False, True])
+def test_main_survives_a_malformed_runtime_config(node, monkeypatch, recovery):
+    # Opus review: a top-level list made load_settings raise AttributeError out of main()
+    # (the normal path, before 53b5e1b), so no wake was armed
+    (node["dir"] / "runtime_config.json").write_text("[1, 2]")
+    if recovery:
+        (node["dir"] / "recovery-mark").write_text("")
+        node["regs"] = [0, 0, 0, 0]                   # unreadable alarm: the estimate runs too
+    monkeypatch.setattr(rb, "load_settings", lambda: REAL_LOAD_SETTINGS(rb.RUNTIME_CONFIG))
+    assert nw.main([]) == 0
+    if not recovery:
+        assert [stamp(w) for w in node["armed"]] == ["2026-10-12 17:00:00"]
+
+
+def test_main_leaves_a_parked_units_guaranteed_wake_alone(node):
+    (node["dir"] / "schedule.wpi").unlink()
+    (node["dir"] / "runtime_config.json").write_text('{"hold_awake": true}')
+    assert nw.main([]) == 0
+    assert node["set"] == []
+
+
+def test_main_sets_the_guaranteed_wake_for_the_intended_wake_when_arming_fails(node, monkeypatch):
+    def arm(wake):
+        raise OSError("i2c error")
+    monkeypatch.setattr(rb, "arm_startup", arm)
+    assert nw.main([]) == 1
+    assert node["set"] == [(nw.GUARANTEED_WAKE_REG, 3)]     # G is then the only wake
+
+
+def test_main_sets_the_guaranteed_wake_with_an_unreadable_rtc(node, monkeypatch):
+    def broken():
+        raise OSError("no RTC")
+    monkeypatch.setattr(rb, "rtc_now", broken)
+    monkeypatch.setattr(nw.time, "time", lambda: ts("2026-10-12 15:40:00"))
+    node["regs"] = [0, 0, 0, 0]
+    assert nw.main([]) == 0
+    assert node["set"] == [(nw.GUARANTEED_WAKE_REG, 4)]     # fallback 2 h -> (2 + 1) / 0.92 -> 4
