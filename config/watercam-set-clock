@@ -8,6 +8,7 @@
 # Witty Pi's system_to_rtc does, rather than sourcing its pi-writable scripts.
 set -eu
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+SECONDS=0     # the deadline below counts from here, whatever the environment held
 ts=${1:-}
 # The source, for /run/watercam-time-source: one of a fixed list, never free text
 source=${2:-server}
@@ -15,6 +16,16 @@ source=${2:-server}
 [[ "$source" =~ ^(server|gps)$ ]] || { echo "source must be server or gps" >&2; exit 2; }
 secs=${ts%%.*}
 (( secs >= 1767225600 && secs < 4102444800 )) || { echo "time out of range" >&2; exit 2; }
+# Time limits. A caller that gives up (gps_window waits 15 s, transmit_ip 30 s) kills doas but
+# not this root process, and an i2cset stuck on the I2C bus could otherwise finish minutes later
+# and set the system clock to a time that is stale by then. Each I2C write gets I2C_TIMEOUT_S,
+# and the system clock is set only within DEADLINE_S of the start (bash's SECONDS, whole
+# seconds on the wall clock), well below the shortest caller's wait: normal writes take
+# milliseconds, and a late set would leave the clock behind by the time taken. Past it, or if
+# SECONDS went negative (the clock stepped back meanwhile), the RTC is put back and the exit is
+# 1. A write stuck in the kernel can't be killed at all; the check still runs when it returns.
+I2C_TIMEOUT_S=2
+DEADLINE_S=3
 # Witty Pi 4 MCU (bus 1, 0x08), registers 58-64: sec min hour date weekday month year, BCD, local time
 bcd() { echo $(( 10#$1 / 10 * 16 + 10#$1 % 10 )); }
 write_rtc() {
@@ -28,7 +39,7 @@ write_rtc() {
     vals+=("$v")
   done
   for v in "${vals[@]}"; do
-    i2cset -y 1 0x08 $reg "$v" || return 1
+    timeout -k 1 "$I2C_TIMEOUT_S" i2cset -y 1 0x08 $reg "$v" || return 1
     reg=$((reg + 1))
   done
 }
@@ -44,6 +55,11 @@ put_back() {
 if ! write_rtc "$ts"; then
   put_back
   echo "writing the Witty Pi RTC failed: clock not changed" >&2
+  exit 1
+fi
+if (( SECONDS >= DEADLINE_S || SECONDS < 0 )); then
+  put_back
+  echo "took ${SECONDS} s, over ${DEADLINE_S} s (the caller may have given up): clock not changed, RTC put back" >&2
   exit 1
 fi
 if ! date -u -s "@$ts" >/dev/null; then

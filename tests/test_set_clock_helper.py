@@ -43,9 +43,14 @@ if [ "$*" = "+%s" ]; then echo {OLD}; exit 0; fi
 if [ -n "${{DATE_FIELD_FAIL:-}}" ] && [ "${{@: -1}}" = "$DATE_FIELD_FAIL" ]; then exit 1; fi
 exec "{real_date}" "$@"
 """)
-    # Fails at register FAIL_AT the first time only (the put-back then works), or every
+    # Hangs at register HANG_AT the first time only (HANG_S seconds), sleeps SLOW_S before
+    # every write, or fails at register FAIL_AT the first time only (the put-back then works), or every
     # time with FAIL_ALWAYS
     (fake / "i2cset").write_text(f"""#!/bin/bash
+if [ -n "${{HANG_AT:-}}" ] && [ "$4" = "$HANG_AT" ] && [ ! -e "{tmp_path}/hung" ]; then
+  touch "{tmp_path}/hung"; echo "i2c-hang $4" >> "{log}"; sleep "${{HANG_S:-5}}"
+fi
+[ -n "${{SLOW_S:-}}" ] && sleep "$SLOW_S"
 if [ -n "${{FAIL_AT:-}}" ] && [ "$4" = "$FAIL_AT" ]; then
   if [ -n "${{FAIL_ALWAYS:-}}" ] || [ ! -e "{tmp_path}/failed" ]; then
     touch "{tmp_path}/failed"; echo "i2c-fail $4" >> "{log}"; exit 1
@@ -62,6 +67,12 @@ echo "i2c $4 $5" >> "{log}"
     script.write_text(text.replace(PATH_LINE, f"export PATH={fake}:/usr/sbin:/usr/bin:/sbin:/bin")
                       .replace(SOURCE_FILE, str(source_file)))
 
+    def limits(i2c_s, deadline_s):
+        t = script.read_text()
+        assert t.count("\nI2C_TIMEOUT_S=2\n") == 1 and t.count("\nDEADLINE_S=3\n") == 1
+        script.write_text(t.replace("\nI2C_TIMEOUT_S=2\n", f"\nI2C_TIMEOUT_S={i2c_s}\n")
+                          .replace("\nDEADLINE_S=3\n", f"\nDEADLINE_S={deadline_s}\n"))
+
     def run(ts=NEW, source_path=None, **env):
         if source_path is not None:
             script.write_text(script.read_text().replace(str(source_file), source_path))
@@ -72,6 +83,7 @@ echo "i2c $4 $5" >> "{log}"
         lines = log.read_text().splitlines() if log.exists() else []
         return r, lines, source_file
 
+    run.limits = limits
     return run
 
 
@@ -129,3 +141,42 @@ def test_an_unwritable_source_file_does_not_fail_a_done_step(helper, tmp_path):
     assert r.returncode == 0, r.stderr
     assert lines[-1].startswith("date-set")
     assert "could not record the time source" in r.stderr
+
+
+def test_the_shipped_limits_are_below_the_shortest_caller_wait():
+    # gps_window runs the helper with timeout=15, transmit_ip with 30: the system clock must be
+    # set (or refused) well before the first of them gives up and leaves the root process behind
+    text = open(SCRIPT).read()
+    assert "\nI2C_TIMEOUT_S=2\n" in text and "\nDEADLINE_S=3\n" in text
+    assert 'timeout -k 1 "$I2C_TIMEOUT_S" i2cset' in text
+
+
+def test_a_hung_i2c_write_is_cut_off_and_the_rtc_put_back(helper):
+    # Without the time limit the stuck write finishes later and the clock is set anyway
+    helper.limits(1, 30)
+    r, lines, source = helper(HANG_AT="61", HANG_S="6")
+    assert r.returncode == 1, (r.returncode, r.stderr)
+    assert "i2c-hang 61" in lines
+    assert not any(line.startswith("date-set") for line in lines)
+    assert rtc_after(lines) == rtc_values(OLD)
+    assert "clock not changed" in r.stderr
+    assert not source.exists()
+
+
+def test_a_step_past_the_deadline_does_not_set_the_system_clock(helper):
+    # Slow but successful writes: by the time they end, the caller may have given up and the
+    # time to set is stale, so the system clock is left alone and the RTC put back
+    helper.limits(5, 1)
+    r, lines, source = helper(SLOW_S="0.3")
+    assert r.returncode == 1, (r.returncode, r.stderr)
+    assert not any(line.startswith("date-set") for line in lines)
+    assert rtc_after(lines) == rtc_values(OLD)
+    assert "over 1 s" in r.stderr and "RTC put back" in r.stderr
+    assert not source.exists()
+
+
+def test_seconds_from_the_environment_does_not_move_the_deadline(helper):
+    # bash takes SECONDS from the environment at startup; the helper resets it
+    r, lines, _ = helper(SECONDS="100")
+    assert r.returncode == 0, (r.returncode, r.stderr)
+    assert lines[-1].startswith("date-set")
