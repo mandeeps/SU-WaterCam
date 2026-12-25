@@ -127,6 +127,34 @@ def test_video_binds_loopback_unless_overridden():
     assert video.bind_address("0.0.0.0") == "0.0.0.0"
 
 
+def _proc_gone(pid):
+    """True once pid has exited (zombie or reaped). If the process is reaped
+    between open() and read(), the read raises ProcessLookupError (ESRCH)."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()[0] == "Z"
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+
+
+def test_proc_gone_counts_a_process_reaped_mid_read_as_gone():
+    # Seen in CI: the process was reaped after open() succeeded, so read()
+    # raised ProcessLookupError and the stream_videos test errored out.
+    from unittest.mock import mock_open
+    m = mock_open()
+    m.return_value.read.side_effect = ProcessLookupError(3, "No such process")
+    with patch("builtins.open", m):
+        assert _proc_gone(12345) is True
+
+
+def test_every_proc_poll_in_this_file_uses_proc_gone():
+    # Both stream_videos tests once had their own copy of this helper; only
+    # one got the ProcessLookupError fix at first. Keep a single reader.
+    src = Path(__file__).read_text()
+    needle = 'open(f"/proc/{pid}' + '/stat")'  # split so this line doesn't match
+    assert src.count(needle) == 1
+
+
 def _run_video_sh(tmp_path, tools, *args):
     """Run tools/video.sh with only the named stub camera tools on PATH."""
     import shutil
@@ -191,15 +219,8 @@ def test_stream_videos_stops_its_background_servers(tmp_path):
     if not pidfile.exists():
         return  # started, then stopped by the trap before it wrote its pid
     pid = int(pidfile.read_text())
-
-    def gone():
-        try:
-            with open(f"/proc/{pid}/stat") as f:
-                return f.read().rsplit(")", 1)[1].split()[0] == "Z"  # killed, not yet reaped
-        except FileNotFoundError:
-            return True
     for _ in range(30):
-        if gone():
+        if _proc_gone(pid):
             return
         time.sleep(0.1)
     os.kill(pid, signal.SIGKILL)
@@ -244,14 +265,8 @@ def test_stream_videos_stops_its_servers_when_the_session_ends_during_npm(tmp_pa
         os.killpg(proc.pid, getattr(signal, sig_name))   # as the terminal does: the whole job
         proc.wait(timeout=10)
 
-        def gone():
-            try:
-                with open(f"/proc/{pid}/stat") as f:
-                    return f.read().rsplit(")", 1)[1].split()[0] == "Z"
-            except FileNotFoundError:
-                return True
         for _ in range(30):
-            if gone():
+            if _proc_gone(pid):
                 return
             time.sleep(0.1)
         pytest.fail("stream_videos.sh left video.py running")
