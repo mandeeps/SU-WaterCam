@@ -118,8 +118,9 @@ then shows two boots for that wake.
   [armed startup - 2 min, + `scheduled_wake_window_minutes` (20)]. If it does,
   this was a scheduled wake that dipped, and the cycle runs. Otherwise it
   treats it as power returning after an outage: it logs `Recovery boot: …`,
-  arms the first ON slot at least `min_delay_minutes` (120) away and powers
-  off, so the battery charges first.
+  arms the first ON slot at least `min_delay_minutes` (120) away, and never
+  under 4 minutes so the shutdown can finish, and powers off, so the battery
+  charges first. Unusable settings fall back to the defaults (CONFIGURATION).
 - `tools/ensure_next_wake.py` (`wittypi-next-wake.service`, runs as the system
   stops, whatever stopped it): if no startup is armed, the armed one is less
   than 120 s away, or it is later than the next ON slot, it arms the first ON

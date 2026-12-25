@@ -248,7 +248,7 @@ def test_a_short_min_delay_never_arms_a_slot_the_shutdown_could_miss(now):
     # min_delay 0 or 1 would arm 21:00 for the current second or 70 s ahead; the halt can
     # take two minutes, so the next slot is used
     wake, source = rb.choose_wake(ts(now), dict(SETTINGS, min_delay_minutes=0), FIELD_WPI)
-    assert datetime.fromtimestamp(wake) == datetime(2026, 9, 20, 23, 0, 0) and "schedule" in source
+    assert datetime.fromtimestamp(wake) == datetime(2026, 9, 20, 23, 0, 0) and "slot" in source
 
 
 def test_a_short_min_delay_keeps_a_slot_four_minutes_out():
