@@ -87,12 +87,12 @@ Described in WITTYPI_SCHEDULING "Recovery boot".
 
 | Key | Default | Notes |
 |---|---|---|
-| `enabled` | true | The behavior is described; the key is not named. JSON `true`/`false` only |
-| `min_delay_minutes` | 120 | 0–10080 (7 days) |
-| `fallback_delay_minutes` | 120 | Wake delay when no schedule slot fits (no `schedule.wpi`, ended, WAIT states, or the slot found is under a minute away). 5–10080 |
+| `enabled` | true | The behavior is described; the key is not named. Only JSON `false` turns it off (`0` or `null` count as unusable and give the default, on) |
+| `min_delay_minutes` | 120 | 0–10080 (7 days). The wake is always at least 4 minutes away, so the shutdown can finish |
+| `fallback_delay_minutes` | 120 | Wake delay when no schedule slot fits (no `schedule.wpi`, ended, or WAIT states). 5–10080 |
 | `scheduled_wake_window_minutes` | 20 | 0–240 |
 
-A value outside its range, of the wrong type, or a `recovery_boot` entry that is not an object is reported at boot and the default is used instead (#445).
+A value outside its range, of the wrong type, or a `recovery_boot` entry that is not an object is reported (at boot by recovery_boot, at shutdown by ensure_next_wake) and the default is used instead (#445).
 
 ## `wake_backstops` section (`runtime_config.json`)
 

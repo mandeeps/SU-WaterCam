@@ -1,8 +1,8 @@
 """Tests for tools/recovery_boot.py (sleep after a power outage until the battery recharges)."""
 
+import math
 import os
 import sys
-import math
 import time
 from datetime import datetime
 
@@ -227,7 +227,11 @@ def test_unusable_window_falls_back_to_the_default(value):
 
 @pytest.mark.parametrize("value", ["false", 0, None])
 def test_enabled_must_be_a_boolean(value):
+    # 0 and null used to turn recovery boot off; only JSON false does now (as field_setup)
     assert rb.checked_settings({"enabled": value})["enabled"] is True
+    defer, _ = rb.decide(POWER, ts("2026-09-20 20:10:08"), LOG_BEFORE_OUTAGE, rb.checked_settings({"enabled": value}))
+    assert defer
+    assert not rb.decide(POWER, ts("2026-09-20 20:10:08"), LOG_BEFORE_OUTAGE, rb.checked_settings({"enabled": False}))[0]
 
 
 @pytest.mark.parametrize("text", ['[1, 2]', '{"recovery_boot": [1]}', '{"recovery_boot": 5}', '"x"',
@@ -239,11 +243,17 @@ def test_malformed_config_gives_the_defaults(tmp_path, text):
     assert rb.load_settings(str(cfg)) == rb.DEFAULTS
 
 
-def test_min_delay_under_a_minute_never_arms_the_slot_starting_now():
-    # min_delay 0 at a slot start would arm the alarm for the current second
-    now = ts("2026-09-20 21:00:00")
-    wake, source = rb.choose_wake(now, dict(SETTINGS, min_delay_minutes=0), FIELD_WPI)
-    assert wake == now + 120 * 60 and "fixed delay" in source
+@pytest.mark.parametrize("now", ["2026-09-20 21:00:00", "2026-09-20 20:58:50", "2026-09-20 20:56:01"])
+def test_a_short_min_delay_never_arms_a_slot_the_shutdown_could_miss(now):
+    # min_delay 0 or 1 would arm 21:00 for the current second or 70 s ahead; the halt can
+    # take two minutes, so the next slot is used
+    wake, source = rb.choose_wake(ts(now), dict(SETTINGS, min_delay_minutes=0), FIELD_WPI)
+    assert datetime.fromtimestamp(wake) == datetime(2026, 9, 20, 23, 0, 0) and "schedule" in source
+
+
+def test_a_short_min_delay_keeps_a_slot_four_minutes_out():
+    wake, _ = rb.choose_wake(ts("2026-09-20 20:56:00"), dict(SETTINGS, min_delay_minutes=1), FIELD_WPI)
+    assert datetime.fromtimestamp(wake) == datetime(2026, 9, 20, 21, 0, 0)
 
 
 @pytest.mark.parametrize("min_delay", [0, 0.5, 1, 30, 120, 7 * 24 * 60] + BAD_NUMBERS)

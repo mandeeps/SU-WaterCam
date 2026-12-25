@@ -85,8 +85,10 @@ _RANGES = {
     "fallback_delay_minutes": (5, 7 * 24 * 60),
     "scheduled_wake_window_minutes": (0, 240),
 }
-# A wake closer than this is replaced by the fallback delay (never arm one in the past).
-MIN_LEAD_S = 60
+# The wake must leave the shutdown time to finish before the alarm fires: the halt can take
+# up to two minutes, and a startup alarm that fires before the Witty Pi has cut the power is
+# missed. Same lead as tools/safe_restart.py; the fallback's 5-minute minimum is above it.
+MIN_LEAD_S = 240
 
 
 def checked_settings(raw) -> dict:
@@ -200,11 +202,11 @@ def next_on_start(schedule, not_before: float) -> Optional[float]:
 
 def choose_wake(now: float, settings: dict, schedule_text: Optional[str]) -> Tuple[float, str]:
     settings = checked_settings(settings)
-    not_before = now + settings["min_delay_minutes"] * 60
+    not_before = now + max(settings["min_delay_minutes"] * 60, MIN_LEAD_S)
     schedule = parse_schedule(schedule_text) if schedule_text else None
     if schedule:
         wake = next_on_start(schedule, not_before)
-        if wake is not None and wake >= now + MIN_LEAD_S:
+        if wake is not None:
             return wake, "next schedule.wpi slot"
     return now + settings["fallback_delay_minutes"] * 60, "fixed delay (no usable schedule.wpi)"
 
