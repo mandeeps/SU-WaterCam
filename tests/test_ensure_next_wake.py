@@ -629,16 +629,18 @@ def test_main_recovery_estimate_ignores_a_bad_fallback_setting(node, monkeypatch
 @pytest.mark.parametrize("fallback", [1, 120, 600, True])
 @pytest.mark.parametrize("min_delay", [0, 1, 120, 240, -60, True, float("nan"), float("inf"), float("-inf")])
 @pytest.mark.parametrize("boot_at", ["13:00:00", "12:58:00"])     # 12:58: the 13:00 slot is under 4 min
-def test_recovery_estimate_is_never_before_what_the_boot_armed(tmp_path, monkeypatch, end, fallback, min_delay, boot_at):
+@pytest.mark.parametrize("loaded", ["checked", "raw"])     # raw: the estimate checks min_delay itself
+# (fallback_s is built from checked settings below, as main() gets it from rb.load_settings)
+def test_recovery_estimate_is_never_before_what_the_boot_armed(tmp_path, monkeypatch, end, fallback, min_delay, boot_at, loaded):
     # Opus reviews of fb3c85a/689d5ae: compare with recovery_boot.choose_wake at the boot
-    # (boot_at), the estimate at the shutdown 20 s later. Both read the settings through
-    # rb.checked_settings, as rb.load_settings does (#445)
+    # (boot_at), the estimate at the shutdown 20 s later. choose_wake gets the raw values
+    # (it runs rb.checked_settings itself, #445); load_settings returns them checked
     text = BENCH_WPI.replace("END   2035-01-01 23:59:59", "END   " + end)
     (tmp_path / "schedule.wpi").write_text(text)
     raw = dict(rb.DEFAULTS, min_delay_minutes=min_delay, fallback_delay_minutes=fallback)
     settings = rb.checked_settings(raw)
     monkeypatch.setattr(rb, "WITTYPI_DIR", str(tmp_path))
-    monkeypatch.setattr(rb, "load_settings", lambda: settings)
+    monkeypatch.setattr(rb, "load_settings", lambda: settings if loaded == "checked" else raw)
     boot = ts("2026-10-12 " + boot_at)
     armed, _ = rb.choose_wake(boot, raw, text)
     assert armed >= boot + rb.MIN_LEAD_S
