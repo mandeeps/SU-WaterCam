@@ -44,7 +44,7 @@ DEFAULTS = {
     "enabled": True,
     # Charging time the next wake must leave before it.
     "min_delay_minutes": 120,
-    # Used when schedule.wpi is missing, has ended, or uses WAIT states.
+    # Used when schedule.wpi is missing, has ended or is unusable (see parse_schedule).
     "fallback_delay_minutes": 120,
     # How long after the previously armed startup a boot still counts as that
     # scheduled wake (006 has restarted up to 13 minutes late).
