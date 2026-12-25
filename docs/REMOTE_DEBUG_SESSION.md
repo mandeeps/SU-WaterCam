@@ -49,6 +49,11 @@ is on WiFi.
 Values above `18` are capped at 4 h. On the node, the LoRa decoder sees it as
 category `18`, command `98`, value `NN`, read as hex.
 
+A start that arrives while field setup's cellular MTU check runs is kept and applied
+once the check is over (its cleanup would take cellular down under the session): see
+[CELLULAR_DATA.md](CELLULAR_DATA.md). `00` cancels a start kept this way, and one older
+than 40 minutes is dropped.
+
 ## Session actions
 
 While a session is up, the admin can ask the node to do one thing and get a short

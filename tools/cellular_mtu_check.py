@@ -121,6 +121,15 @@ WIFI_IFACE = "wlan0"
 #: The remote access session's state (tools/remote_debug.py): no check while one is on, since the
 #: cleanup takes cellular down under a session that still counts on it (#430 final review)
 REMOTE_STATE = os.path.join(_REPO, "data", "remote_debug.json")
+#: remote_debug's lock: held while the pointer is written and the session looked for, so a
+#: session start (which decides under it whether to defer) can't slip between the two.
+#: Opened read-only; created here only if remote_debug has never run, and then given to pi
+#: (root mustn't own the file pi opens read-write)
+REMOTE_LOCK = os.path.join(_REPO, "data", "remote_debug.lock")
+REMOTE_LOCK_WAIT_S = 20       # a session start holds it for minutes: then refuse, as a session would
+#: systemctl is-active answers for a unit still doing something (a job in its cleanup is
+#: "deactivating"), as remote_debug.BUSY_STATES and field_setup_steps._mtu_job_running
+BUSY_STATES = ("active", "activating", "deactivating", "reloading")
 
 # Outcomes of one size
 PASS, FAIL, UNTESTED, ERROR = "pass", "fail", "untested", "error"
@@ -836,6 +845,53 @@ def safety_timer_argv(unit: str, conn: str, setup: str, python: str, script: str
             python, script, "restore", conn, setup]
 
 
+def _check_busy(unit: str) -> bool:
+    """That check's job, safety timer or restore is still doing something (or systemctl
+    gave no answer)."""
+    for u in (f"{unit}.service", f"{unit}-restore.service"):
+        state = (_run(["systemctl", "is-active", u], timeout=15).stdout or "").strip()
+        if not state or state in BUSY_STATES:     # no answer (a timeout) counts as busy
+            return True
+    # The safety timer only while it hasn't fired (as remote_debug.mtu_check_running)
+    sub = (_run(["systemctl", "show", "-p", "SubState", "--value", f"{unit}-restore.timer"],
+                timeout=15).stdout or "").strip()
+    return not sub or sub == "waiting"
+
+
+def _take_remote_lock(wait_s: float = None) -> Optional[int]:
+    """remote_debug's lock (an fd; -1 if its folder doesn't exist), or None if it stayed busy
+    for wait_s."""
+    import fcntl
+    wait_s = REMOTE_LOCK_WAIT_S if wait_s is None else wait_s
+    try:
+        fd = os.open(REMOTE_LOCK, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        try:
+            # remote_debug has never run here: make the file it would make (0664, pi's)
+            fd = os.open(REMOTE_LOCK, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW, 0o664)
+            _fchown_pi(fd)            # by the open fd: pi can't swap the path meanwhile
+        except FileNotFoundError:
+            return -1
+    end = time.monotonic() + wait_s
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except OSError:
+            if time.monotonic() >= end:
+                os.close(fd)
+                return None
+            time.sleep(0.5)
+
+
+def _write_pointer(unit: str) -> None:
+    """In one step (a new file renamed over), so a reader never sees it empty or half written."""
+    tmp = f"{POINTER}.tmp.{os.getpid()}"
+    with open(tmp, "w") as f:
+        f.write(unit)
+    os.replace(tmp, POINTER)
+
+
 def _remote_session_active() -> bool:
     """A remote access session is on and not past its end (as last_downlink_check reads it)."""
     try:
@@ -924,7 +980,26 @@ def run_job(job: str, unit: str, probe_factory: Callable[[Any], Probe] = SystemP
         if _systemctl_active("ticktalk"):
             res["error"] = "the app (ticktalk) is running: put the unit on hold first"
             return 1
-        if _remote_session_active():
+        remote_lock = _take_remote_lock()
+        if remote_lock is None:
+            res["error"] = ("a remote access session is starting or stopping: wait until it is on "
+                            "or over, then repeat")
+            return 1
+        try:
+            other = running_unit()
+            if other and other != unit and _check_busy(other):
+                res["error"] = f"another cellular check ({other}) is running: wait until it ends"
+                return 1
+            # The pointer before the session check, both under remote_debug's lock: a session
+            # requested from here on is deferred until the cleanup is over
+            # (remote_debug.mtu_check_running); one already on refuses the check below
+            _write_pointer(unit)
+            pointed = True
+            session_on = _remote_session_active()
+        finally:
+            if remote_lock >= 0:
+                os.close(remote_lock)
+        if session_on:
             # The session's link isn't a cellular user, so the cleanup would take cellular down
             # under it: a cellular-only unit would be unreachable until the session ends
             res["error"] = ("a remote access session is on: end it (tools/remote_debug.py stop, or "
@@ -941,9 +1016,7 @@ def run_job(job: str, unit: str, probe_factory: Callable[[Any], Probe] = SystemP
         if t.returncode != 0:
             res["error"] = f"couldn't start the safety timer: {(t.stderr or t.stdout).strip()[-200:]}"
             return 1
-        with open(POINTER, "w") as f:
-            f.write(unit)
-        pointed = changed = True
+        changed = True
         _run(["nmcli", "device", "disconnect", WIFI_IFACE], timeout=30)
         from tools import usb_power
         from tools.lock_utils import CellularUsers
@@ -1004,11 +1077,6 @@ def run_job(job: str, unit: str, probe_factory: Callable[[Any], Probe] = SystemP
             phase("done")
         except OSError as e:
             res["phase_done"] = f"failed: {e}"
-        if pointed and running_unit() == unit:
-            try:
-                os.remove(POINTER)
-            except OSError:
-                pass
         release_claim(claim)
         if changed:
             left = False
@@ -1022,6 +1090,12 @@ def run_job(job: str, unit: str, probe_factory: Callable[[Any], Probe] = SystemP
                     res["cellular_down"] = f"failed: {e}"
             res["restore"] = restore(conn, setup, take_down=not left)
         _run(["systemctl", "stop", f"{timer}.timer"], timeout=15)
+        # Only now, with cellular and Wi-Fi restored: a deferred remote session starts after this
+        if pointed and running_unit() == unit:
+            try:
+                os.remove(POINTER)
+            except OSError:
+                pass
         if "sweep" not in res and partial.records:
             # Stopped mid-sweep: keep the tries; never complete, so nothing is saved from them
             res["sweep"] = {"best": partial.best, "complete": False, "stop": "the check was stopped mid-sweep",
@@ -1084,6 +1158,15 @@ def wait_confirm(folder: str, want_hash: str, window_s: float = CONFIRM_WINDOW_S
             return check_marker(marker, want_hash, received)
         sleep(3)
     return check_marker(marker, want_hash, None)
+
+
+def _fchown_pi(fd: int) -> None:
+    """Give pi a file root just made, through its open fd."""
+    if os.geteuid() != 0:
+        return
+    import pwd
+    pi = pwd.getpwnam("pi")
+    os.fchown(fd, pi.pw_uid, pi.pw_gid)
 
 
 def _chown_pi(path: str) -> None:

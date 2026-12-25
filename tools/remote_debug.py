@@ -31,6 +31,7 @@ import argparse
 import fcntl
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -43,6 +44,19 @@ DATA_DIR = os.path.join(REPO, "data")
 STATE_FILE = os.path.join(DATA_DIR, "remote_debug.json")
 REQUEST_FILE = os.path.join(DATA_DIR, "remote_debug_request.json")
 LOCK_FILE = os.path.join(DATA_DIR, "remote_debug.lock")
+#: A start request that came while the cellular MTU check ran (field setup): kept here,
+#: where remote-debug.path doesn't look, and started by a tick once the check is over
+DEFERRED_FILE = os.path.join(DATA_DIR, "remote_debug_deferred.json")
+#: A deferred request older than this is dropped: the check's job is killed at 20 min
+#: (cellular_mtu_check.JOB_KILL_S), and its cleanup then has up to 9 (JOB_STOP_S)
+DEFERRED_MAX_S = 40 * 60
+#: systemctl is-active answers that mean the unit is still doing something (as
+#: field_setup_steps._mtu_job_running): a job in its cleanup is "deactivating"
+BUSY_STATES = ("active", "activating", "deactivating", "reloading")
+#: The running check's unit name (cellular_mtu_check.POINTER, written by root); a test
+#: keeps the two the same
+MTU_POINTER = "/run/field-setup-mtu/current"
+MTU_UNIT_RE = re.compile(r"^field-setup-mtu-[0-9a-z-]{1,40}$")
 #: Readers outside this service (max_awake, the last downlink check, the WiFi
 #: policy) still honor a session this long past "until": the tick that ends it
 #: runs every 30 s
@@ -603,6 +617,12 @@ def start(minutes=DEFAULT_MINUTES, source="cli", handler=None, connection="cellu
     connection = connection if connection in CONNECTIONS else "cellular"
     with _Lock():
         state = load_state() or {}
+        if not session_in_force(state) and mtu_check_running():
+            # The check's cleanup takes cellular down: start once it is over. Decided under the
+            # lock the check also takes while it writes its pointer and looks for a session
+            defer({"minutes": minutes, "source": source, "connection": connection, "at": time.time()})
+            return {"deferred": True}
+        _remove(DEFERRED_FILE)                    # a newer request wins
         conn = _cellular_connection()
         if not conn and connection != "wifi":
             # a Wi-Fi-only unit: recorded as a Wi-Fi session, so status and uplinks say so
@@ -753,9 +773,14 @@ def _keep_bench_wifi_on():
         radio(True)
 
 
-def stop(shutdown=False, handler=None, reason="requested"):
-    """End the session and restore normal operation."""
+def stop(shutdown=False, handler=None, reason="requested", cancel_deferred=False):
+    """End the session and restore normal operation. cancel_deferred: an explicit stop (a
+    downlink, the CLI) also cancels a start deferred until the MTU check is over; a session
+    that just ran out doesn't (a start can be deferred while a stale one is still marked on)."""
     with _Lock():
+        if cancel_deferred and os.path.exists(DEFERRED_FILE):
+            log("cancelling the session deferred until the cellular MTU check is over")
+            _remove(DEFERRED_FILE)
         state = load_state()
         if not state or not state.get("active"):
             log("no session running")
@@ -790,6 +815,65 @@ def stop(shutdown=False, handler=None, reason="requested"):
     return True
 
 
+def mtu_check_running():
+    """The cellular MTU check (tools/cellular_mtu_check.py) is under way: its pointer names
+    a unit whose job or restore is still active, or whose safety timer hasn't fired yet. The check takes cellular
+    down in its cleanup (or its timer does, if the job was killed), so a session started
+    meanwhile would lose its link. A pointer left by a job that ended without its cleanup
+    doesn't count once its timer has run."""
+    try:
+        with open(MTU_POINTER) as f:
+            unit = f.read().strip()
+    except OSError:
+        return False
+    if not MTU_UNIT_RE.match(unit):
+        return False
+    for u in (f"{unit}.service", f"{unit}-restore.service"):
+        rc, out = _run([SYSTEMCTL, "is-active", u], timeout=15)
+        if rc is None or out.strip() in BUSY_STATES:
+            return True                       # no answer counts as running, as in field setup
+    # The safety timer only while it hasn't fired: a fired one may stay loaded ("elapsed"),
+    # and its restore is counted above
+    rc, out = _run([SYSTEMCTL, "show", "-p", "SubState", "--value", f"{unit}-restore.timer"], timeout=15)
+    return rc is None or out.strip() == "waiting"
+
+
+def defer(req):
+    """Keep a start request until the MTU check is over (a newer one replaces it); call
+    with the lock held."""
+    _write_json(DEFERRED_FILE, dict(req, deferred_at=time.time(), deferred_mono=time.monotonic(),
+                                    boot_id=_boot_id()))
+    log(f"the cellular MTU check is running: the {req.get('minutes')} min session from "
+        f"{req.get('source', '?')} starts when it is over")
+
+
+def _deferred_age(req):
+    """Seconds since the request was deferred: on the monotonic clock in the same boot
+    (a clock step can't drop it), else on the wall clock; None if unreadable."""
+    mono, at = req.get("deferred_mono"), req.get("deferred_at")
+    if req.get("boot_id") == _boot_id() and isinstance(mono, (int, float)):
+        return time.monotonic() - mono
+    return time.time() - at if isinstance(at, (int, float)) else None
+
+
+def _deferred_due():
+    """The deferred request to start now, or None (none, too old, or the check still runs).
+    A request too old is dropped. Call with the lock held: it is taken from the file here,
+    so only one caller starts it."""
+    req = _read_json(DEFERRED_FILE)
+    if not req:
+        return None
+    age = _deferred_age(req)
+    if age is None or not 0 <= age <= DEFERRED_MAX_S:
+        log("dropping a deferred session request: too old (or its time is unreadable)")
+        _remove(DEFERRED_FILE)
+        return None
+    if mtu_check_running():
+        return None
+    _remove(DEFERRED_FILE)
+    return req
+
+
 def request(minutes, source, connection="cellular"):
     """Ask the timer to start (minutes > 0) or stop (0) a session: for callers that
     can't run it themselves (ticktalk stopping itself would end the call)."""
@@ -806,6 +890,9 @@ def tick():
         _remove(REQUEST_FILE)
         state = load_state()
         left = None
+        due = None
+        if not req and not (state and state.get("active")):
+            due = _deferred_due()
         if not req and state and state.get("active"):
             before = dict(state)
             old_until = state.get("until")
@@ -816,10 +903,17 @@ def tick():
                     _usb_extend(state["until"])     # the clock stepped: the USB holder follows
     if req:
         if int(req.get("minutes", 0)) > 0:
+            # start() defers it if the cellular MTU check is running
             start(req["minutes"], source=req.get("source", "request"),
                   connection=req.get("connection", "cellular"))
         else:
-            stop(reason=f"request from {req.get('source', '?')}")
+            stop(reason=f"request from {req.get('source', '?')}", cancel_deferred=True)
+        return
+    if due:
+        # start() defers it again if a new check began meanwhile
+        log(f"the cellular MTU check is over: starting the deferred session from {due.get('source', '?')}")
+        start(due.get("minutes", DEFAULT_MINUTES), source=due.get("source", "request"),
+              connection=due.get("connection", "cellular"))
         return
     if not state or not state.get("active"):
         _keep_bench_wifi_on()
@@ -1034,9 +1128,11 @@ def main(argv=None):
     sub.add_parser("tick")
     args = p.parse_args(argv)
     if args.cmd == "start":
-        start(args.minutes, connection=args.connection)
+        if start(args.minutes, connection=args.connection).get("deferred"):
+            print("The cellular MTU check is running: the session starts when it is over "
+                  "(remote-debug.timer). `stop` cancels it.")
     elif args.cmd == "stop":
-        stop(shutdown=args.shutdown)
+        stop(shutdown=args.shutdown, cancel_deferred=True)
     elif args.cmd == "tick":
         tick()
     else:

@@ -21,6 +21,8 @@ def node(tmp_path, monkeypatch):
     monkeypatch.setattr(rd, "STATE_FILE", str(tmp_path / "remote_debug.json"))
     monkeypatch.setattr(rd, "REQUEST_FILE", str(tmp_path / "remote_debug_request.json"))
     monkeypatch.setattr(rd, "LOCK_FILE", str(tmp_path / "remote_debug.lock"))
+    monkeypatch.setattr(rd, "DEFERRED_FILE", str(tmp_path / "remote_debug_deferred.json"))
+    monkeypatch.setattr(rd, "MTU_POINTER", str(tmp_path / "run" / "field-setup-mtu" / "current"))
     sim = MagicMock()
     sim.cell_active, sim.cell_managed, sim.boot = False, True, "boot-A"
 
@@ -176,6 +178,187 @@ def test_tick_applies_requests(node):
     rd.request(0, "ip")
     rd.tick()
     assert _state() is None
+
+
+# --- a request while the cellular MTU check runs ----------------------------------------------
+
+@pytest.fixture
+def mtu_check(node, monkeypatch):
+    """The MTU check's state as remote_debug sees it; `running` switches it."""
+    flag = {"running": True}
+    monkeypatch.setattr(rd, "mtu_check_running", lambda: flag["running"])
+    return flag
+
+
+def test_a_request_during_the_mtu_check_is_deferred_not_started(node, mtu_check):
+    # The check's cleanup takes cellular down: a session started now would lose its link
+    rd.request(60, "lora")
+    rd.tick()
+    assert _state() is None
+    node.up.assert_not_called()
+    node.systemctl.assert_not_called()
+    assert json.load(open(rd.DEFERRED_FILE))["source"] == "lora"
+    rd.tick()                                       # still running: still waiting
+    assert _state() is None and os.path.exists(rd.DEFERRED_FILE)
+
+
+def test_the_deferred_session_starts_once_the_check_is_over(node, mtu_check):
+    rd.request(120, "ip", connection="auto")
+    rd.tick()
+    mtu_check["running"] = False
+    rd.tick()
+    st = _state()
+    assert st["active"] and st["source"] == "ip" and st["mode"] == "auto"
+    assert 119 * 60 < st["until"] - time.time() <= 120 * 60
+    assert not os.path.exists(rd.DEFERRED_FILE)
+
+
+def test_a_stop_cancels_a_deferred_request(node, mtu_check):
+    rd.request(60, "lora")
+    rd.tick()
+    rd.request(0, "lora")
+    rd.tick()
+    mtu_check["running"] = False
+    rd.tick()
+    assert _state() is None and not os.path.exists(rd.DEFERRED_FILE)
+
+
+def test_a_newer_request_replaces_the_deferred_one(node, mtu_check):
+    rd.request(60, "lora")
+    rd.tick()
+    rd.request(30, "ip", connection="wifi")
+    rd.tick()
+    d = json.load(open(rd.DEFERRED_FILE))
+    assert (d["minutes"], d["source"], d["connection"]) == (30, "ip", "wifi")
+
+
+def _deferred(age_mono, age_wall, boot):
+    rd._write_json(rd.DEFERRED_FILE, {"minutes": 60, "source": "lora", "connection": "cellular",
+                                      "deferred_mono": time.monotonic() - age_mono if age_mono is not None else None,
+                                      "deferred_at": time.time() - age_wall if age_wall is not None else "x",
+                                      "boot_id": boot})
+
+
+@pytest.mark.parametrize("age_mono, age_wall, same_boot", [
+    (rd.DEFERRED_MAX_S + 60, 60, True),        # too old on the monotonic clock
+    (-3600, 60, True),                          # garbled: deferred in the future
+    (None, None, True),                         # no usable time at all
+    (None, rd.DEFERRED_MAX_S + 60, False),      # another boot: the wall clock decides
+])
+def test_a_deferred_request_too_old_or_garbled_is_dropped(node, mtu_check, age_mono, age_wall, same_boot):
+    _deferred(age_mono, age_wall, node.boot if same_boot else "boot-old")
+    mtu_check["running"] = False
+    rd.tick()
+    assert _state() is None and not os.path.exists(rd.DEFERRED_FILE)
+    node.up.assert_not_called()
+
+
+@pytest.mark.parametrize("age_wall", [-300, rd.DEFERRED_MAX_S + 600])
+def test_a_clock_step_doesnt_drop_a_deferred_request(node, mtu_check, age_wall):
+    # LoRa or server time can step the clock either way while it waits; in the same boot
+    # its age comes from the monotonic clock
+    _deferred(120, age_wall, node.boot)
+    mtu_check["running"] = False
+    rd.tick()
+    assert _state()["source"] == "lora" and not os.path.exists(rd.DEFERRED_FILE)
+
+
+def test_start_itself_defers_during_the_check(node, mtu_check):
+    # Decided under the lock the check also takes while it writes its pointer, so a start
+    # can't slip in between the check's pointer and its own session check
+    assert rd.start(30, source="cli") == {"deferred": True}
+    assert _state() is None and json.load(open(rd.DEFERRED_FILE))["minutes"] == 30
+    node.up.assert_not_called()
+
+
+def test_a_stale_active_state_doesnt_skip_the_deferral(node, mtu_check):
+    # "active" but long past its end (remote-debug.service failed): not a session in force
+    rd._write_json(rd.STATE_FILE, {"active": True, "until": time.time() - 3600, "boot_id": node.boot})
+    rd.request(60, "ip")
+    rd.tick()
+    assert os.path.exists(rd.DEFERRED_FILE)
+    node.up.assert_not_called()
+
+
+def test_a_running_session_is_extended_even_during_the_check(node, mtu_check):
+    mtu_check["running"] = False
+    rd.start(30, source="lora")
+    mtu_check["running"] = True
+    rd.request(120, "ip")
+    rd.tick()
+    assert 119 * 60 < _state()["until"] - time.time() <= 120 * 60
+    assert not os.path.exists(rd.DEFERRED_FILE)
+
+
+def test_a_session_running_out_doesnt_drop_a_deferred_start(node, mtu_check):
+    # Deferred while a stale session was still marked on: its expiry mustn't lose it
+    rd._write_json(rd.STATE_FILE, {"active": True, "until": time.time() - 3600, "boot_id": node.boot,
+                                   "connection": "Quectel"})
+    assert rd.start(60, source="lora") == {"deferred": True}
+    rd.tick()                                       # the stale session is ended: time is up
+    assert _state() is None and os.path.exists(rd.DEFERRED_FILE)
+    mtu_check["running"] = False
+    rd.tick()
+    assert _state()["source"] == "lora"
+
+
+def test_the_cli_start_is_deferred_too_and_stop_cancels_it(node, mtu_check, capsys):
+    rd.main(["start", "--minutes", "30"])
+    assert _state() is None and json.load(open(rd.DEFERRED_FILE))["source"] == "cli"
+    assert "starts when it is over" in capsys.readouterr().out
+    rd.main(["stop"])
+    assert not os.path.exists(rd.DEFERRED_FILE)
+
+
+def test_mtu_check_running_reads_the_pointer_and_the_units(node, monkeypatch):
+    active = {}
+    calls = []
+
+    def run(cmd, timeout=30):
+        calls.append(cmd)
+        if cmd[-1] in active:
+            return active[cmd[-1]]
+        return 3, "inactive"
+    monkeypatch.setattr(rd, "_run", run)
+    assert rd.mtu_check_running() is False           # no pointer
+    os.makedirs(os.path.dirname(rd.MTU_POINTER))
+    with open(rd.MTU_POINTER, "w") as f:
+        f.write("../../etc/passwd")
+    assert rd.mtu_check_running() is False and calls == []      # not a unit name: never asked
+    unit = "field-setup-mtu-101500-ab12"
+    with open(rd.MTU_POINTER, "w") as f:
+        f.write(unit + "\n")
+    assert rd.mtu_check_running() is False           # a pointer left by an ended job
+    for u, answer in ((f"{unit}.service", (0, "active")), (f"{unit}-restore.timer", (0, "waiting")),
+                      (f"{unit}-restore.service", (0, "active"))):
+        active.clear()
+        active[u] = answer
+        assert rd.mtu_check_running() is True, u     # the job, or a killed job's timer or restore
+    active.clear()
+    active[f"{unit}-restore.timer"] = (0, "elapsed")   # fired, its restore done: not running
+    assert rd.mtu_check_running() is False
+    active.clear()
+    active[f"{unit}.service"] = (3, "deactivating")  # the job's cleanup after a stop or its time limit
+    assert rd.mtu_check_running() is True
+    active[f"{unit}.service"] = (None, "timed out")  # no answer: counted as running
+    assert rd.mtu_check_running() is True
+    active[f"{unit}.service"] = (3, "failed")
+    assert rd.mtu_check_running() is False
+
+
+def test_the_pointer_and_unit_names_match_the_mtu_check():
+    from tools import cellular_mtu_check as m
+    src = open(rd.__file__).read()
+    assert f'MTU_POINTER = "{m.RUN_DIR}/current"' in src and m.POINTER == f"{m.RUN_DIR}/current"
+    assert rd.MTU_UNIT_RE.pattern == m.UNIT_RE.pattern
+    assert rd.DEFERRED_MAX_S > m.JOB_KILL_S + m.JOB_STOP_S
+    assert rd.BUSY_STATES == m.BUSY_STATES
+
+
+def test_the_deferred_file_isnt_watched_by_the_path_unit():
+    # Watched, it would start remote-debug.service on every write and loop while the check runs
+    path = open(os.path.join(os.path.dirname(rd.__file__), "..", "config", "remote-debug.path")).read()
+    assert "remote_debug_deferred" not in path
 
 
 def test_restore_never_rewrites_the_schedule():

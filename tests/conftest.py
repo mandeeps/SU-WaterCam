@@ -172,7 +172,8 @@ def _mock_serial_port(monkeypatch, tmp_path):
 _NODE_PATHS = {
     "witty_pi_4": {"WITTYPI_DIRECTORY": "wittypi", "SCHEDULE_FILE_PATH": "wittypi/schedule.wpi"},
     "recovery_boot": {"WITTYPI_DIR": "wittypi"},
-    "remote_debug": {"WITTYPI_DIR": "wittypi"},
+    "remote_debug": {"WITTYPI_DIR": "wittypi", "MTU_POINTER": "run/field-setup-mtu/current",
+                     "DEFERRED_FILE": "data/remote_debug_deferred.json"},
     "wait_for_wittypi_schedule": {"WITTYPI_LOG": "wittypi/wittyPi.log"},
     "transmit_ip": {"_DEFAULT_CONFIG_PATH": "runtime_config.json", "CLOCK_REFUSED": "data/clock_refused.json"},
     "node_version": {"CACHE_PATH": "watercam-version.json", "MODEL_INFO_PATH": "segformer/model.json"},

@@ -176,15 +176,11 @@ breaks connections. So:
   happens to the job. One run uses about 4 MB. Background:
   documentation `CELLULAR_MTU.md`.
   The check doesn't start while a remote access session is on (its cleanup would
-  take cellular down under the session). Known limit: don't request a session
-  while the check runs (its 18 minutes). A cellular session (18 98, or 18 9A with
-  no known Wi-Fi in range) requested then finds cellular up, so it doesn't bring
-  it up itself, and the check's cleanup takes cellular down under it: a
-  cellular-only unit is unreachable until that session ends. A Wi-Fi session
-  (18 99 or 18 9A) with a known network in range rejoins Wi-Fi mid-check, which
-  probably spoils the check instead. If it happened, end the session (End remote
-  debug on the dashboard, `18 98 00`, or `tools/remote_debug.py stop` on site)
-  or let it run out, then request a new one.
+  take cellular down under the session). A session requested while the check runs
+  (its 18 minutes, plus the cleanup) is kept and starts once the check is over and
+  cellular and Wi-Fi are restored (`tools/remote_debug.py`, deferred request); a stop
+  or a newer request replaces it, and it is dropped after 40 minutes. A session already
+  on keeps the check from starting.
 - **The readiness check** warns when a cellular unit's profile is still on
   automatic (#377) or set outside 1360-1460.
 

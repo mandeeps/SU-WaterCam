@@ -544,6 +544,7 @@ def job(tmp_path, monkeypatch):
     monkeypatch.setattr(m, "RUN_DIR", str(tmp_path / "run"))
     monkeypatch.setattr(m, "POINTER", str(tmp_path / "run" / "current"))
     monkeypatch.setattr(m, "REMOTE_STATE", str(tmp_path / "remote_debug.json"))
+    monkeypatch.setattr(m, "REMOTE_LOCK", str(tmp_path / "remote_debug.lock"))
     monkeypatch.setattr(m, "_root_dir", lambda path, mode=0o755: os.makedirs(path, exist_ok=True))
     d = tmp_path / "session" / "mtu_check"
     d.mkdir(parents=True)
@@ -749,6 +750,7 @@ def system(job, monkeypatch):
     monkeypatch.setattr(m, "_run", run)
     monkeypatch.setattr(m.time, "sleep", lambda s: None)
     monkeypatch.setattr(m, "_systemctl_active", lambda unit: False)
+    monkeypatch.setattr(m, "_check_busy", lambda unit: False)
     monkeypatch.setattr(m, "claim_cellular", lambda: calls.append(["claim"]) or 7)
     monkeypatch.setattr(m, "release_claim", lambda fd: calls.append(["release", fd]))
     monkeypatch.setattr(m, "_chown_pi", lambda path: calls.append(["chown", path]))
@@ -869,6 +871,7 @@ def test_refuses_to_start_during_a_remote_access_session_and_changes_nothing(job
     assert not any(c[0] in ("claim", "cellular_down", "systemd-run") for c in system["calls"])
     assert system["restored"] == []
     assert "remote access session" in _result_of()["error"]
+    assert not os.path.exists(m.POINTER)           # its own pointer, written first, is gone again
 
 
 @pytest.mark.parametrize("state", [{"active": True, "until": 1000.0}, {"active": False}, "{garbled", None])
@@ -896,9 +899,133 @@ def test_a_refused_job_leaves_the_running_jobs_pointer(job, system, monkeypatch)
     os.makedirs(m.RUN_DIR, exist_ok=True)
     with open(m.POINTER, "w") as f:
         f.write("field-setup-mtu-running-1")
-    monkeypatch.setattr(m, "claim_cellular", lambda: None)
+    monkeypatch.setattr(m, "_check_busy", lambda unit: unit == "field-setup-mtu-running-1")
     assert m.run_job(str(job), UNIT) == 1
     assert open(m.POINTER).read() == "field-setup-mtu-running-1"
+    assert "another cellular check" in _result_of()["error"]
+    assert not any(c[0] in ("claim", "cellular_down", "systemd-run") for c in system["calls"])
+
+
+def test_a_stale_pointer_from_an_ended_job_is_replaced(job, system, monkeypatch):
+    os.makedirs(m.RUN_DIR, exist_ok=True)
+    with open(m.POINTER, "w") as f:
+        f.write("field-setup-mtu-ended-1")          # its job is no longer active
+    seen = []
+    monkeypatch.setattr(system["transmit_ip"], "cellular_up",
+                        lambda conn, t: seen.append(open(m.POINTER).read()) or False)
+    m.run_job(str(job), UNIT)
+    assert seen == [UNIT] and not os.path.exists(m.POINTER)
+
+
+def test_the_pointer_stays_until_the_cleanup_is_done(job, system, monkeypatch):
+    # A remote session deferred while the check runs starts once the pointer is gone
+    # (remote_debug.mtu_check_running): only after cellular and Wi-Fi are restored
+    seen = {}
+
+    def restore(conn, setup, take_down=True):
+        seen["restore"] = m.running_unit()
+        return {"setup_restored": True}
+    monkeypatch.setattr(m, "restore", restore)
+    orig = m._run
+
+    def run(argv, timeout=60):
+        if argv[:2] == ["systemctl", "stop"]:
+            seen["timer_stop"] = m.running_unit()
+        return orig(argv, timeout)
+    monkeypatch.setattr(m, "_run", run)
+    monkeypatch.setattr(system["transmit_ip"], "cellular_up", lambda conn, t: False)
+    m.run_job(str(job), UNIT)
+    assert seen == {"restore": UNIT, "timer_stop": UNIT}
+    assert not os.path.exists(m.POINTER)
+
+
+def test_check_busy_counts_a_job_in_cleanup_and_a_restore(monkeypatch):
+    answers = {}
+
+    def run(argv, timeout=60):
+        rc, out = answers.get(argv[-1], (3, "inactive"))
+        return subprocess.CompletedProcess(argv, rc, out + "\n", "")
+    monkeypatch.setattr(m, "_run", run)
+    u = "field-setup-mtu-090000-ab12"
+    assert m._check_busy(u) is False
+    answers[f"{u}-restore.timer"] = (0, "elapsed")       # fired and done: a killed job's leftover
+    assert m._check_busy(u) is False
+    for unit, answer in ((f"{u}.service", (3, "deactivating")), (f"{u}-restore.timer", (0, "waiting")),
+                         (f"{u}-restore.service", (0, "activating")), (f"{u}.service", (1, ""))):
+        answers.clear()
+        answers[unit] = answer
+        assert m._check_busy(u) is True, (unit, answer)
+
+
+def test_remote_debugs_lock_is_held_over_the_pointer_and_the_session_check(job, system, monkeypatch, tmp_path):
+    import fcntl
+    open(m.REMOTE_LOCK, "w").close()
+    seen = []
+
+    def session_active():
+        fd = os.open(m.REMOTE_LOCK, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            seen.append("free")
+        except OSError:
+            seen.append(("held", m.running_unit()))
+        finally:
+            os.close(fd)
+        return False
+    monkeypatch.setattr(m, "_remote_session_active", session_active)
+    monkeypatch.setattr(system["transmit_ip"], "cellular_up", lambda conn, t: False)
+    m.run_job(str(job), UNIT)
+    assert seen == [("held", UNIT)]
+    fd = os.open(m.REMOTE_LOCK, os.O_RDONLY)            # released afterwards
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    os.close(fd)
+
+
+def test_a_busy_remote_debug_lock_refuses_the_check_and_changes_nothing(job, system, monkeypatch):
+    # A session start holds it for minutes; that session would refuse the check anyway
+    import fcntl
+    open(m.REMOTE_LOCK, "w").close()
+    holder = os.open(m.REMOTE_LOCK, os.O_RDONLY)
+    fcntl.flock(holder, fcntl.LOCK_EX)
+    monkeypatch.setattr(m, "REMOTE_LOCK_WAIT_S", 0.2)
+    try:
+        assert m.run_job(str(job), UNIT) == 1
+    finally:
+        os.close(holder)
+    assert "starting or stopping" in _result_of()["error"]
+    assert not os.path.exists(m.POINTER)
+    assert not any(c[0] in ("claim", "cellular_down", "systemd-run") for c in system["calls"])
+
+
+def test_a_missing_remote_debug_lock_is_made_and_given_to_pi(job, system, monkeypatch):
+    # remote_debug never ran here: the job still decides under the lock, in pi's file
+    assert not os.path.exists(m.REMOTE_LOCK)
+    given = []
+    monkeypatch.setattr(m, "_fchown_pi", lambda fd: given.append(fd))
+    fd = m._take_remote_lock(0)
+    assert fd is not None and fd >= 0
+    os.close(fd)
+    assert os.path.exists(m.REMOTE_LOCK) and given == [fd]
+
+
+def test_the_pointer_is_replaced_in_one_step(job, monkeypatch):
+    os.makedirs(m.RUN_DIR, exist_ok=True)
+    m._write_pointer("field-setup-mtu-old-1")
+    replaced = []
+    real = os.replace
+    monkeypatch.setattr(m.os, "replace", lambda a, b: (replaced.append((a, b)), real(a, b))[1])
+    m._write_pointer(UNIT)
+    assert replaced and replaced[0][1] == m.POINTER and open(m.POINTER).read() == UNIT
+    assert os.listdir(m.RUN_DIR) == ["current"]
+
+
+def test_the_pointer_is_written_before_the_session_check(job, system, monkeypatch):
+    # A session requested from then on is deferred rather than started under the check
+    seen = []
+    monkeypatch.setattr(m, "_remote_session_active", lambda: seen.append(m.running_unit()) or False)
+    monkeypatch.setattr(system["transmit_ip"], "cellular_up", lambda conn, t: False)
+    m.run_job(str(job), UNIT)
+    assert seen == [UNIT]
 
 
 def test_a_job_doesnt_remove_a_pointer_another_job_wrote_since(job, system, monkeypatch):
