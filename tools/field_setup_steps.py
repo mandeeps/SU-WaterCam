@@ -888,6 +888,20 @@ ZONE_RESTART_UNITS = ["lora_daemon.service", "segformer_daemon.service", "tickta
 ZONE_RESTART_TIMEOUT_S = 300
 #: The RTC and the system clock agree to within this after the rewrite
 ZONE_RTC_TOLERANCE_S = 5
+#: With the zone already right, an RTC this far off the clock, and near a whole number of
+#: quarter hours (ZONE_QUARTER_S +- ZONE_QUARTER_SLACK_S), is still in an old zone: a change cut
+#: short after timedatectl but before the RTC rewrite, from before the pending marker below.
+#: Zones differ by quarter hours; ordinary RTC drift is seconds
+ZONE_RTC_STALE_S = 10 * 60
+ZONE_QUARTER_S = 15 * 60
+ZONE_QUARTER_SLACK_S = 120
+#: Written when a zone change starts and removed once it has passed: a rerun that finds it
+#: finishes the change, wherever it was cut short (the services still on the old zone, say)
+ZONE_PENDING = "zone_change_pending.json"
+
+
+def _zone_pending_path() -> str:
+    return os.path.join(REPO, "data", ZONE_PENDING)
 
 
 def _wittypi_shell(commands: str) -> List[str]:
@@ -913,6 +927,15 @@ def change_zone(ctx: Context, zone: str) -> StepResult:
     alarms, set the zone, rewrite the RTC in it, rewrite (15 95) and re-arm the schedule,
     restart the services that cached the old zone, then read it all back."""
     ui = ctx.ui
+    if not ctx.dry_run:
+        try:
+            os.makedirs(os.path.dirname(_zone_pending_path()), exist_ok=True)
+            tmp = _zone_pending_path() + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump({"zone": zone, "started": time.time()}, f)
+            os.replace(tmp, _zone_pending_path())
+        except OSError as e:
+            ui.say(f"  (could not note the change as pending: {e}; a rerun may not see it was cut short)")
     # The alarms first: once the RTC is rewritten in the new zone, an alarm set in the old
     # zone matches at a different moment, possibly in the next minutes (a shutdown mid-procedure)
     steps = [
@@ -986,12 +1009,46 @@ def change_zone(ctx: Context, zone: str) -> StepResult:
     if any(ok is False for ok in steps) or problems:
         return StepResult("fail", f"Time zone set to {zone}, but: " + "; ".join(
             problems or ["a step failed (see above)"]) + ". Fix it before the unit leaves (docs/TIME_SYNC.md).", vals)
+    try:
+        os.unlink(_zone_pending_path())
+    except OSError:
+        pass
     return StepResult("pass", f"Time zone set to {zone}; RTC rewritten and alarms re-armed in it.", vals)
 
 
-def step_timezone(ctx: Context) -> StepResult:
+def _stale_rtc_offset(ctx: Context) -> Optional[float]:
+    """The RTC's offset from the system clock when it looks like an old zone's (at least
+    ZONE_RTC_STALE_S, and near a whole number of quarter hours), else None (also when it can't
+    be read: the zone step then passes as before, and the clock checks elsewhere still see a
+    wrong RTC or clock)."""
+    r = ctx.run([VENV_PY, "-c", _ZONE_READBACK, WITTYPI_DIR], timeout=60)
+    try:
+        off = json.loads((r.stdout or "").strip().splitlines()[-1]).get("rtc_offset_s")
+    except (IndexError, ValueError, AttributeError):
+        return None
+    if isinstance(off, bool) or not isinstance(off, (int, float)):
+        return None
+    quarters = round(off / ZONE_QUARTER_S)
+    if abs(off) < ZONE_RTC_STALE_S or quarters == 0 or abs(off - quarters * ZONE_QUARTER_S) > ZONE_QUARTER_SLACK_S:
+        return None
+    return float(off)
+
+
+def _zone_change_pending() -> Optional[str]:
+    """The zone of a change that started and didn't pass, or None."""
+    try:
+        with open(_zone_pending_path()) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    zone = data.get("zone") if isinstance(data, dict) else None
+    return zone if isinstance(zone, str) and zone else "an unknown zone"
+
+
+def step_timezone(ctx: Context, zone: Optional[str] = None) -> StepResult:
     """Set this unit's time zone (field_setup.py --step timezone, unit held): records the
-    wanted zone and, when the system zone differs, runs the zone-change procedure."""
+    wanted zone and, when the system zone differs (or a change was cut short), runs the
+    zone-change procedure. zone: already chosen (phase A), so not asked again."""
     from tools import timezone_setting as tz
     ui = ctx.ui
     if not _held() and not ctx.dry_run:     # a dry run changes nothing (and its start step holds nothing)
@@ -999,7 +1056,8 @@ def step_timezone(ctx: Context) -> StepResult:
                                   "Hold it first (hold_awake true, as in bench mode), then repeat.", {})
     r = _zone_report(ctx)
     ui.say(f"  Time zone now: {tz.describe(r)}")
-    zone = ui.ask("  Time zone for this unit's site (IANA name)", default=r["wanted"] or tz.DEFAULT_ZONE).strip()
+    if zone is None:
+        zone = ui.ask("  Time zone for this unit's site (IANA name)", default=r["wanted"] or tz.DEFAULT_ZONE).strip()
     if not tz.known_zone(zone, tz.ZONEINFO):
         return StepResult("fail", f"'{zone}' is not a time zone on this unit (e.g. {tz.DEFAULT_ZONE}).", {})
     if r["wanted"] != zone:
@@ -1009,7 +1067,26 @@ def step_timezone(ctx: Context) -> StepResult:
         if not ok:
             return StepResult("fail", "The wanted time zone could not be recorded (see above).", {"zone": zone})
     if r["zone"] == zone:
-        return StepResult("pass", f"The unit is in {zone}, as wanted.", {"zone": zone, "changed": False})
+        pending = _zone_change_pending()
+        off = None if pending else _stale_rtc_offset(ctx)
+        if pending is None and off is None:
+            return StepResult("pass", f"The unit is in {zone}, as wanted.", {"zone": zone, "changed": False})
+        # The zone is right but the change behind it didn't finish: it stopped after timedatectl
+        # (a failed step, or the session dropped), and a plain rerun saw the zone match
+        if pending:
+            ui.say(f"  The system zone is {zone}, but a change to {pending} started and didn't finish: the")
+            ui.say("  Witty Pi's clock, its alarms or the services may still be on the old zone.")
+            why = f"a change to {pending} didn't finish"
+        else:
+            ui.say(f"  The system zone is {zone}, but the Witty Pi's clock is {off / 3600:+.2f} h off the system")
+            ui.say("  clock: an earlier zone change was probably cut short before the clock was rewritten.")
+            why = f"the Witty Pi's clock is {off / 3600:+.2f} h off (still in an old zone)"
+        if not ui.yes_no(f"  Finish it now (rewrite the Witty Pi's clock in {zone}, re-arm its alarms)?",
+                         default=True):
+            return StepResult("fail", f"The zone change isn't finished: {why}, so the unit may wake at the wrong "
+                                      "hours. Repeat this step to finish it.",
+                              {"zone": zone, "rtc_offset_s": off, "pending": pending})
+        return change_zone(ctx, zone)
     ui.say(f"  The system zone is {r['zone'] or 'unknown'}. Changing it rewrites the Witty Pi's clock and")
     ui.say("  clears and re-arms its alarms, which are kept in local time.")
     if not ui.yes_no(f"  Change the system time zone to {zone} now?", default=True):
@@ -1022,10 +1099,12 @@ def step_timezone_check(ctx: Context) -> StepResult:
     """Phase A: nothing to ask when the unit is already in its wanted zone."""
     from tools import timezone_setting as tz
     r = _zone_report(ctx)
-    if r["match"]:
+    if not r["match"]:
+        return step_timezone(ctx)
+    if _zone_change_pending() is None and _stale_rtc_offset(ctx) is None:
         ctx.ui.say(f"  Time zone: {tz.describe(r)}")
         return StepResult("pass", f"The unit is in {r['zone']}, as wanted.", {"zone": r["zone"], "changed": False})
-    return step_timezone(ctx)
+    return step_timezone(ctx, zone=r["zone"])    # a change cut short: finish it, without asking the zone again
 
 
 def step_wiggle(ctx: Context) -> StepResult:
