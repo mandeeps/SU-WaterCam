@@ -75,6 +75,9 @@ _ARMED = re.compile(ws.STAMP + r"Schedule next startup at:\s+(\d{4}-\d\d-\d\d \d
 _DAEMON_READY = re.compile(ws.STAMP + r"Pending for incoming shutdown command")
 _DURATION = re.compile(r"([DHMS])(\d+)")
 _UNIT_S = {"D": 86400, "H": 3600, "M": 60, "S": 1}
+# Longest schedule period accepted. A longer one is a corrupted or nonsense file, and one
+# too big for a float made next_on_start raise OverflowError at shutdown (#446).
+MAX_PERIOD_S = 366 * 86400
 
 
 # Accepted range of each numeric setting, in minutes. The startup alarm stores only the day of
@@ -151,7 +154,8 @@ def parse_schedule(text: str) -> Optional[Tuple[float, float, List[Tuple[str, in
     """(begin, end, [(state, seconds)]) from a schedule.wpi, or None if it can't be used.
 
     Mirrors runScript.sh. WAIT states hand the timing to something else, so a
-    schedule using them is reported as unusable.
+    schedule using them is reported as unusable, as is one whose period (all its
+    states together) is longer than MAX_PERIOD_S.
     """
     begin = end = None
     states = []
@@ -177,6 +181,8 @@ def parse_schedule(text: str) -> Optional[Tuple[float, float, List[Tuple[str, in
         except ValueError:
             return None
     if begin is None or end is None or not states:
+        return None
+    if sum(seconds for _, seconds in states) > MAX_PERIOD_S:
         return None
     if not any(s == "ON" for s, _ in states) or not any(s == "OFF" for s, _ in states):
         return None

@@ -250,6 +250,16 @@ def test_main_without_a_schedule_arms_the_fallback_wake(node):
     assert "fallback" in (node["dir"] / "wittyPi.log").read_text()
 
 
+@pytest.mark.parametrize("off", ["S" + "9" * 400, "D99999999999"])
+def test_main_with_a_huge_schedule_duration_arms_the_fallback_wake(node, off):
+    # #446: a 400-digit duration made next_on_start raise OverflowError out of main()
+    (node["dir"] / "schedule.wpi").write_text(BENCH_WPI.replace("OFF   H15 M45", "OFF   " + off))
+    node["regs"] = [0, 0, 0, 0]
+    assert nw.main([]) == 0
+    assert node["armed"] == [node["now"] + 120 * 60]
+    assert "no usable schedule.wpi" in (node["dir"] / "wittyPi.log").read_text()
+
+
 def test_main_without_a_schedule_keeps_a_future_alarm(node):
     (node["dir"] / "schedule.wpi").unlink()
     assert nw.main([]) == 0

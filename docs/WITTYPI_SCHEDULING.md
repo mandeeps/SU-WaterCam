@@ -126,6 +126,11 @@ then shows two boots for that wake.
   than 120 s away, or it is later than the next ON slot, it arms the first ON
   slot at least 120 s from now. It never moves a wake later than the next slot,
   and it writes alarm 1 directly (registers 27-30) and clears alarm 2.
+- Both treat a `schedule.wpi` they can't use (missing, `WAIT` states, a
+  malformed line, or ON/OFF states adding up to more than 366 days) as no
+  schedule: they use the fallback wake (`fallback_delay_minutes`, 120 min), except
+  that `ensure_next_wake` keeps an already armed startup that is close enough
+  (an emergency or remote-debug wake).
 - Both log `Schedule next startup at:  …` with **two spaces**, so the log shows
   which program armed a wake. `ensure_next_wake` writes a `Shutdown check: …`
   line just before it.
