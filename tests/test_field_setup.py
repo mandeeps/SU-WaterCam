@@ -509,7 +509,9 @@ def test_a_full_dry_run_rehearsal_changes_nothing(env, monkeypatch):
     # Default ON off: finish would set it, so the dry run must say so and not run i2cset
     regs = {7: 0, 17: 0, 21: 70, 41: 0, 47: 10}
     runner = FakeRunner([("take_reference_photo.py", _camera((2592, 1944)), 0), ("--mode log", "cal=3/3/3/3\n", 124),
-                         ("connection show", "Pixel hotspot:802-11-wireless\n", 0)] + _wittypi_rules(regs) + NODE)
+                         ("connection show", "Pixel hotspot:802-11-wireless\n", 0),
+                         ("armed_startup", _readback(), 0)]          # the zone step's RTC read-back
+                        + _wittypi_rules(regs) + NODE)
     monkeypatch.setattr(fs, "WIGGLE_S", 0.05)
     real_init = fs.Context.__init__
 
@@ -2028,6 +2030,112 @@ def test_a_unit_already_in_its_zone_is_left_alone(env):
     assert fs.step_timezone_check(ctx).status == "pass"
 
 
+def _readbacks(*rtc_offsets):
+    """A readback answer per call, in turn (the last one repeats)."""
+    seen = []
+
+    def answer(argv):
+        rtc = rtc_offsets[min(len(seen), len(rtc_offsets) - 1)]
+        seen.append(rtc)
+        return _readback(rtc=rtc, armed=None, expected=None, schedule=False)
+    return answer
+
+
+def test_a_zone_that_matches_with_the_rtc_still_in_the_old_zone_is_finished(env):
+    # An earlier change stopped after timedatectl (the RTC rewrite failed, or the session
+    # dropped): the rerun sees the zone match, but the RTC is 5 h off (UTC fields)
+    (env / "repo" / "runtime_config.json").write_text(json.dumps({"hold_awake": True}))
+    runner = FakeRunner([("armed_startup", _readbacks(5 * 3600.0, 0.4), 0)])
+    ctx, _ = ctx_for(["", "y"], runner)
+    r = fs.step_timezone(ctx)
+    assert r.status == "pass" and r.values.get("changed") is True, r.message
+    order = ["clear_shutdown_time", "clear_startup_time", "set-timezone America/New_York", "system_to_rtc"]
+    at = [next(i for i, c in enumerate(runner.calls) if sub in c) for sub in order]
+    assert at == sorted(at), runner.calls
+
+
+def test_declining_to_finish_a_cut_short_zone_change_fails_and_changes_nothing(env):
+    (env / "repo" / "runtime_config.json").write_text(json.dumps({"hold_awake": True}))
+    runner = FakeRunner([("armed_startup", _readbacks(-5 * 3600.0), 0)])
+    ctx, _ = ctx_for(["", "n"], runner)
+    r = fs.step_timezone(ctx)
+    assert r.status == "fail" and "old zone" in r.message and r.values["rtc_offset_s"] == -5 * 3600.0
+    assert not runner.ran("system_to_rtc") and not runner.ran("clear_startup_time")
+
+
+@pytest.mark.parametrize("rtc", [0.4, -45.0, fs.ZONE_RTC_STALE_S - 1, 2000.0, -1550.0])
+# the last two: big, but not near a whole number of quarter hours (a wrong clock, not a zone)
+def test_ordinary_rtc_drift_doesnt_redo_the_zone_change(env, rtc):
+    (env / "repo" / "runtime_config.json").write_text(json.dumps({"hold_awake": True}))
+    runner = FakeRunner([("armed_startup", _readbacks(rtc), 0)])
+    ctx, _ = ctx_for([""], runner)
+    r = fs.step_timezone(ctx)
+    assert r.status == "pass" and r.values["changed"] is False
+    assert not runner.ran("sudo")
+
+
+def test_phase_a_also_finishes_a_cut_short_zone_change(env):
+    (env / "repo" / "runtime_config.json").write_text(json.dumps({"hold_awake": True}))
+    runner = FakeRunner([("armed_startup", _readbacks(3600.0, 3600.0, 0.4), 0)])
+    ctx, _ = ctx_for(["y"], runner)                     # only the yes: the zone isn't asked again
+    r = fs.step_timezone_check(ctx)
+    assert r.status == "pass" and r.values.get("changed") is True, r.message
+    assert runner.ran("system_to_rtc")
+
+
+def _pending(env, zone="America/New_York"):
+    (env / "repo" / "data").mkdir(exist_ok=True)
+    (env / "repo" / "data" / fs.ZONE_PENDING).write_text(json.dumps({"zone": zone, "started": 1.0}))
+    return env / "repo" / "data" / fs.ZONE_PENDING
+
+
+def test_a_change_cut_short_after_the_rtc_rewrite_is_finished_from_its_marker(env):
+    # The RTC was rewritten, but the session dropped before the re-arm and the service restart:
+    # the RTC agrees with the clock, so only the marker shows the change didn't finish
+    (env / "repo" / "runtime_config.json").write_text(json.dumps({"hold_awake": True}))
+    marker = _pending(env)
+    runner = FakeRunner([("armed_startup", _readbacks(0.4), 0)])
+    ctx, _ = ctx_for(["", "y"], runner)
+    r = fs.step_timezone(ctx)
+    assert r.status == "pass" and r.values.get("changed") is True, r.message
+    assert runner.ran("try-restart") and runner.ran("system_to_rtc")
+    assert not marker.exists()                          # passed: no longer pending
+
+
+def test_declining_a_pending_change_fails_and_keeps_the_marker(env):
+    (env / "repo" / "runtime_config.json").write_text(json.dumps({"hold_awake": True}))
+    marker = _pending(env)
+    runner = FakeRunner([("armed_startup", _readbacks(0.4), 0)])
+    ctx, _ = ctx_for(["", "n"], runner)
+    r = fs.step_timezone(ctx)
+    assert r.status == "fail" and r.values["pending"] == "America/New_York"
+    assert marker.exists() and not runner.ran("system_to_rtc")
+
+
+def test_phase_a_sees_a_pending_change_and_doesnt_ask_the_zone(env):
+    (env / "repo" / "runtime_config.json").write_text(json.dumps({"hold_awake": True}))
+    _pending(env)
+    runner = FakeRunner([("armed_startup", _readbacks(0.4), 0)])
+    ctx, _ = ctx_for(["y"], runner)
+    assert fs.step_timezone_check(ctx).status == "pass"
+    assert runner.ran("try-restart")
+
+
+def test_a_failed_zone_change_stays_pending(env):
+    _utc_unit(env)
+    runner = FakeRunner([("set-timezone", "", 1)])
+    ctx, _ = ctx_for(["", "y"], runner)
+    assert fs.step_timezone(ctx).status == "fail"
+    assert json.loads((env / "repo" / "data" / fs.ZONE_PENDING).read_text())["zone"] == "America/New_York"
+
+
+def test_a_dry_run_zone_change_leaves_no_marker(env):
+    _utc_unit(env)
+    ctx, _ = ctx_for(["", "y"], FakeRunner(), dry_run=True)
+    fs.step_timezone(ctx)
+    assert not (env / "repo" / "data" / fs.ZONE_PENDING).exists()
+
+
 def test_an_unknown_zone_is_refused(env):
     _utc_unit(env)
     runner = FakeRunner()
@@ -2052,6 +2160,7 @@ def test_a_zone_change_runs_the_whole_procedure_in_order(env, monkeypatch):
     assert at == sorted(at), runner.calls
     assert "America/New_York" in next(c for c in runner.calls if "printf" in c)
     assert "lora_daemon.service" in next(c for c in runner.calls if "try-restart" in c)
+    assert not (env / "repo" / "data" / fs.ZONE_PENDING).exists()    # passed: not left pending
 
 
 def test_a_zone_change_without_a_schedule_leaves_the_alarms_clear(env):
