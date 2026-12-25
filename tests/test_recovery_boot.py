@@ -1,5 +1,6 @@
 """Tests for tools/recovery_boot.py (sleep after a power outage until the battery recharges)."""
 
+import math
 import os
 import sys
 import time
@@ -30,6 +31,7 @@ def ts(text):
 
 
 SETTINGS = dict(rb.DEFAULTS)
+REAL_LOAD_SETTINGS = rb.load_settings
 POWER = 0x0A
 
 # The field schedule: 15 min on every 2 h from 06:00 to 22:15, off overnight.
@@ -187,6 +189,92 @@ def test_settings_merge_with_defaults(tmp_path):
     s = rb.load_settings(str(cfg))
     assert s["min_delay_minutes"] == 5 and s["enabled"] is True
     assert rb.load_settings(str(tmp_path / "missing.json")) == rb.DEFAULTS
+
+
+# ── settings a hand-edited runtime_config.json can hold (#445) ─────────────
+BAD_NUMBERS = [-60, -0.5, "120", None, True, float("nan"), float("inf"), float("-inf"), 10**9, [120]]
+
+
+@pytest.mark.parametrize("value", BAD_NUMBERS)
+def test_unusable_min_delay_falls_back_to_the_default(value, capsys):
+    # -60 used to arm the 19:00 slot, an hour before the boot; "120" raised TypeError
+    now = ts("2026-09-20 20:10:00")
+    wake, source = rb.choose_wake(now, dict(SETTINGS, min_delay_minutes=value), FIELD_WPI)
+    assert datetime.fromtimestamp(wake) == datetime(2026, 9, 20, 23, 0, 0)
+    assert "schedule" in source
+    assert "min_delay_minutes" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("value", BAD_NUMBERS + [0, 1, 4.9])
+def test_unusable_fallback_delay_falls_back_to_the_default(value):
+    # -30 and 0 used to arm a past time or now
+    now = ts("2026-09-20 20:10:00")
+    wake, _ = rb.choose_wake(now, dict(SETTINGS, fallback_delay_minutes=value), None)
+    assert wake == now + 120 * 60
+
+
+@pytest.mark.parametrize("key, value", [("min_delay_minutes", 0), ("min_delay_minutes", 7 * 24 * 60),
+                                        ("fallback_delay_minutes", 5), ("fallback_delay_minutes", 90.5),
+                                        ("scheduled_wake_window_minutes", 0)])
+def test_usable_edge_values_are_kept(key, value):
+    assert rb.checked_settings({key: value})[key] == value
+
+
+@pytest.mark.parametrize("value", BAD_NUMBERS)
+def test_unusable_window_falls_back_to_the_default(value):
+    assert rb.checked_settings({"scheduled_wake_window_minutes": value}) == rb.DEFAULTS
+
+
+@pytest.mark.parametrize("value", ["false", 0, None])
+def test_enabled_must_be_a_boolean(value):
+    # 0 and null used to turn recovery boot off; only JSON false does now (as field_setup)
+    assert rb.checked_settings({"enabled": value})["enabled"] is True
+    defer, _ = rb.decide(POWER, ts("2026-09-20 20:10:08"), LOG_BEFORE_OUTAGE, rb.checked_settings({"enabled": value}))
+    assert defer
+    assert not rb.decide(POWER, ts("2026-09-20 20:10:08"), LOG_BEFORE_OUTAGE, rb.checked_settings({"enabled": False}))[0]
+
+
+@pytest.mark.parametrize("text", ['[1, 2]', '{"recovery_boot": [1]}', '{"recovery_boot": 5}', '"x"',
+                                  '{"recovery_boot": {"min_delay_minutes": -60}}'])
+def test_malformed_config_gives_the_defaults(tmp_path, text):
+    # a top-level list used to raise AttributeError in load_settings
+    cfg = tmp_path / "runtime_config.json"
+    cfg.write_text(text)
+    assert rb.load_settings(str(cfg)) == rb.DEFAULTS
+
+
+@pytest.mark.parametrize("now", ["2026-09-20 21:00:00", "2026-09-20 20:58:50", "2026-09-20 20:56:01"])
+def test_a_short_min_delay_never_arms_a_slot_the_shutdown_could_miss(now):
+    # min_delay 0 or 1 would arm 21:00 for the current second or 70 s ahead; the halt can
+    # take two minutes, so the next slot is used
+    wake, source = rb.choose_wake(ts(now), dict(SETTINGS, min_delay_minutes=0), FIELD_WPI)
+    assert datetime.fromtimestamp(wake) == datetime(2026, 9, 20, 23, 0, 0) and "slot" in source
+
+
+def test_a_short_min_delay_keeps_a_slot_four_minutes_out():
+    wake, _ = rb.choose_wake(ts("2026-09-20 20:56:00"), dict(SETTINGS, min_delay_minutes=1), FIELD_WPI)
+    assert datetime.fromtimestamp(wake) == datetime(2026, 9, 20, 21, 0, 0)
+
+
+@pytest.mark.parametrize("min_delay", [0, 0.5, 1, 30, 120, 7 * 24 * 60] + BAD_NUMBERS)
+@pytest.mark.parametrize("fallback", [5, 120, 7 * 24 * 60] + BAD_NUMBERS)
+@pytest.mark.parametrize("now", ["2026-09-20 20:10:00", "2026-09-20 21:00:00", "2026-09-20 21:14:30",
+                                 "2026-12-31 23:59:59"])
+@pytest.mark.parametrize("wpi", [FIELD_WPI, None, "BEGIN 2020-01-01 06:00:00\nEND   2026-09-20 21:00:00\nON M15\nOFF H1\n"])
+def test_the_wake_is_always_in_the_future(min_delay, fallback, now, wpi):
+    n = ts(now)
+    wake, _ = rb.choose_wake(n, dict(SETTINGS, min_delay_minutes=min_delay, fallback_delay_minutes=fallback), wpi)
+    assert math.isfinite(wake) and n + rb.MIN_LEAD_S <= wake <= n + 8 * 86400
+
+
+def test_main_with_a_bad_config_arms_a_future_wake(node, tmp_path, monkeypatch):
+    cfg = tmp_path / "runtime_config.json"
+    cfg.write_text('{"recovery_boot": {"min_delay_minutes": -600, "fallback_delay_minutes": -30}}')
+    armed, commands = node(DAEMON_READY)
+    monkeypatch.setattr(rb, "load_settings", lambda: REAL_LOAD_SETTINGS(str(cfg)))
+    assert rb.main([]) == 0
+    assert armed == [ts("2026-09-20 20:10:30") + 120 * 60]
+    assert commands == [["systemctl", "poweroff"]]
 
 
 # ── main(): never strand the node ──────────────────────────────────────────

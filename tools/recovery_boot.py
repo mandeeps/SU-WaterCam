@@ -77,14 +77,52 @@ _DURATION = re.compile(r"([DHMS])(\d+)")
 _UNIT_S = {"D": 86400, "H": 3600, "M": 60, "S": 1}
 
 
-def load_settings(path: str = RUNTIME_CONFIG) -> dict:
+# Accepted range of each numeric setting, in minutes. The startup alarm stores only the day of
+# the month, so a wake must stay well inside a month; a fallback must leave the shutdown time
+# to finish before the alarm comes round.
+_RANGES = {
+    "min_delay_minutes": (0, 7 * 24 * 60),
+    "fallback_delay_minutes": (5, 7 * 24 * 60),
+    "scheduled_wake_window_minutes": (0, 240),
+}
+# The wake must leave the shutdown time to finish before the alarm fires: the halt can take
+# up to two minutes, and a startup alarm that fires before the Witty Pi has cut the power is
+# missed. Same lead as tools/safe_restart.py; the fallback's 5-minute minimum is above it.
+MIN_LEAD_S = 240
+
+
+def checked_settings(raw) -> dict:
+    """DEFAULTS overlaid with the values of `raw` that are usable; others are reported and dropped."""
     settings = dict(DEFAULTS)
+    if not isinstance(raw, dict):
+        if raw is not None:
+            print(f"recovery_boot settings are not an object ({type(raw).__name__}); using the defaults")
+        return settings
+    for key, value in raw.items():
+        if key == "enabled":
+            ok = isinstance(value, bool)
+        elif key in _RANGES:
+            lo, hi = _RANGES[key]
+            ok = (isinstance(value, (int, float)) and not isinstance(value, bool)
+                  and lo <= value <= hi)    # NaN and inf fail the range test
+        else:
+            continue
+        if ok:
+            settings[key] = value
+        else:
+            print(f"recovery_boot.{key} = {value!r} is not usable; using {DEFAULTS[key]!r}")
+    return settings
+
+
+def load_settings(path: str = RUNTIME_CONFIG) -> dict:
+    raw = None
     try:
         with open(path) as f:
-            settings.update(json.load(f).get("recovery_boot", {}))
+            data = json.load(f)
+        raw = data.get("recovery_boot") if isinstance(data, dict) else None
     except (OSError, ValueError):
         pass
-    return settings
+    return checked_settings(raw)
 
 
 def _parse_stamp(text: str) -> float:
@@ -163,7 +201,8 @@ def next_on_start(schedule, not_before: float) -> Optional[float]:
 
 
 def choose_wake(now: float, settings: dict, schedule_text: Optional[str]) -> Tuple[float, str]:
-    not_before = now + settings["min_delay_minutes"] * 60
+    settings = checked_settings(settings)
+    not_before = now + max(settings["min_delay_minutes"] * 60, MIN_LEAD_S)
     schedule = parse_schedule(schedule_text) if schedule_text else None
     if schedule:
         wake = next_on_start(schedule, not_before)
