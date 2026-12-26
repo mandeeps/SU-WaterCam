@@ -428,13 +428,15 @@ def test_sigterm_still_writes_the_summary_and_restores_handlers(tmp_path, capsys
         return {"photo": path}
     monkeypatch.setattr(idr.Registrar, "measure", killed)
     out = tmp_path / "o"
-    with pytest.raises(SystemExit) as e:
-        idr.main(["--images", str(root), "--out", str(out)])
-    assert e.value.code == 128 + signal.SIGTERM
-    last = json.loads((out / "drift.jsonl").read_text().splitlines()[-1])
-    assert last["summary"] is True
-    assert signal.getsignal(signal.SIGTERM) is sentinel
-    signal.signal(signal.SIGTERM, before)
+    try:
+        with pytest.raises(SystemExit) as e:
+            idr.main(["--images", str(root), "--out", str(out)])
+        assert e.value.code == 128 + signal.SIGTERM
+        last = json.loads((out / "drift.jsonl").read_text().splitlines()[-1])
+        assert last["summary"] is True
+        assert signal.getsignal(signal.SIGTERM) is sentinel
+    finally:
+        signal.signal(signal.SIGTERM, before)
 
 
 def test_first_photo_is_checked_against_the_limit(tmp_path, capsys, monkeypatch):
@@ -472,7 +474,22 @@ def test_reference_crop_is_saved_for_comparison(tmp_path, capsys):
     assert rc_ != rows[0]["crop"]
 
 
-# --- fixes from the third review -------------------------------------------------
+# --- fixes from the third and fourth reviews -------------------------------------
+
+class SignalSentinel(Exception):
+    pass
+
+
+@pytest.fixture
+def sentinels():
+    """Raising handlers for SIGTERM and SIGHUP, so a missing handler in the tool
+    fails the test instead of killing pytest; the old ones come back after."""
+    def raise_(signum, frame):
+        raise SignalSentinel(signum)
+    saved = {s: signal.signal(s, raise_) for s in (signal.SIGTERM, signal.SIGHUP)}
+    yield raise_
+    for s, h in saved.items():
+        signal.signal(s, h)
 
 def _three(root):
     base = scene()
@@ -487,11 +504,10 @@ def _summaries(out):
     return lines, [l.get("summary") for l in lines].count(True)
 
 
-def test_two_signals_at_once_still_give_one_summary(tmp_path, monkeypatch):
+def test_two_signals_at_once_still_give_one_summary(tmp_path, monkeypatch, sentinels):
     root = tmp_path / "images"
     _three(root)
     sigs = {signal.SIGTERM, signal.SIGHUP}
-    saved = {s: signal.getsignal(s) for s in sigs}
 
     def both(self, path, band_rows=None):
         signal.pthread_sigmask(signal.SIG_BLOCK, sigs)
@@ -501,17 +517,14 @@ def test_two_signals_at_once_still_give_one_summary(tmp_path, monkeypatch):
         return {"photo": path}
     monkeypatch.setattr(idr.Registrar, "measure", both)
     out = tmp_path / "o"
-    try:
-        with pytest.raises(SystemExit):
-            idr.main(["--images", str(root), "--out", str(out)])
-    finally:
-        for s, h in saved.items():
-            signal.signal(s, h)
+    with pytest.raises(SystemExit):
+        idr.main(["--images", str(root), "--out", str(out)])
     lines, n = _summaries(out)
     assert n == 1 and lines[-1]["summary"] is True
+    assert signal.getsignal(signal.SIGTERM) is sentinels
 
 
-def test_signal_during_the_summary_is_ignored(tmp_path, monkeypatch):
+def test_signal_during_the_summary_is_ignored(tmp_path, monkeypatch, sentinels):
     root = tmp_path / "images"
     _three(root)
     real = idr.json.dumps
@@ -521,12 +534,8 @@ def test_signal_during_the_summary_is_ignored(tmp_path, monkeypatch):
             os.kill(os.getpid(), signal.SIGTERM)
         return real(obj, *a, **k)
     monkeypatch.setattr(idr.json, "dumps", dumps)
-    saved = signal.getsignal(signal.SIGTERM)
     out = tmp_path / "o"
-    try:
-        rc = idr.main(["--images", str(root), "--out", str(out)])
-    finally:
-        signal.signal(signal.SIGTERM, saved)
+    rc = idr.main(["--images", str(root), "--out", str(out)])
     lines, n = _summaries(out)
     assert rc == 0 and n == 1 and len(lines) == 4
 
@@ -565,5 +574,51 @@ def test_closed_stdout_pipe_exits_zero(tmp_path):
     finally:
         os.close(w)
     lines, n = _summaries(out)
-    assert p.returncode == 0, p.stderr.decode()[-500:]
+    assert p.returncode == 0 and not p.stderr, p.stderr.decode()[-500:]
     assert n == 1 and lines[-1]["measured"] == 3
+
+
+def test_signal_right_after_install_still_gives_a_summary(tmp_path, monkeypatch, sentinels):
+    """A SIGTERM delivered the moment the handlers are in place, before any photo."""
+    root = tmp_path / "images"
+    _three(root)
+    real = signal.signal
+
+    def install(sig, handler):
+        old = real(sig, handler)
+        if sig == signal.SIGHUP and callable(handler) and handler is not sentinels:
+            os.kill(os.getpid(), signal.SIGTERM)
+        return old
+    monkeypatch.setattr(idr.signal, "signal", install)
+    out = tmp_path / "o"
+    with pytest.raises(SystemExit):
+        idr.main(["--images", str(root), "--out", str(out)])
+    monkeypatch.undo()
+    lines, n = _summaries(out)
+    assert n == 1 and lines[-1]["measured"] == 0
+
+
+def test_summary_survives_a_signal_even_before_signals_are_ignored(tmp_path, monkeypatch, sentinels):
+    """Models a signal landing at the very start of the finally: with SIG_IGN made
+    ineffective, only the summarizing flag keeps the handler from raising."""
+    root = tmp_path / "images"
+    _three(root)
+    real = signal.signal
+
+    def no_ignore(sig, handler):
+        if handler == signal.SIG_IGN:
+            return signal.getsignal(sig)
+        return real(sig, handler)
+    monkeypatch.setattr(idr.signal, "signal", no_ignore)
+    real_dumps = idr.json.dumps
+
+    def dumps(obj, *a, **k):
+        if isinstance(obj, dict) and obj.get("summary"):
+            os.kill(os.getpid(), signal.SIGTERM)
+        return real_dumps(obj, *a, **k)
+    monkeypatch.setattr(idr.json, "dumps", dumps)
+    out = tmp_path / "o"
+    rc = idr.main(["--images", str(root), "--out", str(out)])
+    monkeypatch.undo()
+    lines, n = _summaries(out)
+    assert rc == 0 and n == 1 and lines[-1]["measured"] == 3

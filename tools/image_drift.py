@@ -338,9 +338,12 @@ def main(argv=None):
                 log.write(line + "\n")
         except OSError as e:          # a full card must not end the run: stdout may still have it
             try:
-                print(f"could not write {log_path}: {e}", file=sys.stderr)
+                print(f"could not write {log_path}: {e}", file=sys.stderr, flush=True)
             except OSError:
-                pass
+                try:
+                    sys.stderr = open(os.devnull, "w")
+                except OSError:
+                    pass
         try:
             print(line, flush=True)
         except OSError:               # BrokenPipeError and the like: the file has it
@@ -351,6 +354,7 @@ def main(argv=None):
                 pass
 
     old_handlers = {}
+    state = {"summarizing": False}
 
     def ignore_signals():
         for sig in old_handlers:
@@ -364,17 +368,19 @@ def main(argv=None):
         # run; the finally below still writes the summary. Later signals are
         # ignored, so a second one can't interrupt that.
         ignore_signals()
-        raise SystemExit(128 + signum)
-    for sig in (signal.SIGTERM, signal.SIGHUP):
-        try:
-            if signal.getsignal(sig) == signal.SIG_IGN:
-                continue              # nohup ignores SIGHUP: keep it ignored
-            old_handlers[sig] = signal.signal(sig, stop_on_signal)
-        except (ValueError, OSError):  # not the main thread
-            pass
+        if not state["summarizing"]:  # once the summary has begun, let it finish
+            raise SystemExit(128 + signum)
 
     reference_crop = None
     try:
+        # installed inside the try, so a signal right after still gets a summary
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            try:
+                if signal.getsignal(sig) == signal.SIG_IGN:
+                    continue          # nohup ignores SIGHUP: keep it ignored
+                old_handlers[sig] = signal.signal(sig, stop_on_signal)
+            except (ValueError, OSError):  # not the main thread
+                pass
         if a.crop is not None:
             try:
                 reference_crop = save_crop(cv2, reference, a.crop, out_dir, "reference_")
@@ -402,6 +408,7 @@ def main(argv=None):
             done += 1
             failed += "error" in r
     finally:
+        state["summarizing"] = True   # first: a signal from here on can't raise
         ignore_signals()              # nothing may interrupt the summary
         try:
             emit({"summary": True, "reference": reference, "photos_on_card": len(on_card),
