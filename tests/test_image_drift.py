@@ -2,6 +2,8 @@
 import datetime
 import json
 import os
+import signal
+import sys
 
 import pytest
 
@@ -284,31 +286,6 @@ def test_bad_crop_does_not_end_the_run(tmp_path, capsys):
     assert all("too small" in r["crop_error"] and "dx_px" in r for r in rows), rows
 
 
-def test_summary_is_written_even_when_a_photo_crashes(tmp_path, capsys, monkeypatch):
-    root = tmp_path / "images"
-    base = scene()
-    d0 = datetime.datetime(2026, 1, 1, 12)
-    capture(root, d0, base)
-    capture(root, d0 + datetime.timedelta(days=1), base)
-    # a crash outside the per-photo try (here: in the JSON of a record) still leaves a summary
-    real_dumps = idr.json.dumps
-    calls = {"n": 0}
-
-    def dumps(obj, *a, **k):
-        calls["n"] += 1
-        if not obj.get("summary"):
-            raise RuntimeError("boom")
-        return real_dumps(obj, *a, **k)
-    monkeypatch.setattr(idr.json, "dumps", dumps)
-    out = tmp_path / "o"
-    with pytest.raises(RuntimeError):
-        idr.main(["--images", str(root), "--out", str(out)])
-    monkeypatch.setattr(idr.json, "dumps", real_dumps)
-    last = (out / "drift.jsonl").read_text().splitlines()[-1]
-    assert json.loads(last)["summary"] is True
-
-
-
 def test_default_images_falls_back_outside_a_checkout(tmp_path):
     home = tmp_path / "home_images"
     assert idr.default_images(str(tmp_path / "nope"), str(home)) == str(home)
@@ -325,6 +302,7 @@ def test_default_out_is_on_the_card_not_tmp(tmp_path, capsys, monkeypatch):
     capture(root, d0 + datetime.timedelta(days=1), moved(base, dx=1))
     rc, rows, summ = run(tmp_path, ["--images", str(root)], capsys)
     assert rc == 0 and summ[0]["out"].startswith(str(tmp_path / "home" / "image_drift"))
+    assert summ[0]["out"].endswith(f"-{os.getpid()}")       # two runs in one second don't share it
 
 
 def test_time_limit_skips_a_photo_that_would_overrun(tmp_path, capsys, monkeypatch):
@@ -390,3 +368,97 @@ def test_crop_names_of_a_capture_and_its_fallback_twin_differ(tmp_path, capsys):
                                  "--every", "--crop", "0,0,0.5,0.5"], capsys)
     crops = [r["crop"] for r in rows]
     assert rc == 0 and len(crops) == 2 and len(set(crops)) == 2 and all(os.path.exists(c) for c in crops)
+
+
+# --- fixes from the second review ------------------------------------------------
+
+class BrokenStdout:
+    def write(self, _):
+        raise BrokenPipeError(32, "Broken pipe")
+
+    def flush(self):
+        raise BrokenPipeError(32, "Broken pipe")
+
+
+def test_broken_stdout_keeps_every_row_and_one_summary(tmp_path, monkeypatch):
+    """A dropped SSH channel breaks stdout: the file must still get everything."""
+    root = tmp_path / "images"
+    base = scene()
+    d0 = datetime.datetime(2026, 1, 1, 12)
+    capture(root, d0, base)
+    for i in range(1, 4):
+        capture(root, d0 + datetime.timedelta(days=i), moved(base, dx=i))
+    out = tmp_path / "o"
+    monkeypatch.setattr(sys, "stdout", BrokenStdout())
+    rc = idr.main(["--images", str(root), "--out", str(out)])
+    monkeypatch.undo()
+    lines = [json.loads(l) for l in (out / "drift.jsonl").read_text().splitlines()]
+    assert rc == 0 and len([l for l in lines if not l.get("summary")]) == 3
+    assert [l.get("summary") for l in lines].count(True) == 1 and lines[-1]["summary"] is True
+
+
+def test_small_roi_names_the_roi_in_the_error(tmp_path, capsys):
+    root = tmp_path / "images"
+    d0 = datetime.datetime(2026, 1, 1, 12)
+    capture(root, d0, scene())
+    capture(root, d0 + datetime.timedelta(days=1), scene())
+    rc = idr.main(["--images", str(root), "--out", str(tmp_path / "o"), "--roi", "0,0,0.02,0.02"])
+    err = capsys.readouterr().err
+    assert rc == 1 and "--roi" in err and "dark or blank" not in err, err
+
+
+def test_sigterm_still_writes_the_summary_and_restores_handlers(tmp_path, capsys, monkeypatch):
+    root = tmp_path / "images"
+    base = scene()
+    d0 = datetime.datetime(2026, 1, 1, 12)
+    capture(root, d0, base)
+    for i in range(1, 3):
+        capture(root, d0 + datetime.timedelta(days=i), moved(base, dx=i))
+    before = signal.getsignal(signal.SIGTERM)
+
+    def killed(self, path, band_rows=None):
+        os.kill(os.getpid(), signal.SIGTERM)
+        return {"photo": path}
+    monkeypatch.setattr(idr.Registrar, "measure", killed)
+    out = tmp_path / "o"
+    with pytest.raises(SystemExit) as e:
+        idr.main(["--images", str(root), "--out", str(out)])
+    assert e.value.code == 128 + signal.SIGTERM
+    last = json.loads((out / "drift.jsonl").read_text().splitlines()[-1])
+    assert last["summary"] is True
+    assert signal.getsignal(signal.SIGTERM) == before
+
+
+def test_first_photo_is_checked_against_the_limit(tmp_path, capsys, monkeypatch):
+    """The reference took 10 s to load; with 15 s a first photo would end near 20 s."""
+    root = tmp_path / "images"
+    d0 = datetime.datetime(2026, 1, 1, 12)
+    for i in range(3):
+        capture(root, d0 + datetime.timedelta(days=i), scene())
+    clock = {"t": 0.0}
+    monkeypatch.setattr(idr.time, "monotonic", lambda: clock["t"])
+
+    class Slow:
+        def __init__(self, *a, **k):
+            clock["t"] += 10.0
+
+        def measure(self, path, band_rows=None):
+            clock["t"] += 10.0
+            return {"photo": path, "dx_px": 0.0}
+    monkeypatch.setattr(idr, "Registrar", Slow)
+    rc, rows, summ = run(tmp_path, ["--images", str(root), "--out", str(tmp_path / "o"),
+                                    "--max-seconds", "15"], capsys)
+    assert rc == 0 and rows == [] and summ[0]["stopped_at_time_limit"] is True
+
+
+def test_reference_crop_is_saved_for_comparison(tmp_path, capsys):
+    root = tmp_path / "images"
+    base = scene()
+    d0 = datetime.datetime(2026, 1, 1, 12)
+    capture(root, d0, base)
+    capture(root, d0 + datetime.timedelta(days=1), moved(base, dx=1))
+    rc, rows, summ = run(tmp_path, ["--images", str(root), "--out", str(tmp_path / "o"),
+                                    "--crop", "0,0,0.5,0.5"], capsys)
+    rc_ = summ[0]["reference_crop"]
+    assert rc == 0 and os.path.basename(rc_).startswith("crop_reference_") and os.path.exists(rc_)
+    assert rc_ != rows[0]["crop"]

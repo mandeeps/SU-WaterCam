@@ -46,6 +46,7 @@ import datetime
 import json
 import os
 import re
+import signal
 import sys
 import time
 
@@ -173,8 +174,12 @@ class Registrar:
         self.ref_shape = img.shape
         self.ref_kp, self.ref_des = self.features(img)
         if self.ref_des is None or len(self.ref_kp) < MIN_REFERENCE_FEATURES:
+            if roi is not None:
+                hint = "inside --roi: a larger box, or a larger --width"
+            else:
+                hint = "dark or blank? give --reference or --hour"
             raise ValueError(f"reference photo {reference} has {len(self.ref_kp)} features "
-                             f"(under {MIN_REFERENCE_FEATURES}): dark or blank? give --reference or --hour")
+                             f"(under {MIN_REFERENCE_FEATURES}) {hint}")
 
     def load(self, path):
         """Grayscale at the working width; (image, full-size width) or None."""
@@ -246,7 +251,7 @@ class Registrar:
         return out
 
 
-def save_crop(cv2, path, crop, out_dir):
+def save_crop(cv2, path, crop, out_dir, prefix=""):
     """Path of the saved crop; ValueError if it can't be made or written."""
     g = cv2.imread(path, cv2.IMREAD_GRAYSCALE)
     if g is None:
@@ -258,7 +263,7 @@ def save_crop(cv2, path, crop, out_dir):
         raise ValueError(f"crop of {c.shape[1]}x{c.shape[0]} px is too small")
     c = cv2.resize(c, (max(1, c.shape[1] // 4), max(1, c.shape[0] // 4)), interpolation=cv2.INTER_AREA)
     # the capture directory's name, so a capture and its -fallback twin don't collide
-    name = os.path.join(out_dir, "crop_" + os.path.basename(os.path.dirname(path)) + ".jpg")
+    name = os.path.join(out_dir, "crop_" + prefix + os.path.basename(os.path.dirname(path)) + ".jpg")
     if not cv2.imwrite(name, c, [cv2.IMWRITE_JPEG_QUALITY, 60]):
         raise ValueError(f"could not write {name}")
     return name
@@ -289,7 +294,7 @@ def main(argv=None):
 
     start = time.monotonic()
     out_dir = a.out or os.path.join(os.path.expanduser("~"), "image_drift",
-                                    datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+                                    datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}")
     if inside(out_dir, images):
         print(f"refusing to write inside the images directory: {out_dir}", file=sys.stderr)
         return 2
@@ -312,27 +317,53 @@ def main(argv=None):
     reference = a.reference or pick(photos, a.hour)[0][1]
     chosen = [(w, p) for w, p in pick(photos, a.hour, a.dates, a.every)
               if os.path.realpath(p) != os.path.realpath(reference)]
+    t_ref = time.monotonic()
     try:
         reg = Registrar(cv2, np, reference, a.width, a.roi)
     except ValueError as e:
         print(str(e), file=sys.stderr)
         return 1
+    ref_seconds = time.monotonic() - t_ref
     os.makedirs(out_dir, exist_ok=True)
     log_path = os.path.join(out_dir, "drift.jsonl")
     done = failed = 0
     stopped = False
-    slowest = 0.0
+    slowest = ref_seconds      # until a photo is timed, the reference's load is the estimate
 
     def emit(record):
+        # the file first: stdout is an SSH channel that a dropped link breaks
         line = json.dumps(record)
-        print(line, flush=True)
         try:
             with open(log_path, "a") as log:
                 log.write(line + "\n")
-        except OSError as e:          # a full card must not end the run: stdout still has it
-            print(f"could not write {log_path}: {e}", file=sys.stderr)
+        except OSError as e:          # a full card must not end the run: stdout may still have it
+            try:
+                print(f"could not write {log_path}: {e}", file=sys.stderr)
+            except OSError:
+                pass
+        try:
+            print(line, flush=True)
+        except OSError:               # BrokenPipeError and the like: the file has it
+            pass
 
+    def stop_on_signal(signum, _frame):
+        # SIGTERM at the wake's shutdown, SIGHUP from a dropped session: the finally
+        # below still writes the summary
+        raise SystemExit(128 + signum)
+    old_handlers = {}
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        try:
+            old_handlers[sig] = signal.signal(sig, stop_on_signal)
+        except (ValueError, OSError):  # not the main thread
+            pass
+
+    reference_crop = None
     try:
+        if a.crop is not None:
+            try:
+                reference_crop = save_crop(cv2, reference, a.crop, out_dir, "reference_")
+            except Exception as e:
+                reference_crop = f"error: {type(e).__name__}: {e}"
         for when, path in chosen:
             elapsed = time.monotonic() - start
             # stop if the slowest photo so far would not finish inside the limit
@@ -358,7 +389,9 @@ def main(argv=None):
         emit({"summary": True, "reference": reference, "photos_on_card": len(on_card),
               "photos_from": len(photos), "chosen": len(chosen), "measured": done, "failed": failed,
               "stopped_at_time_limit": stopped, "seconds": round(time.monotonic() - start, 1),
-              "out": out_dir})
+              "out": out_dir, **({"reference_crop": reference_crop} if a.crop is not None else {})})
+        for sig, old in old_handlers.items():
+            signal.signal(sig, old)
     return 0
 
 

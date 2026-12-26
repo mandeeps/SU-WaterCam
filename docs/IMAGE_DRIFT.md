@@ -52,8 +52,8 @@ venv/bin/python tools/image_drift.py --from YYYYMMDD --roi x0,y0,x1,y1 --band y0
 - `--from`: the deployment day. The default reference is the first day's
   photo closest to `--hour`; without `--from` that day may be a bench day
   before deployment, and every fit then fails. `--reference PATH` names the
-  reference photo directly. A reference with under 50 features (dark, blank)
-  stops the run at once.
+  reference photo directly. A reference with under 50 features (dark, blank,
+  or a `--roi` too small) stops the run at once.
 - `--roi`: keep features to fixed things. Water, sky, vegetation in wind and
   parked cars move between photos and pull the fit; choose the box from a
   photo of the site.
@@ -61,7 +61,8 @@ venv/bin/python tools/image_drift.py --from YYYYMMDD --roi x0,y0,x1,y1 --band y0
 - By default one photo per day, the capture closest to noon of the node clock
   (`--hour`); `--every` takes them all, `--dates` limits the days.
 - `--crop x0,y0,x1,y1` also saves a grayscale crop of each photo at quarter
-  size, JPEG quality 60 (a few KB to tens of KB each), to check by eye.
+  size, JPEG quality 60 (a few KB to tens of KB each), to check by eye, and
+  one of the reference (`reference_crop` in the summary).
 - Output: JSON lines on stdout and in `OUT/drift.jsonl`, then a summary line
   (written even if the run fails part way). `--out` defaults to a new
   directory under `~/image_drift`, on the card: `/tmp` may be in memory and
@@ -77,8 +78,18 @@ run from outside the checkout with the venv's python. Such a copy reads
   OpenCV thread, and stops before `--max-seconds` (default 240): it does not
   start a photo that the slowest one so far says would overrun. So it fits
   inside a wake without holding the unit on.
-- Run it detached (`setsid nohup ... &`) so a dropped SSH session does not
-  end it, then read `drift.jsonl` at the same or a later wake.
+- Run it detached, with its output redirected, so a dropped SSH session does
+  not end it or leave output behind it:
+
+  ```bash
+  mkdir -p ~/image_drift
+  setsid nohup ~/SU-WaterCam/venv/bin/python /path/to/image_drift.py ARGS \
+      > ~/image_drift/run.log 2>&1 < /dev/null &
+  ```
+
+  then read `drift.jsonl` at the same or a later wake. Each row reaches
+  `drift.jsonl` before stdout, so a broken stdout loses nothing. On SIGTERM
+  (the wake's shutdown) or SIGHUP the summary line is still written.
 - Speed and memory, measured on a laptop with a real unit's photos: at the
   default width about 0.3 s a photo and about 130 MB at peak; at 1296 px
   about 0.5 s and about 350 MB. A Pi is slower; time one run on a bench unit
