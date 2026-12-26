@@ -378,7 +378,10 @@ def main(argv=None):
             try:
                 if signal.getsignal(sig) == signal.SIG_IGN:
                     continue          # nohup ignores SIGHUP: keep it ignored
-                old_handlers[sig] = signal.signal(sig, stop_on_signal)
+                # recorded before installing: a signal handled right after the
+                # install must not leave a handler that the finally doesn't restore
+                old_handlers[sig] = signal.getsignal(sig)
+                signal.signal(sig, stop_on_signal)
             except (ValueError, OSError):  # not the main thread
                 pass
         if a.crop is not None:

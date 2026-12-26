@@ -578,7 +578,7 @@ def test_closed_stdout_pipe_exits_zero(tmp_path):
     assert n == 1 and lines[-1]["measured"] == 3
 
 
-def test_signal_right_after_install_still_gives_a_summary(tmp_path, monkeypatch, sentinels):
+def test_signal_right_after_install_still_gives_a_summary(sentinels, tmp_path, monkeypatch):
     """A SIGTERM delivered the moment the handlers are in place, before any photo."""
     root = tmp_path / "images"
     _three(root)
@@ -591,14 +591,18 @@ def test_signal_right_after_install_still_gives_a_summary(tmp_path, monkeypatch,
         return old
     monkeypatch.setattr(idr.signal, "signal", install)
     out = tmp_path / "o"
-    with pytest.raises(SystemExit):
-        idr.main(["--images", str(root), "--out", str(out)])
-    monkeypatch.undo()
+    try:
+        with pytest.raises(SystemExit):
+            idr.main(["--images", str(root), "--out", str(out)])
+    finally:
+        monkeypatch.undo()
     lines, n = _summaries(out)
     assert n == 1 and lines[-1]["measured"] == 0
+    # every handler the tool installed is restored
+    assert signal.getsignal(signal.SIGTERM) is sentinels and signal.getsignal(signal.SIGHUP) is sentinels
 
 
-def test_summary_survives_a_signal_even_before_signals_are_ignored(tmp_path, monkeypatch, sentinels):
+def test_summary_survives_a_signal_even_before_signals_are_ignored(sentinels, tmp_path, monkeypatch):
     """Models a signal landing at the very start of the finally: with SIG_IGN made
     ineffective, only the summarizing flag keeps the handler from raising."""
     root = tmp_path / "images"
@@ -618,7 +622,24 @@ def test_summary_survives_a_signal_even_before_signals_are_ignored(tmp_path, mon
         return real_dumps(obj, *a, **k)
     monkeypatch.setattr(idr.json, "dumps", dumps)
     out = tmp_path / "o"
-    rc = idr.main(["--images", str(root), "--out", str(out)])
-    monkeypatch.undo()
+    try:
+        rc = idr.main(["--images", str(root), "--out", str(out)])
+    finally:
+        monkeypatch.undo()
     lines, n = _summaries(out)
     assert rc == 0 and n == 1 and lines[-1]["measured"] == 3
+
+
+def test_full_card_and_broken_stderr_still_exit_zero(tmp_path):
+    """drift.jsonl can't be written and stdout and stderr are both unwritable."""
+    import subprocess
+    if not os.path.exists("/dev/full"):
+        pytest.skip("no /dev/full")
+    root = tmp_path / "images"
+    _three(root)
+    out = tmp_path / "o"
+    (out / "drift.jsonl").mkdir(parents=True)      # open(..., "a") fails: like a full card
+    with open("/dev/full", "w") as full:
+        p = subprocess.run([sys.executable, idr.__file__, "--images", str(root), "--out", str(out)],
+                           stdout=full, stderr=full, timeout=300)
+    assert p.returncode == 0
