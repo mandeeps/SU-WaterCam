@@ -643,3 +643,38 @@ def test_full_card_and_broken_stderr_still_exit_zero(tmp_path):
         p = subprocess.run([sys.executable, idr.__file__, "--images", str(root), "--out", str(out)],
                            stdout=full, stderr=full, timeout=300)
     assert p.returncode == 0
+
+
+def test_main_in_a_thread_returns_normally(tmp_path):
+    """Signals can't be handled outside the main thread: the run still works."""
+    import threading
+    root = tmp_path / "images"
+    _three(root)
+    out = tmp_path / "o"
+    result = {}
+
+    def target():
+        try:
+            result["rc"] = idr.main(["--images", str(root), "--out", str(out)])
+        except BaseException as e:      # noqa: B902 (the point is to see it)
+            result["exc"] = e
+    th = threading.Thread(target=target)
+    th.start()
+    th.join(300)
+    assert "exc" not in result and result.get("rc") == 0, result
+    lines, n = _summaries(out)
+    assert n == 1 and lines[-1]["measured"] == 3
+
+
+def test_handler_set_from_c_is_left_alone(tmp_path, monkeypatch, sentinels):
+    """getsignal() is None for a handler set outside Python: not replaced, not restored."""
+    root = tmp_path / "images"
+    _three(root)
+    real_get = signal.getsignal
+    monkeypatch.setattr(idr.signal, "getsignal",
+                        lambda s: None if s == signal.SIGHUP else real_get(s))
+    try:
+        rc = idr.main(["--images", str(root), "--out", str(tmp_path / "o")])
+    finally:
+        monkeypatch.undo()
+    assert rc == 0 and real_get(signal.SIGHUP) is sentinels

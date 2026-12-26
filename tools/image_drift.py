@@ -376,14 +376,15 @@ def main(argv=None):
         # installed inside the try, so a signal right after still gets a summary
         for sig in (signal.SIGTERM, signal.SIGHUP):
             try:
-                if signal.getsignal(sig) == signal.SIG_IGN:
-                    continue          # nohup ignores SIGHUP: keep it ignored
+                old = signal.getsignal(sig)
+                if old is None or old == signal.SIG_IGN:
+                    continue          # set from C (can't be put back), or ignored (nohup)
                 # recorded before installing: a signal handled right after the
                 # install must not leave a handler that the finally doesn't restore
-                old_handlers[sig] = signal.getsignal(sig)
+                old_handlers[sig] = old
                 signal.signal(sig, stop_on_signal)
-            except (ValueError, OSError):  # not the main thread
-                pass
+            except (ValueError, OSError):  # not the main thread: nothing installed
+                old_handlers.pop(sig, None)
         if a.crop is not None:
             try:
                 reference_crop = save_crop(cv2, reference, a.crop, out_dir, "reference_")
