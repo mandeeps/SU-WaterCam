@@ -404,3 +404,26 @@ def test_rtc_lost_during_the_wait_runs_normally(node, monkeypatch, capsys):
     assert rb.main([]) == 0
     assert armed == [] and commands == []
     assert "normal cycle" in capsys.readouterr().out
+
+
+# ── schedule period limit (#446) ───────────────────────────────────────────
+
+def _period_wpi(off):
+    return "BEGIN 2026-01-01 08:00:00\nEND   2035-01-01 23:59:59\nON    M15\nOFF   " + off + "\n"
+
+
+@pytest.mark.parametrize("off", ["S" + "9" * 400, "D99999999999", "D366 S1", "D200\nOFF   D167"])
+def test_a_schedule_period_over_a_year_is_unusable(off):
+    assert rb.parse_schedule(_period_wpi(off)) is None
+
+
+def test_a_schedule_period_of_a_year_is_kept():
+    # ON 15 min + OFF (366 d - 15 min) = exactly MAX_PERIOD_S
+    parsed = rb.parse_schedule(_period_wpi("D365 H23 M45"))
+    assert parsed is not None and sum(s for _, s in parsed[2]) == rb.MAX_PERIOD_S
+
+
+def test_choose_wake_with_a_huge_duration_uses_the_fallback():
+    now = datetime(2026, 10, 12, 13, 0).timestamp()
+    wake, why = rb.choose_wake(now, dict(rb.DEFAULTS), _period_wpi("S" + "9" * 400))
+    assert wake == now + rb.DEFAULTS["fallback_delay_minutes"] * 60 and "fixed delay" in why

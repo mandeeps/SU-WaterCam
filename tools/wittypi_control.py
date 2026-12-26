@@ -236,7 +236,7 @@ def rearm_schedule_unprivileged(now=None, schedule_text=None, set_startup=None, 
     now = time.time() if now is None else now
     slot = rb.next_on_start(schedule, now + REARM_MARGIN_S) if schedule else None
     if slot is None:
-        print("⚠️ Schedule not re-armed: no usable ON slot in schedule.wpi (empty, or WAIT states)")
+        print("⚠️ Schedule not re-armed: no usable ON slot in schedule.wpi (empty, ended, WAIT states, a malformed line or a period over 366 days)")
         return "-"
     if not (set_startup or set_startup_at)(slot):
         print("⚠️ Schedule not re-armed: the Witty Pi startup alarm could not be set")
