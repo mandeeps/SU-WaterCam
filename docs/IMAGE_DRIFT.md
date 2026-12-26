@@ -88,8 +88,11 @@ run from outside the checkout with the venv's python. Such a copy reads
   ```
 
   then read `drift.jsonl` at the same or a later wake. Each row reaches
-  `drift.jsonl` before stdout, so a broken stdout loses nothing. On SIGTERM
-  (the wake's shutdown) or SIGHUP the summary line is still written.
+  `drift.jsonl` before stdout, so a broken stdout loses nothing (the run
+  stops printing and carries on). SIGTERM (the wake's shutdown) ends the
+  run with the summary line still written; later signals are ignored so they
+  can't interrupt it. SIGHUP does the same unless it is already ignored, as
+  under `nohup`, where it stays ignored and the run carries on.
 - Speed and memory, measured on a laptop with a real unit's photos: at the
   default width about 0.3 s a photo and about 130 MB at peak; at 1296 px
   about 0.5 s and about 350 MB. A Pi is slower; time one run on a bench unit

@@ -344,15 +344,31 @@ def main(argv=None):
         try:
             print(line, flush=True)
         except OSError:               # BrokenPipeError and the like: the file has it
-            pass
+            # stop printing, and keep Python's exit-time flush from failing (exit 120)
+            try:
+                sys.stdout = open(os.devnull, "w")
+            except OSError:
+                pass
+
+    old_handlers = {}
+
+    def ignore_signals():
+        for sig in old_handlers:
+            try:
+                signal.signal(sig, signal.SIG_IGN)
+            except (ValueError, OSError):
+                pass
 
     def stop_on_signal(signum, _frame):
-        # SIGTERM at the wake's shutdown, SIGHUP from a dropped session: the finally
-        # below still writes the summary
+        # SIGTERM at the wake's shutdown, SIGHUP from a dropped session: end the
+        # run; the finally below still writes the summary. Later signals are
+        # ignored, so a second one can't interrupt that.
+        ignore_signals()
         raise SystemExit(128 + signum)
-    old_handlers = {}
     for sig in (signal.SIGTERM, signal.SIGHUP):
         try:
+            if signal.getsignal(sig) == signal.SIG_IGN:
+                continue              # nohup ignores SIGHUP: keep it ignored
             old_handlers[sig] = signal.signal(sig, stop_on_signal)
         except (ValueError, OSError):  # not the main thread
             pass
@@ -386,12 +402,15 @@ def main(argv=None):
             done += 1
             failed += "error" in r
     finally:
-        emit({"summary": True, "reference": reference, "photos_on_card": len(on_card),
-              "photos_from": len(photos), "chosen": len(chosen), "measured": done, "failed": failed,
-              "stopped_at_time_limit": stopped, "seconds": round(time.monotonic() - start, 1),
-              "out": out_dir, **({"reference_crop": reference_crop} if a.crop is not None else {})})
-        for sig, old in old_handlers.items():
-            signal.signal(sig, old)
+        ignore_signals()              # nothing may interrupt the summary
+        try:
+            emit({"summary": True, "reference": reference, "photos_on_card": len(on_card),
+                  "photos_from": len(photos), "chosen": len(chosen), "measured": done, "failed": failed,
+                  "stopped_at_time_limit": stopped, "seconds": round(time.monotonic() - start, 1),
+                  "out": out_dir, **({"reference_crop": reference_crop} if a.crop is not None else {})})
+        finally:
+            for sig, old in old_handlers.items():
+                signal.signal(sig, old)
     return 0
 
 

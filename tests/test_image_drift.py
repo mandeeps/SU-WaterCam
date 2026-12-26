@@ -414,7 +414,14 @@ def test_sigterm_still_writes_the_summary_and_restores_handlers(tmp_path, capsys
     capture(root, d0, base)
     for i in range(1, 3):
         capture(root, d0 + datetime.timedelta(days=i), moved(base, dx=i))
-    before = signal.getsignal(signal.SIGTERM)
+    # a sentinel, so a missing handler fails the test instead of killing pytest
+    # (in the container pytest is PID 1, which drops such a signal silently)
+    class Sentinel(Exception):
+        pass
+
+    def sentinel(signum, frame):
+        raise Sentinel()
+    before = signal.signal(signal.SIGTERM, sentinel)
 
     def killed(self, path, band_rows=None):
         os.kill(os.getpid(), signal.SIGTERM)
@@ -426,7 +433,8 @@ def test_sigterm_still_writes_the_summary_and_restores_handlers(tmp_path, capsys
     assert e.value.code == 128 + signal.SIGTERM
     last = json.loads((out / "drift.jsonl").read_text().splitlines()[-1])
     assert last["summary"] is True
-    assert signal.getsignal(signal.SIGTERM) == before
+    assert signal.getsignal(signal.SIGTERM) is sentinel
+    signal.signal(signal.SIGTERM, before)
 
 
 def test_first_photo_is_checked_against_the_limit(tmp_path, capsys, monkeypatch):
@@ -462,3 +470,100 @@ def test_reference_crop_is_saved_for_comparison(tmp_path, capsys):
     rc_ = summ[0]["reference_crop"]
     assert rc == 0 and os.path.basename(rc_).startswith("crop_reference_") and os.path.exists(rc_)
     assert rc_ != rows[0]["crop"]
+
+
+# --- fixes from the third review -------------------------------------------------
+
+def _three(root):
+    base = scene()
+    d0 = datetime.datetime(2026, 1, 1, 12)
+    capture(root, d0, base)
+    for i in range(1, 4):
+        capture(root, d0 + datetime.timedelta(days=i), moved(base, dx=i))
+
+
+def _summaries(out):
+    lines = [json.loads(l) for l in (out / "drift.jsonl").read_text().splitlines()]
+    return lines, [l.get("summary") for l in lines].count(True)
+
+
+def test_two_signals_at_once_still_give_one_summary(tmp_path, monkeypatch):
+    root = tmp_path / "images"
+    _three(root)
+    sigs = {signal.SIGTERM, signal.SIGHUP}
+    saved = {s: signal.getsignal(s) for s in sigs}
+
+    def both(self, path, band_rows=None):
+        signal.pthread_sigmask(signal.SIG_BLOCK, sigs)
+        os.kill(os.getpid(), signal.SIGTERM)
+        os.kill(os.getpid(), signal.SIGHUP)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, sigs)
+        return {"photo": path}
+    monkeypatch.setattr(idr.Registrar, "measure", both)
+    out = tmp_path / "o"
+    try:
+        with pytest.raises(SystemExit):
+            idr.main(["--images", str(root), "--out", str(out)])
+    finally:
+        for s, h in saved.items():
+            signal.signal(s, h)
+    lines, n = _summaries(out)
+    assert n == 1 and lines[-1]["summary"] is True
+
+
+def test_signal_during_the_summary_is_ignored(tmp_path, monkeypatch):
+    root = tmp_path / "images"
+    _three(root)
+    real = idr.json.dumps
+
+    def dumps(obj, *a, **k):
+        if isinstance(obj, dict) and obj.get("summary"):
+            os.kill(os.getpid(), signal.SIGTERM)
+        return real(obj, *a, **k)
+    monkeypatch.setattr(idr.json, "dumps", dumps)
+    saved = signal.getsignal(signal.SIGTERM)
+    out = tmp_path / "o"
+    try:
+        rc = idr.main(["--images", str(root), "--out", str(out)])
+    finally:
+        signal.signal(signal.SIGTERM, saved)
+    lines, n = _summaries(out)
+    assert rc == 0 and n == 1 and len(lines) == 4
+
+
+def test_nohup_keeps_sighup_ignored(tmp_path, monkeypatch):
+    root = tmp_path / "images"
+    _three(root)
+    saved = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    real = idr.Registrar.measure
+
+    def hup(self, path, band_rows=None):
+        os.kill(os.getpid(), signal.SIGHUP)
+        return real(self, path, band_rows)
+    monkeypatch.setattr(idr.Registrar, "measure", hup)
+    out = tmp_path / "o"
+    try:
+        rc = idr.main(["--images", str(root), "--out", str(out)])
+        assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGHUP, saved)
+    lines, n = _summaries(out)
+    assert rc == 0 and lines[-1]["measured"] == 3
+
+
+def test_closed_stdout_pipe_exits_zero(tmp_path):
+    """End to end: the reader of stdout has gone (a dropped SSH channel)."""
+    import subprocess
+    root = tmp_path / "images"
+    _three(root)
+    r, w = os.pipe()
+    os.close(r)
+    out = tmp_path / "o"
+    try:
+        p = subprocess.run([sys.executable, idr.__file__, "--images", str(root), "--out", str(out)],
+                           stdout=w, stderr=subprocess.PIPE, timeout=300)
+    finally:
+        os.close(w)
+    lines, n = _summaries(out)
+    assert p.returncode == 0, p.stderr.decode()[-500:]
+    assert n == 1 and lines[-1]["measured"] == 3
