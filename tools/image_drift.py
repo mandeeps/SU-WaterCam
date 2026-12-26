@@ -12,27 +12,31 @@ photos (about 1 MB each).
     python tools/image_drift.py --roi 0.6,0.3,1.0,0.6  # features only in this box
     python tools/image_drift.py --crop 0.0,0.3,0.7,0.5 --dates 20260105,20260120
 
-Method: grayscale, scaled to --width; SIFT features (inside --roi if given);
+Method: grayscale, scaled to --width (default 648); SIFT features (inside --roi if given);
 Lowe's ratio test; a similarity transform (shift, rotation, scale) fitted with
 RANSAC (cv2.estimateAffinePartial2D). A fit with a scale outside 0.9-1.1 or a
 rotation past 10 degrees is reported as an error: it matched another scene.
-The default reference is the earliest photo on the card, which may be a bench
-photo from before deployment: give --from (the deployment day) or --reference.
+The default reference is the first day's photo closest to --hour, and that day
+may be a bench day before deployment: give --from (the deployment day) or
+--reference.
 Water, clouds and cars move between
 photos and give false matches; --roi keeps the features on fixed things (banks,
 walls, concrete), and the inlier count says how well the fit is supported.
 
 Read-only on the card. It writes only to --out (default a new directory under
-/tmp) and refuses an --out inside the images directory. It runs at the lowest
-CPU priority with one OpenCV thread, and stops cleanly at --max-seconds with
-the photos done so far, so it can run inside a wake without holding the unit.
+~/image_drift) and refuses an --out inside the images directory. It runs at the
+lowest CPU priority with one OpenCV thread and at most 4000 SIFT features a
+photo, and stops before --max-seconds (it skips a photo that the slowest one
+so far says would overrun), so it can run inside a wake without holding the
+unit.
 
 It imports only the standard library, numpy and cv2, so it can be copied to a
 unit and run on its own with the checkout's venv python.
 
 Output: one JSON line per photo on stdout and in OUT/drift.jsonl, then a
-summary line. Fields: photo, dx_px, dy_px (full-size pixels, photo minus
-reference), rotation_deg, scale, matches, inliers, and dy_band_px, the vertical
+summary line. Fields: photo, dx_px, dy_px (shift of the frame centre in
+full-size pixels, photo minus reference), rotation_deg (positive: clockwise on
+screen), scale, matches, inliers, and dy_band_px, the vertical
 shift at the --band rows (from the whole transform, so rotation counts too).
 With --crop, OUT also gets a grayscale crop of each photo (quarter size, JPEG
 quality 60, a few KB each).
@@ -48,7 +52,21 @@ import time
 #: Capture directories are named by the node clock: images/YYYYMMDD-HHMMSS[...]/
 CAPTURE_RE = re.compile(r"^(\d{8})-(\d{6})")
 PHOTO_SUFFIX = "-NIR-OFF.jpg"
-DEFAULT_IMAGES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "images")
+#: Next to the script in a checkout; a copy elsewhere uses the standard checkout's.
+CHECKOUT_IMAGES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "images")
+HOME_IMAGES = os.path.join(os.path.expanduser("~"), "SU-WaterCam", "images")
+#: Working width. On a real unit's photos (2026), 648 px registered every day at
+#: the site in about 0.3 s a photo and 130 MB; 1296 px with the feature cap lost
+#: days that 648 kept (probably the cap kept features on water and leaves; not
+#: checked), and without the
+#: cap took about 6.6 s a photo. Shifts are still reported in full-size pixels.
+DEFAULT_WIDTH = 648
+#: Caps SIFT's time and memory per photo (a textured 1296 px frame can give 10,000+)
+MAX_FEATURES = 4000
+#: A reference with fewer features is dark or blank; every fit against it would fail
+MIN_REFERENCE_FEATURES = 50
+#: A crop smaller than this (in full-size pixels) is a typo, not a crop
+MIN_CROP_PX = 16
 #: Lowe's ratio test threshold
 RATIO = 0.75
 MIN_INLIERS = 10
@@ -88,6 +106,11 @@ def band(text):
     if not 0 <= y0 < y1 <= 1:
         raise argparse.ArgumentTypeError(f"band {text!r} is not inside 0..1 with y0<y1")
     return (y0, y1)
+
+
+def default_images(checkout=CHECKOUT_IMAGES, home=HOME_IMAGES):
+    """The checkout's images/ if the script is in a checkout, else ~/SU-WaterCam/images."""
+    return checkout if os.path.isdir(checkout) else home
 
 
 def find_photos(images_dir):
@@ -142,13 +165,16 @@ class Registrar:
 
     def __init__(self, cv2, np, reference, width, roi=None):
         self.cv2, self.np, self.width, self.roi = cv2, np, width, roi
-        self.sift = cv2.SIFT_create()
+        self.sift = cv2.SIFT_create(nfeatures=MAX_FEATURES)
         self.matcher = cv2.BFMatcher(cv2.NORM_L2)
         img = self.load(reference)
         if img is None:
             raise ValueError(f"cannot read reference photo {reference}")
         self.ref_shape = img.shape
         self.ref_kp, self.ref_des = self.features(img)
+        if self.ref_des is None or len(self.ref_kp) < MIN_REFERENCE_FEATURES:
+            raise ValueError(f"reference photo {reference} has {len(self.ref_kp)} features "
+                             f"(under {MIN_REFERENCE_FEATURES}): dark or blank? give --reference or --hour")
 
     def load(self, path):
         """Grayscale at the working width; (image, full-size width) or None."""
@@ -199,16 +225,19 @@ class Registrar:
             out["error"] = "no transform with enough inliers"
             return out
         scale = float(np.hypot(A[0, 0], A[1, 0]))
+        # the shift of the frame centre: A's own translation is the top-left corner's,
+        # which a rotation alone moves by tens of pixels per degree
+        h, w = self.ref_shape
+        cx, cy = w / 2, h / 2
         out.update({
-            "dx_px": round(float(A[0, 2]) * full, 1),
-            "dy_px": round(float(A[1, 2]) * full, 1),
+            "dx_px": round(float(A[0, 0] * cx + A[0, 1] * cy + A[0, 2] - cx) * full, 1),
+            "dy_px": round(float(A[1, 0] * cx + A[1, 1] * cy + A[1, 2] - cy) * full, 1),
             "rotation_deg": round(float(np.degrees(np.arctan2(A[1, 0], A[0, 0]))), 3),
             "scale": round(scale, 4),
         })
         if not (SCALE_RANGE[0] <= scale <= SCALE_RANGE[1]) or abs(out["rotation_deg"]) > MAX_ROTATION_DEG:
             out["error"] = "implausible transform (another scene or a wrong match)"
         if band_rows is not None:
-            h, w = self.ref_shape
             y = (band_rows[0] + band_rows[1]) / 2 * h
             xs = np.linspace(0, w - 1, 9)
             # vertical position the reference's band moves to, across the width
@@ -218,41 +247,50 @@ class Registrar:
 
 
 def save_crop(cv2, path, crop, out_dir):
+    """Path of the saved crop; ValueError if it can't be made or written."""
     g = cv2.imread(path, cv2.IMREAD_GRAYSCALE)
     if g is None:
-        return None
+        raise ValueError("unreadable")
     h, w = g.shape
     x0, y0, x1, y1 = crop
     c = g[int(y0 * h):int(y1 * h), int(x0 * w):int(x1 * w)]
+    if c.shape[0] < MIN_CROP_PX or c.shape[1] < MIN_CROP_PX:
+        raise ValueError(f"crop of {c.shape[1]}x{c.shape[0]} px is too small")
     c = cv2.resize(c, (max(1, c.shape[1] // 4), max(1, c.shape[0] // 4)), interpolation=cv2.INTER_AREA)
-    name = os.path.join(out_dir, "crop_" + os.path.basename(path))
-    cv2.imwrite(name, c, [cv2.IMWRITE_JPEG_QUALITY, 60])
+    # the capture directory's name, so a capture and its -fallback twin don't collide
+    name = os.path.join(out_dir, "crop_" + os.path.basename(os.path.dirname(path)) + ".jpg")
+    if not cv2.imwrite(name, c, [cv2.IMWRITE_JPEG_QUALITY, 60]):
+        raise ValueError(f"could not write {name}")
     return name
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--images", default=DEFAULT_IMAGES, help="the capture directories (default: the repo's images/)")
-    ap.add_argument("--reference", help="reference photo (default: the earliest NIR-OFF photo)")
+    ap.add_argument("--images", help="the capture directories (default: the checkout's images/, "
+                    "or ~/SU-WaterCam/images for a copy outside a checkout)")
+    ap.add_argument("--reference", help="reference photo (default: on the first day, the photo closest to --hour)")
     ap.add_argument("--hour", type=float, default=12.0, help="per day, the capture closest to this hour of the node clock (default 12)")
     ap.add_argument("--every", action="store_true", help="every capture, not one a day")
-    ap.add_argument("--dates", type=lambda s: s.split(","), help="only these days, YYYYMMDD,YYYYMMDD,...")
-    ap.add_argument("--from", dest="from_day", type=day, help="ignore photos before this day, YYYYMMDD (e.g. bench photos before deployment); also the default reference's earliest day")
+    ap.add_argument("--dates", type=lambda t: [day(d).strftime("%Y%m%d") for d in t.split(",")],
+                    help="only these days, YYYYMMDD,YYYYMMDD,...")
+    ap.add_argument("--from", dest="from_day", type=day, help="ignore photos before this day, YYYYMMDD (e.g. bench photos before deployment); the default reference is taken from the first day left")
     ap.add_argument("--roi", type=box, help="features only in this box, x0,y0,x1,y1 fractions")
     ap.add_argument("--band", type=band, help="also report the vertical shift at these rows, y0,y1 fractions")
     ap.add_argument("--crop", type=box, help="save a small grayscale crop of each photo, x0,y0,x1,y1 fractions")
-    ap.add_argument("--width", type=int, default=1296, help="working width in pixels (default 1296, the mask size)")
-    ap.add_argument("--max-seconds", type=float, default=240.0, help="stop after this long with the photos done (default 240)")
-    ap.add_argument("--out", help="output directory (default: a new one under /tmp)")
+    ap.add_argument("--width", type=int, default=DEFAULT_WIDTH, help=f"working width in pixels (default {DEFAULT_WIDTH})")
+    ap.add_argument("--max-seconds", type=float, default=240.0, help="stop before this long, with the photos done (default 240)")
+    ap.add_argument("--out", help="output directory (default: a new one under ~/image_drift, on the card: /tmp may be in memory and gone at power-off)")
     a = ap.parse_args(argv)
     if not 0 <= a.hour <= 24:
         ap.error("--hour must be 0-24")
     if a.width < 64:
         ap.error("--width must be at least 64")
+    images = a.images or default_images()
 
     start = time.monotonic()
-    out_dir = a.out or os.path.join("/tmp", "image_drift-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
-    if inside(out_dir, a.images):
+    out_dir = a.out or os.path.join(os.path.expanduser("~"), "image_drift",
+                                    datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+    if inside(out_dir, images):
         print(f"refusing to write inside the images directory: {out_dir}", file=sys.stderr)
         return 2
     try:
@@ -263,49 +301,64 @@ def main(argv=None):
     import numpy as np
     cv2.setNumThreads(1)
 
-    photos = find_photos(a.images)
+    on_card = find_photos(images)
+    photos = on_card
     if a.from_day is not None:
         photos = [p for p in photos if p[0].date() >= a.from_day]
     if not photos and not a.reference:
-        print(f"no {PHOTO_SUFFIX} photos under {a.images}", file=sys.stderr)
+        print(f"no {PHOTO_SUFFIX} photos under {images}", file=sys.stderr)
         return 1
-    reference = a.reference or photos[0][1]
+    # the first day's photo closest to --hour: the earliest of the day may be a dark one
+    reference = a.reference or pick(photos, a.hour)[0][1]
     chosen = [(w, p) for w, p in pick(photos, a.hour, a.dates, a.every)
               if os.path.realpath(p) != os.path.realpath(reference)]
-    os.makedirs(out_dir, exist_ok=True)
     try:
         reg = Registrar(cv2, np, reference, a.width, a.roi)
     except ValueError as e:
         print(str(e), file=sys.stderr)
         return 1
+    os.makedirs(out_dir, exist_ok=True)
+    log_path = os.path.join(out_dir, "drift.jsonl")
     done = failed = 0
     stopped = False
-    with open(os.path.join(out_dir, "drift.jsonl"), "a") as log:
+    slowest = 0.0
+
+    def emit(record):
+        line = json.dumps(record)
+        print(line, flush=True)
+        try:
+            with open(log_path, "a") as log:
+                log.write(line + "\n")
+        except OSError as e:          # a full card must not end the run: stdout still has it
+            print(f"could not write {log_path}: {e}", file=sys.stderr)
+
+    try:
         for when, path in chosen:
-            if time.monotonic() - start > a.max_seconds:
+            elapsed = time.monotonic() - start
+            # stop if the slowest photo so far would not finish inside the limit
+            if elapsed + slowest > a.max_seconds:
                 stopped = True
                 break
+            t0 = time.monotonic()
             try:
                 r = reg.measure(path, a.band)
             except Exception as e:    # one bad photo must not end the run
                 r = {"photo": path, "error": f"{type(e).__name__}: {e}"}
             r["taken"] = when.strftime("%Y-%m-%d %H:%M:%S")
             if a.crop is not None:
-                r["crop"] = save_crop(cv2, path, a.crop, out_dir)
-            line = json.dumps(r)
-            print(line, flush=True)
-            log.write(line + "\n")
-            log.flush()
+                try:
+                    r["crop"] = save_crop(cv2, path, a.crop, out_dir)
+                except Exception as e:
+                    r["crop_error"] = f"{type(e).__name__}: {e}"
+            slowest = max(slowest, time.monotonic() - t0)
+            emit(r)
             done += 1
             failed += "error" in r
-    summary = {"summary": True, "reference": reference, "photos_on_card": len(photos),
-               "chosen": len(chosen), "measured": done, "failed": failed,
-               "stopped_at_time_limit": stopped, "seconds": round(time.monotonic() - start, 1),
-               "out": out_dir}
-    line = json.dumps(summary)
-    print(line, flush=True)
-    with open(os.path.join(out_dir, "drift.jsonl"), "a") as log:
-        log.write(line + "\n")
+    finally:
+        emit({"summary": True, "reference": reference, "photos_on_card": len(on_card),
+              "photos_from": len(photos), "chosen": len(chosen), "measured": done, "failed": failed,
+              "stopped_at_time_limit": stopped, "seconds": round(time.monotonic() - start, 1),
+              "out": out_dir})
     return 0
 
 

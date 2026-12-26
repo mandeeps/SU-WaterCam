@@ -165,9 +165,10 @@ def test_roi_keeps_features_in_the_box(tmp_path, capsys):
     mix[:, W // 3:] = other[:, W // 3:]
     capture(root, d0 + datetime.timedelta(days=1), mix)
     rc, rows, _ = run(tmp_path, ["--images", str(root), "--out", str(tmp_path / "o"),
-                                 "--roi", "0.03,0.05,0.30,0.95"], capsys)
+                                 "--roi", "0.03,0.05,0.30,0.95", "--width", "1296"], capsys)
     assert rc == 0 and abs(rows[0]["dx_px"]) < 1.0 and abs(rows[0]["dy_px"]) < 1.0, rows
-    rc, rows, _ = run(tmp_path, ["--images", str(root), "--out", str(tmp_path / "o2")], capsys)
+    # (at 1296 px RANSAC follows the moving two thirds; at 648 it may not, which is the point of --roi)
+    rc, rows, _ = run(tmp_path, ["--images", str(root), "--out", str(tmp_path / "o2"), "--width", "1296"], capsys)
     assert rc == 0 and abs(rows[0]["dx_px"] + 25) < 1.0, rows     # without it: the majority
 
 
@@ -221,3 +222,171 @@ def test_from_skips_earlier_photos_and_the_reference_follows(tmp_path, capsys):
 def test_bad_from_is_rejected():
     with pytest.raises(SystemExit):
         idr.main(["--from", "2026-01-02"])
+
+
+# --- fixes from the first review -------------------------------------------------
+
+def test_pure_rotation_gives_no_centre_shift(tmp_path, capsys):
+    """dx/dy are the frame centre's shift: a rotation about the centre moves it ~0."""
+    root = tmp_path / "images"
+    base = scene()
+    d0 = datetime.datetime(2026, 1, 1, 12)
+    capture(root, d0, base)
+    capture(root, d0 + datetime.timedelta(days=1), moved(base, rot=1.0))
+    rc, rows, _ = run(tmp_path, ["--images", str(root), "--out", str(tmp_path / "o")], capsys)
+    assert rc == 0 and abs(rows[0]["dx_px"]) < 1.0 and abs(rows[0]["dy_px"]) < 1.0, rows
+
+
+def test_rotation_sign_is_clockwise_on_screen(tmp_path, capsys):
+    """cv2's positive angle turns the image counterclockwise on screen: reported negative."""
+    root = tmp_path / "images"
+    base = scene()
+    d0 = datetime.datetime(2026, 1, 1, 12)
+    capture(root, d0, base)
+    capture(root, d0 + datetime.timedelta(days=1), moved(base, rot=2.0))
+    rc, rows, _ = run(tmp_path, ["--images", str(root), "--out", str(tmp_path / "o")], capsys)
+    assert rc == 0 and abs(rows[0]["rotation_deg"] + 2.0) < 0.1, rows
+
+
+def test_default_reference_is_closest_to_the_hour_not_the_earliest(tmp_path, capsys):
+    root = tmp_path / "images"
+    base = scene()
+    d0 = datetime.datetime(2026, 1, 1)
+    capture(root, d0.replace(hour=1), np.zeros((H, W), np.uint8))       # night: black
+    noon = capture(root, d0.replace(hour=12), base)
+    capture(root, d0 + datetime.timedelta(days=1, hours=12), moved(base, dx=4))
+    rc, rows, summ = run(tmp_path, ["--images", str(root), "--out", str(tmp_path / "o")], capsys)
+    assert rc == 0 and summ[0]["reference"] == str(noon)
+    assert len(rows) == 1 and abs(rows[0]["dx_px"] - 4) < 1.0, rows
+
+
+def test_dark_reference_stops_early_and_writes_nothing(tmp_path, capsys):
+    root = tmp_path / "images"
+    d0 = datetime.datetime(2026, 1, 1, 12)
+    dark = capture(root, d0, np.zeros((H, W), np.uint8))
+    capture(root, d0 + datetime.timedelta(days=1), scene())
+    out = tmp_path / "o"
+    rc = idr.main(["--images", str(root), "--out", str(out), "--reference", str(dark)])
+    assert rc == 1 and "features" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_bad_crop_does_not_end_the_run(tmp_path, capsys):
+    root = tmp_path / "images"
+    base = scene()
+    d0 = datetime.datetime(2026, 1, 1, 12)
+    capture(root, d0, base)
+    capture(root, d0 + datetime.timedelta(days=1), moved(base, dx=2))
+    capture(root, d0 + datetime.timedelta(days=2), moved(base, dx=3))
+    rc, rows, summ = run(tmp_path, ["--images", str(root), "--out", str(tmp_path / "o"),
+                                    "--crop", "0,0.5,1,0.5005"], capsys)
+    assert rc == 0 and len(rows) == 2 and summ and summ[0]["measured"] == 2
+    assert all("too small" in r["crop_error"] and "dx_px" in r for r in rows), rows
+
+
+def test_summary_is_written_even_when_a_photo_crashes(tmp_path, capsys, monkeypatch):
+    root = tmp_path / "images"
+    base = scene()
+    d0 = datetime.datetime(2026, 1, 1, 12)
+    capture(root, d0, base)
+    capture(root, d0 + datetime.timedelta(days=1), base)
+    # a crash outside the per-photo try (here: in the JSON of a record) still leaves a summary
+    real_dumps = idr.json.dumps
+    calls = {"n": 0}
+
+    def dumps(obj, *a, **k):
+        calls["n"] += 1
+        if not obj.get("summary"):
+            raise RuntimeError("boom")
+        return real_dumps(obj, *a, **k)
+    monkeypatch.setattr(idr.json, "dumps", dumps)
+    out = tmp_path / "o"
+    with pytest.raises(RuntimeError):
+        idr.main(["--images", str(root), "--out", str(out)])
+    monkeypatch.setattr(idr.json, "dumps", real_dumps)
+    last = (out / "drift.jsonl").read_text().splitlines()[-1]
+    assert json.loads(last)["summary"] is True
+
+
+
+def test_default_images_falls_back_outside_a_checkout(tmp_path):
+    home = tmp_path / "home_images"
+    assert idr.default_images(str(tmp_path / "nope"), str(home)) == str(home)
+    (tmp_path / "co").mkdir()
+    assert idr.default_images(str(tmp_path / "co"), str(home)) == str(tmp_path / "co")
+
+
+def test_default_out_is_on_the_card_not_tmp(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    root = tmp_path / "images"
+    base = scene()
+    d0 = datetime.datetime(2026, 1, 1, 12)
+    capture(root, d0, base)
+    capture(root, d0 + datetime.timedelta(days=1), moved(base, dx=1))
+    rc, rows, summ = run(tmp_path, ["--images", str(root)], capsys)
+    assert rc == 0 and summ[0]["out"].startswith(str(tmp_path / "home" / "image_drift"))
+
+
+def test_time_limit_skips_a_photo_that_would_overrun(tmp_path, capsys, monkeypatch):
+    """Each photo 'takes' 10 s; with 15 s, the second would end at 20 s: not started."""
+    root = tmp_path / "images"
+    base = scene()
+    d0 = datetime.datetime(2026, 1, 1, 12)
+    for i in range(4):
+        capture(root, d0 + datetime.timedelta(days=i), base)
+    clock = {"t": 0.0}
+    monkeypatch.setattr(idr.time, "monotonic", lambda: clock["t"])
+
+    def fake_measure(self, path, band_rows=None):
+        clock["t"] += 10.0
+        return {"photo": path, "dx_px": 0.0}
+    monkeypatch.setattr(idr.Registrar, "measure", fake_measure)
+    rc, rows, summ = run(tmp_path, ["--images", str(root), "--out", str(tmp_path / "o"),
+                                    "--max-seconds", "15"], capsys)
+    assert rc == 0 and len(rows) == 1 and summ[0]["stopped_at_time_limit"] is True
+
+
+def test_sift_is_capped(monkeypatch, tmp_path):
+    seen = {}
+    real = cv2.SIFT_create
+
+    def create(*a, **k):
+        seen.update(k)
+        return real(*a, **k)
+    monkeypatch.setattr(cv2, "SIFT_create", create)
+    p = tmp_path / "r.jpg"
+    cv2.imwrite(str(p), scene())
+    reg = idr.Registrar(cv2, np, str(p), 1296)
+    assert seen.get("nfeatures") == idr.MAX_FEATURES and len(reg.ref_kp) <= idr.MAX_FEATURES
+
+
+def test_bad_dates_are_rejected():
+    with pytest.raises(SystemExit):
+        idr.main(["--dates", "2026-01-02"])
+
+
+def test_photos_on_card_counts_before_from(tmp_path, capsys):
+    root = tmp_path / "images"
+    base = scene()
+    d0 = datetime.datetime(2026, 1, 1, 12)
+    capture(root, d0, scene(seed=5))
+    capture(root, d0 + datetime.timedelta(days=1), base)
+    capture(root, d0 + datetime.timedelta(days=2), moved(base, dx=1))
+    rc, rows, summ = run(tmp_path, ["--images", str(root), "--out", str(tmp_path / "o"),
+                                    "--from", "20260102"], capsys)
+    assert summ[0]["photos_on_card"] == 3 and summ[0]["photos_from"] == 2
+
+
+def test_crop_names_of_a_capture_and_its_fallback_twin_differ(tmp_path, capsys):
+    root = tmp_path / "images"
+    base = scene()
+    d0 = datetime.datetime(2026, 1, 1, 12)
+    capture(root, d0, base)
+    p = capture(root, d0 + datetime.timedelta(days=1), moved(base, dx=1))
+    twin = root / (p.parent.name + "-fallback")
+    twin.mkdir()
+    cv2.imwrite(str(twin / p.name), moved(base, dx=2))
+    rc, rows, _ = run(tmp_path, ["--images", str(root), "--out", str(tmp_path / "o"),
+                                 "--every", "--crop", "0,0,0.5,0.5"], capsys)
+    crops = [r["crop"] for r in rows]
+    assert rc == 0 and len(crops) == 2 and len(set(crops)) == 2 and all(os.path.exists(c) for c in crops)
