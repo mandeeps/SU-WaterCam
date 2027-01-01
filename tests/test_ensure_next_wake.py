@@ -507,7 +507,24 @@ def test_main_leaves_the_guaranteed_wake_on_older_firmware(node):
     node["wp"][nw.FIRMWARE_REG] = 0x06
     assert nw.main([]) == 0
     assert node["set"] == []
-    assert "not Rev 7" in g_log(node)[0]
+    assert "older than Rev 7" in g_log(node)[0]
+
+
+def test_main_leaves_the_guaranteed_wake_when_the_firmware_reads_0xff(node):
+    # 0xFF is what an unreadable register gives, not a revision: no write to register 49
+    node["wp"][nw.FIRMWARE_REG] = 0xFF
+    assert nw.main([]) == 0
+    assert node["set"] == []
+    assert "not a revision" in g_log(node)[0]
+
+
+@pytest.mark.parametrize("firmware", [0x08, 0x0A])
+def test_main_sets_the_guaranteed_wake_on_later_firmware(node, firmware):
+    # Register 49 came with Rev 7; later revisions are assumed to keep it and get G as Rev 7 does
+    node["wp"][nw.FIRMWARE_REG] = firmware
+    node["now"] = ts("2026-10-12 17:15:00")
+    assert nw.main([]) == 0
+    assert node["set"] == [(nw.GUARANTEED_WAKE_REG, 18)]
 
 
 def test_main_retries_a_guaranteed_wake_that_does_not_read_back(node, monkeypatch):
