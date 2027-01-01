@@ -135,7 +135,7 @@ then shows two boots for that wake.
   which program armed a wake. `ensure_next_wake` writes a `Shutdown check: …`
   line just before it.
 - Then `ensure_next_wake` sets the guaranteed wake (register 49, firmware Rev 7
-  only; register 12 reads 0x07) for this off period, as a backstop if the
+  or later; register 12 reads 0x07 or more) for this off period, as a backstop if the
   startup alarm is lost. The firmware counts it in whole hours from the power
   cut, so it is set from the time left until the armed startup:
   (time left + 1 h) / 0.92, rounded up, which still comes after the alarm if
