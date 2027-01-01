@@ -212,6 +212,17 @@ The daemon also knows an RGB-only model (`--rgb-model`, default
 3. With no RGB model available, or no daemon, segmentation is skipped, the
    capture has no mask, and the reason is written to `capture_status.json`.
 
+The model input is undistorted (`coreg_multiple`, alpha=1), which leaves curved
+black borders; no model was trained on them (every labeled scene is in the raw
+camera frame), and they lower detected water. Before running a model the daemon
+fills the border of its own copy of the bands with the image mirrored at the
+frame edge, as `BORDER_REFLECT` would have at undistortion time
+(`tools/undistort_border.py`), and then reports no water in the border. The
+TIFF, the mask's frame and georeferencing are unchanged. The border is rebuilt
+from `config/camera_calibration.json` and checked against the capture's
+`image_info.undistorted_camera_matrix`; a capture without that matrix, or one
+that disagrees, is segmented as before. `--no-border-fill` turns it off.
+
 Each uplink says which model made the mask (`model_id`, `model_bands`;
 [RELEASES.md](RELEASES.md#on-the-wire)). The server keeps each unit's latest
 `model_id` (the first 8 hex digits of the model file's SHA-256) and `model_bands`
