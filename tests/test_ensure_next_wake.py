@@ -510,6 +510,14 @@ def test_main_leaves_the_guaranteed_wake_on_older_firmware(node):
     assert "older than Rev 7" in g_log(node)[0]
 
 
+def test_main_leaves_the_guaranteed_wake_when_the_firmware_reads_0xff(node):
+    # 0xFF is what an unreadable register gives, not a revision: no write to register 49
+    node["wp"][nw.FIRMWARE_REG] = 0xFF
+    assert nw.main([]) == 0
+    assert node["set"] == []
+    assert "not a revision" in g_log(node)[0]
+
+
 @pytest.mark.parametrize("firmware", [0x08, 0x0A])
 def test_main_sets_the_guaranteed_wake_on_later_firmware(node, firmware):
     # Register 49 came with Rev 7; later revisions are assumed to keep it and get G as Rev 7 does

@@ -64,6 +64,7 @@ KEEP_ARMED_MAX_S = 24 * 3600
 FIRMWARE_REG = 12
 FIRMWARE_REV7 = 0x07              # the first firmware with register 49; later revisions are assumed to keep it
 GUARANTEED_WAKE_REG = 49
+FIRMWARE_UNREADABLE = 0xFF        # what an unprogrammed or unreadable register returns, not a revision
 G_FAST = 0.08                     # the timer ran ~7 % fast on 005 indoors: G must still come after the alarm
 G_SLOW = 0.03                     # ~1.4 % slow at 5-13 C on 007: G must still come before the mDot watchdog
 G_MARGIN_S = 3600                 # after the armed startup, and before the mDot watchdog
@@ -266,6 +267,9 @@ def set_guaranteed_wake(gap_s: float, now: float, dry_run: bool = False) -> None
             why += "; capped below the watchdog, under an hour after the startup if the timer runs fast"
     try:
         firmware = rb.i2c_get(FIRMWARE_REG)
+        if firmware == FIRMWARE_UNREADABLE:
+            _log_g(f"Guaranteed wake: left alone, firmware reads {firmware:#04x} (not a revision).", now, dry_run)
+            return
         if firmware < FIRMWARE_REV7:
             _log_g(f"Guaranteed wake: left alone, firmware {firmware:#04x} is older than Rev 7.", now, dry_run)
             return

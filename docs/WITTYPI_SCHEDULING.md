@@ -134,10 +134,11 @@ then shows two boots for that wake.
 - Both log `Schedule next startup at:  …` with **two spaces**, so the log shows
   which program armed a wake. `ensure_next_wake` writes a `Shutdown check: …`
   line just before it.
-- Then `ensure_next_wake` sets the guaranteed wake (register 49, firmware Rev 7
-  or later; register 12 reads 0x07 or more) for this off period, as a backstop if the
-  startup alarm is lost. The firmware counts it in whole hours from the power
-  cut, so it is set from the time left until the armed startup:
+- Then `ensure_next_wake` sets the guaranteed wake (register 49: firmware Rev 7,
+  or later ones assumed to keep it; register 12 reads 0x07 or more, not 0xFF)
+  for this off period, as a backstop if the startup alarm is lost. The firmware
+  counts it in whole hours from the power cut, so it is set from the time left
+  until the armed startup:
   (time left + 1 h) / 0.92, rounded up, which still comes after the alarm if
   the timer runs 8 % fast (one unit measured 7 % fast indoors). It is kept low
   enough to come at least an hour before the mDot's Pi watchdog even if the
